@@ -167,7 +167,10 @@ object BypassShare {
                 val apps = root.optString("excludedApps", "")
                 whitelist = root.optBoolean("isWhitelist", false)
                 settings.saveExceptionsMode(apps, whitelist)
-                appsCount = apps.split(',').map { it.trim() }.count { it.isNotEmpty() }
+                settings.migrateWhitelistToBypassOnlyMode()
+                val normalizedApps = settings.excludedApps.first()
+                appsCount = normalizedApps.split(',').map { it.trim() }.count { it.isNotEmpty() }
+                whitelist = false
             }
         }
 

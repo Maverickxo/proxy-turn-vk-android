@@ -367,6 +367,7 @@ class SettingsStore(context: Context) {
                         try {
                             store.migrateSecretsToKeystore()
                             store.migrateLegacyWhitelistMode()
+                            store.migrateWhitelistToBypassOnlyMode()
                             store.runVersionMigrations()
                         } finally {
                             if (!migrationReady.isCompleted) {
@@ -1007,6 +1008,7 @@ class SettingsStore(context: Context) {
             }
         }
         if (root.has("portable_socks_password")) saveSocksPassword(root.optString("portable_socks_password"))
+        migrateWhitelistToBypassOnlyMode()
     }
 
     suspend fun migrateLegacyWhitelistMode() {
@@ -1027,6 +1029,31 @@ class SettingsStore(context: Context) {
                 prefs[EXCLUDED_APPS] = (installedApps - legacyExcluded).sorted().joinToString(",")
             }
 
+            prefs[SPLIT_TUNNEL_WHITELIST_MIGRATED] = true
+        }
+    }
+
+    /**
+     * The user-facing app routing model is intentionally one-way: selected
+     * applications bypass the VPN. Convert the old "only selected through
+     * VPN" representation to an equivalent bypass list without changing the
+     * effective routing of currently installed applications.
+     */
+    suspend fun migrateWhitelistToBypassOnlyMode() {
+        val currentPrefs = dataStore.data.first()
+        if (currentPrefs[IS_WHITELIST] != true) return
+
+        val installedApps = installedSplitTunnelPackages()
+        dataStore.edit { prefs ->
+            if (prefs[IS_WHITELIST] != true) return@edit
+            val includedApps = prefs[EXCLUDED_APPS]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet()
+            prefs[EXCLUDED_APPS] = (installedApps - includedApps).sorted().joinToString(",")
+            prefs[IS_WHITELIST] = false
             prefs[SPLIT_TUNNEL_WHITELIST_MIGRATED] = true
         }
     }

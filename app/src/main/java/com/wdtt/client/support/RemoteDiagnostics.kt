@@ -21,15 +21,36 @@ import java.util.concurrent.TimeUnit
 data class DiagnosticUploadReply(val code: String, val expiresAt: String)
 
 object DiagnosticReportCollector {
+    private const val JOURNAL_BUDGET_BYTES = 260_000
+    private const val LOGCAT_BUDGET_BYTES = 170_000
+
     suspend fun collect(): String = withContext(Dispatchers.IO) {
         val logcat = runCatching {
-            val process = ProcessBuilder("logcat", "-d", "-v", "threadtime")
+            val process = ProcessBuilder(
+                "logcat",
+                "-d",
+                "--pid=${android.os.Process.myPid()}",
+                "-v",
+                "threadtime",
+                "-t",
+                "5000",
+            )
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly()
             output
         }.getOrDefault("")
+        val journal = DiagnosticSanitizer.keepUtf8Tail(
+            DiagnosticJournal.snapshot(),
+            JOURNAL_BUDGET_BYTES,
+            "[Ранние события Shadow Link сокращены только в отправляемой копии]",
+        )
+        val boundedLogcat = DiagnosticSanitizer.keepUtf8Tail(
+            logcat,
+            LOGCAT_BUDGET_BYTES,
+            "[Ранние строки системного журнала сокращены]",
+        )
 
         buildString {
             appendLine("=== Информация о среде ===")
@@ -42,11 +63,11 @@ object DiagnosticReportCollector {
             appendLine(TunnelManager.connectionDiagnosticsSummary())
             appendLine()
             appendLine("=== Журнал Shadow Link ===")
-            appendLine(DiagnosticJournal.snapshot())
-            if (logcat.isNotBlank()) {
+            appendLine(journal)
+            if (boundedLogcat.isNotBlank()) {
                 appendLine()
                 appendLine("=== Системный журнал процесса ===")
-                append(logcat)
+                append(boundedLogcat)
             }
         }
     }

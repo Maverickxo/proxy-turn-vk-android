@@ -73,6 +73,7 @@ class WireGuardHelper(context: Context) {
             // WDTT and VK calls must stay outside the VPN transport path.
             val settingsStore = SettingsStore(appContext)
             settingsStore.migrateLegacyWhitelistMode()
+            settingsStore.migrateWhitelistToBypassOnlyMode()
             if (FORCE_FULL_TUNNEL) {
                 Log.w("WG", "FORCE_FULL_TUNNEL: игнорирую фильтр приложений — весь трафик через туннель")
                 val transportOnly = setOf(appContext.packageName, "com.vkontakte.android", "com.vk.calls")

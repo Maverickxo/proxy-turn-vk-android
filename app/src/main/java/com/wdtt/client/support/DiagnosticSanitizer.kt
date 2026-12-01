@@ -14,6 +14,17 @@ object DiagnosticSanitizer {
         """(?is)-----BEGIN(?: RSA| EC| OPENSSH)? PRIVATE KEY-----.*?-----END(?: RSA| EC| OPENSSH)? PRIVATE KEY-----"""
     )
 
+    /** Keeps a valid UTF-8 tail with a visible marker when a report section is too large. */
+    fun keepUtf8Tail(text: String, maximumBytes: Int, omittedMarker: String): String {
+        require(maximumBytes > 0) { "maximumBytes must be positive" }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (bytes.size <= maximumBytes) return text
+        var start = bytes.size - maximumBytes
+        while (start < bytes.size && (bytes[start].toInt() and 0xC0) == 0x80) start++
+        return omittedMarker.trimEnd() + "\n" +
+            bytes.copyOfRange(start, bytes.size).toString(Charsets.UTF_8)
+    }
+
     /** Same on-device privacy boundary and byte budget used by the iOS client. */
     fun redactForUpload(text: String, maximumBytes: Int = DEFAULT_MAXIMUM_BYTES): String {
         if (text.isEmpty()) return ""
@@ -26,9 +37,10 @@ object DiagnosticSanitizer {
 
         val bytes = result.toByteArray(Charsets.UTF_8)
         if (bytes.size <= maximumBytes) return result
-        var start = bytes.size - maximumBytes
-        while (start < bytes.size && (bytes[start].toInt() and 0xC0) == 0x80) start++
-        return "[Ранние строки журнала не включены в отправку]\n" +
-            bytes.copyOfRange(start, bytes.size).toString(Charsets.UTF_8)
+        return keepUtf8Tail(
+            result,
+            maximumBytes,
+            "[Ранние строки журнала не включены в отправку]",
+        )
     }
 }

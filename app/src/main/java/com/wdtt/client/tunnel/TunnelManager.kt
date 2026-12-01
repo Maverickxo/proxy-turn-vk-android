@@ -89,6 +89,7 @@ object TunnelManager {
     private var readerJob: Job? = null
     private var watchdogJob: Job? = null
     private var detailedLogsJob: Job? = null
+    private var vpnRoutingReloadJob: Job? = null
     private var wgHelper: WireGuardHelper? = null
     
     @Volatile
@@ -1982,6 +1983,59 @@ object TunnelManager {
         if (running.value && currentParams?.isSocksMode != true && !usingShadowCore) {
             scope.launch {
                 wgHelper?.reloadTunnel()
+            }
+        }
+    }
+
+    /**
+     * Applies changes to per-app VPN routing.
+     *
+     * WireGuard can replace its Android VPN interface in-place. Raw mode
+     * cannot: VpnService.Builder application filters are immutable after
+     * establish(), so its TUN and transport must be recreated together.
+     */
+    fun reloadAppRouting(reason: String = "изменён список приложений") {
+        vpnRoutingReloadJob?.cancel()
+        vpnRoutingReloadJob = scope.launch {
+            // A short debounce lets several quick selections become one
+            // reconnect instead of tearing the tunnel down for every tap.
+            delay(350)
+            val params = currentParams
+            when {
+                params == null || (!running.value && !isReconnecting.value) -> {
+                    updateLog(
+                        "app_routing_saved",
+                        "[МАРШРУТИЗАЦИЯ] Список приложений сохранён; применится при подключении",
+                        3,
+                        false,
+                    )
+                }
+                params.isSocksMode -> {
+                    updateLog(
+                        "app_routing_socks",
+                        "[МАРШРУТИЗАЦИЯ] Фильтр приложений не используется в режиме SOCKS5",
+                        3,
+                        false,
+                    )
+                }
+                params.isRawTunMode || usingShadowCore -> {
+                    updateLog(
+                        "app_routing_raw",
+                        "[МАРШРУТИЗАЦИЯ] $reason — пересоздаю Raw VPN-интерфейс",
+                        3,
+                        false,
+                    )
+                    reconnectAll(reason, force = true, preserveVpn = false)
+                }
+                else -> {
+                    updateLog(
+                        "app_routing_wg",
+                        "[МАРШРУТИЗАЦИЯ] $reason — обновляю WireGuard VPN-интерфейс",
+                        3,
+                        false,
+                    )
+                    wgHelper?.reloadTunnel()
+                }
             }
         }
     }

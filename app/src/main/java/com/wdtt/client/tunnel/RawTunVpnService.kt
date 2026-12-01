@@ -219,6 +219,7 @@ class RawTunVpnService : VpnService() {
         val store = SettingsStore(applicationContext)
         val (packages, isWhitelist) = runBlocking(Dispatchers.IO) {
             store.migrateLegacyWhitelistMode()
+            store.migrateWhitelistToBypassOnlyMode()
             val saved = store.excludedApps.first()
             val white = store.isWhitelist.first()
             saved to white
@@ -229,7 +230,30 @@ class RawTunVpnService : VpnService() {
             "com.vkontakte.android",
             "com.vk.calls",
         )
-        diag("App filters: isWhitelist=$isWhitelist userSelected=$userSelected transport=$transport")
+        val lockdown = runCatching { isLockdownEnabled }.getOrDefault(false)
+        val alwaysOn = runCatching { isAlwaysOn }.getOrDefault(false)
+        diag(
+            "App filters: isWhitelist=$isWhitelist userSelected=$userSelected transport=$transport " +
+                "alwaysOn=$alwaysOn lockdown=$lockdown"
+        )
+        if (lockdown && userSelected.isNotEmpty()) {
+            diag(
+                "Android lockdown включён: пользовательский фильтр отключён, чтобы система не блокировала приложения",
+                isError = true,
+            )
+            // Lockdown forbids traffic outside the VPN. Both blacklist and
+            // whitelist filters would otherwise leave at least some user
+            // applications without a usable network. Keep the transport
+            // packages outside to avoid a tunnel loop, but route every user
+            // app through the VPN as a safe fallback.
+            for (pkg in transport) {
+                if (isInstalled(pkg)) {
+                    val r = runCatching { builder.addDisallowedApplication(pkg) }
+                    if (r.isFailure) diag("addDisallowedApplication($pkg) FAILED: ${r.exceptionOrNull()}", isError = true)
+                }
+            }
+            return
+        }
 
         if (isWhitelist) {
             val installed = userSelected.filter { it !in transport && isInstalled(it) }

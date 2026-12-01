@@ -131,7 +131,6 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
     var searchQuery by remember { mutableStateOf("") }
     var showSystemApps by remember { mutableStateOf(false) }
 
-    val isWhitelist by settingsStore.isWhitelist.collectAsStateWithLifecycle(initialValue = false)
     val savedBypass by settingsStore.bypassRoutes.collectAsStateWithLifecycle(initialValue = "")
     val russianSitesDirect by settingsStore.russianSitesDirect.collectAsStateWithLifecycle(initialValue = false)
     val connectionMode by settingsStore.connectionMode.collectAsStateWithLifecycle(
@@ -308,6 +307,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             settingsStore.migrateLegacyWhitelistMode()
+            settingsStore.migrateWhitelistToBypassOnlyMode()
         }
         isMigrationReady = true
         if (AppCache.cachedList != null) return@LaunchedEffect
@@ -675,58 +675,43 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
 
                 ExceptionsPane.Apps -> {
                     Column(modifier = Modifier.fillMaxSize()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 6.dp),
+                            shape = BypassControlShape,
+                            color = colors.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.28f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "Приложения без VPN",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Включите тумблер у приложения, которое должно работать напрямую. Все остальные продолжат работать через VPN.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "При системной настройке «Блокировать без VPN» обход VPN запрещён: для безопасности все приложения останутся внутри VPN.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.68f)
+                                )
+                            }
+                        }
+
                         BypassSearchBar(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                         )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    "Режим",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    if (isWhitelist) "БС: только выбранные через VPN"
-                                    else "ЧС: выбранные мимо VPN",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SLChoiceChip(
-                                    title = "ЧС",
-                                    selected = !isWhitelist,
-                                    onClick = {
-                                        if (isMigrationReady && isWhitelist) scope.launch {
-                                            settingsStore.saveExceptionsMode(false)
-                                            delay(300)
-                                            TunnelManager.reloadWireGuard()
-                                        }
-                                    },
-                                )
-                                SLChoiceChip(
-                                    title = "БС",
-                                    selected = isWhitelist,
-                                    onClick = {
-                                        if (isMigrationReady && !isWhitelist) scope.launch {
-                                            settingsStore.saveExceptionsMode(true)
-                                            delay(300)
-                                            TunnelManager.reloadWireGuard()
-                                        }
-                                    },
-                                )
-                            }
-                        }
 
                         Row(
                             modifier = Modifier
@@ -769,8 +754,11 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                                 selectedPackages + app.packageName
                                             }
                                             scope.launch {
-                                                settingsStore.saveExcludedApps(newList.joinToString(","))
-                                                TunnelManager.reloadWireGuard()
+                                                settingsStore.saveExceptionsMode(
+                                                    newList.joinToString(","),
+                                                    false,
+                                                )
+                                                TunnelManager.reloadAppRouting()
                                             }
                                         }
                                     )
@@ -828,7 +816,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                     HorizontalDivider(color = colors.outlineVariant)
                     ScopeRadio(
                         label = "Только приложения",
-                        subtitle = "${selectedPackages.size} · ${if (isWhitelist) "БС" else "ЧС"}",
+                        subtitle = "${selectedPackages.size} без VPN",
                         selected = exportScope == BypassShare.Scope.Apps,
                         onClick = { exportScope = BypassShare.Scope.Apps }
                     )
@@ -861,7 +849,8 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                 if (peek.hasRoutes) append("${peek.routesCount} сайтов")
                                 if (peek.hasRoutes && peek.hasApps) append(" · ")
                                 if (peek.hasApps) {
-                                    append("${peek.appsCount} прилож. (${if (peek.isWhitelist) "БС" else "ЧС"})")
+                                    append("${peek.appsCount} прилож. без VPN")
+                                    if (peek.isWhitelist) append(" · старый формат будет преобразован")
                                 }
                                 if (peek.isPlainText) append(" · текстовый список")
                             },
@@ -929,7 +918,11 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                         else -> null
                                     }
                                 }
-                                TunnelManager.reloadWireGuard()
+                                if (chosen == BypassShare.Scope.Apps || chosen == BypassShare.Scope.All) {
+                                    TunnelManager.reloadAppRouting("импортирован список приложений")
+                                } else if (!isRawTunMode) {
+                                    TunnelManager.reloadWireGuard()
+                                }
                                 val warn = buildString {
                                     if (result.routesTruncated) {
                                         append(" ⚠ до ${BypassRoutes.MAX_RULES} сайтов")
@@ -940,10 +933,10 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                 }
                                 val summary = when (result.scope) {
                                     BypassShare.Scope.All ->
-                                        "${result.routes} сайтов, ${result.apps} прилож. (${if (result.isWhitelist) "БС" else "ЧС"})"
+                                        "${result.routes} сайтов, ${result.apps} прилож. без VPN"
                                     BypassShare.Scope.Routes -> "${result.routes} сайтов"
                                     BypassShare.Scope.Apps ->
-                                        "${result.apps} прилож. (${if (result.isWhitelist) "БС" else "ЧС"})"
+                                        "${result.apps} прилож. без VPN"
                                 }
                                 Toast.makeText(context, "Импорт: $summary$warn", Toast.LENGTH_LONG).show()
                             } catch (e: Exception) {
@@ -1229,10 +1222,9 @@ fun AppRow(app: AppItem, isSelected: Boolean, onClick: () -> Unit) {
                 )
             }
 
-            Checkbox(
+            SLSwitch(
                 checked = isSelected,
-                onCheckedChange = null,
-                colors = CheckboxDefaults.colors(checkedColor = colors.primary)
+                onCheckedChange = { onClick() },
             )
         }
     }

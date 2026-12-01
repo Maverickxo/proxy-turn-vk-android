@@ -1,6 +1,7 @@
 package com.wdtt.client
 
 import com.wdtt.client.support.DiagnosticSanitizer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,5 +37,19 @@ class DiagnosticSanitizerTest {
 
         assertTrue(result.startsWith("[Ранние строки"))
         assertFalse(result.contains('\uFFFD'))
+    }
+
+    @Test
+    fun sectionLimitKeepsUtf8TailAndMarker() {
+        val result = DiagnosticSanitizer.keepUtf8Tail(
+            "начало-" + "я".repeat(100) + "-конец",
+            maximumBytes = 25,
+            omittedMarker = "[сокращено]",
+        )
+
+        assertTrue(result.startsWith("[сокращено]\n"))
+        assertTrue(result.endsWith("-конец"))
+        assertFalse(result.contains('\uFFFD'))
+        assertEquals(result, DiagnosticSanitizer.keepUtf8Tail(result, 10_000, "unused"))
     }
 }

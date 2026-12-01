@@ -26,20 +26,9 @@ fun MoveToGroupDialog(
     onDismissRequest: () -> Unit,
     onGroupSelected: (String) -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        title = { Text("Переместить в папку") },
-        text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)
-            ) {
+    SLFullScreenSheet(title = "Переместить в папку", onDismiss = onDismissRequest) {
                 if (profile.groupId.isNotEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onGroupSelected("") }
-                        ) {
+                        SLCard(modifier = Modifier.clickable { onGroupSelected("") }) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -51,11 +40,10 @@ fun MoveToGroupDialog(
                                 Text("Убрать из папки", style = MaterialTheme.typography.bodyLarge)
                             }
                         }
-                    }
                 }
                 
                 if (groups.isEmpty() && profile.groupId.isEmpty()) {
-                    item {
+                    SLCard {
                         Text(
                             text = "Сначала создайте папку в меню 'Управление папками'",
                             style = MaterialTheme.typography.bodyMedium,
@@ -65,13 +53,9 @@ fun MoveToGroupDialog(
                         )
                     }
                 }
-                items(groups.filterNot { excludedGroupIds.contains(it.id) }) { group ->
+                groups.filterNot { excludedGroupIds.contains(it.id) }.forEach { group ->
                     val isSelected = group.id == profile.groupId
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onGroupSelected(group.id) }
-                    ) {
+                    SLCard(modifier = Modifier.clickable { onGroupSelected(group.id) }) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -83,31 +67,24 @@ fun MoveToGroupDialog(
                                 Icon(
                                     Icons.Filled.Folder, 
                                     contentDescription = null, 
-                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(Modifier.width(16.dp))
                                 Text(
                                     group.name, 
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             if (isSelected) {
                                 Icon(
                                     Icons.Filled.Check,
                                     contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismissRequest) {
-                Text("Отмена")
-            }
-        }
-    )
+    }
 }

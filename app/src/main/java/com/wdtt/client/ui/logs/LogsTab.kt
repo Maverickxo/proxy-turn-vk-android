@@ -3,451 +3,294 @@ package com.wdtt.client.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Color.TRANSPARENT
+import android.graphics.Typeface
+import android.text.method.ScrollingMovementMethod
+import android.widget.TextView
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.wdtt.client.ConnectionPipelineCard
-import com.wdtt.client.LogEntry
-import com.wdtt.client.TunnelManager
-import com.wdtt.client.WDTTColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.delay
+import com.wdtt.client.support.DiagnosticJournal
+import com.wdtt.client.support.DiagnosticReportCollector
+import com.wdtt.client.support.RemoteDiagnosticUpload
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class UploadNotice(
+    val title: String,
+    val message: String,
+    val code: String? = null,
+)
+
+/** Android counterpart of the iOS LogsView, including its explicit consent flow. */
 @Composable
-fun LogsTab() {
+fun LogsTab(showTitle: Boolean = true) {
     val context = LocalContext.current
-    val currentLogs by TunnelManager.logs.collectAsStateWithLifecycle()
-    val lastFatalError by TunnelManager.lastFatalError.collectAsStateWithLifecycle()
-    val statsText by TunnelManager.stats.collectAsStateWithLifecycle()
-    val isRunning by TunnelManager.running.collectAsStateWithLifecycle()
-    val isConnecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
-    val connectedSinceMs by TunnelManager.connectedSinceMs.collectAsStateWithLifecycle()
-    val pipelineState by TunnelManager.connectionPipeline.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val journal by DiagnosticJournal.displayText.collectAsStateWithLifecycle()
+    var autoScroll by rememberSaveable { mutableStateOf(true) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var confirmShare by remember { mutableStateOf(false) }
+    var confirmUpload by remember { mutableStateOf(false) }
+    var uploadInProgress by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<UploadNotice?>(null) }
 
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(isRunning, connectedSinceMs) {
-        if (!isRunning || connectedSinceMs <= 0L) return@LaunchedEffect
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
-    val uptimeText = if (isRunning && connectedSinceMs > 0L) {
-        TunnelManager.formatUptime(nowMs - connectedSinceMs)
-    } else {
-        null
-    }
-
-    // Синяя статистика закреплена сверху — не тонет среди DNS/VK/капчи.
-    val scrollableLogs = remember(currentLogs) {
-        currentLogs.filter { it.key != "stats" }
-    }
-    val pinnedStatsMessage = remember(statsText, isRunning, isConnecting, currentLogs) {
-        val fromLog = currentLogs.firstOrNull { it.key == "stats" }?.message
-        val message = when {
-            !fromLog.isNullOrBlank() -> fromLog
-            (isRunning || isConnecting) && statsText.isNotBlank() -> "[СТАТИСТИКА] $statsText"
-            else -> null
-        }
-        message?.replace(
-            Regex("""\s*\|\s*↓\s*[\d.,]+\s*МБ\s*/\s*↑\s*[\d.,]+\s*МБ"""),
-            ""
-        )
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(start = 18.dp, end = 18.dp, top = if (showTitle) 30.dp else 4.dp, bottom = 18.dp),
+    ) {
+        if (showTitle) {
             Text(
-                "Лог событий",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
+                "Технический журнал",
+                fontSize = 30.sp,
+                lineHeight = 36.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(bottom = 12.dp),
             )
-            Row {
-                IconButton(onClick = { TunnelManager.clearLogs() }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Clear", tint = MaterialTheme.colorScheme.primary)
-                }
-                IconButton(onClick = {
-                    val text = buildString {
-                        if (pinnedStatsMessage != null) {
-                            appendLine(pinnedStatsMessage)
-                        }
-                        scrollableLogs.forEach { appendLine("${it.message} (x${it.count})") }
-                    }.trim()
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("WDTT Logs", text))
-                    Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
-                }) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MaterialTheme.colorScheme.primary)
-                }
-                IconButton(onClick = {
-                    val uiLogText = buildString {
-                        if (pinnedStatsMessage != null) {
-                            appendLine(pinnedStatsMessage)
-                        }
-                        scrollableLogs.forEach { appendLine("${it.message} (x${it.count})") }
-                    }.trim()
-                    exportFullLog(context, uiLogText)
-                }) {
-                    Icon(Icons.Default.Share, contentDescription = "Export logs", tint = MaterialTheme.colorScheme.primary)
-                }
-            }
         }
 
-        val isDark = isSystemInDarkTheme()
-        val terminalBg = if (isDark) WDTTColors.terminalBgDark else WDTTColors.terminalBg
-
-        // Переживает clearLogs() (вызывается на каждый новый старт подключения) —
-        // без этого текст последней фатальной ошибки исчезал раньше, чем
-        // пользователь успевал его прочитать/скопировать при повторном нажатии
-        // "Подключить".
-        if (lastFatalError != null) {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = lastFatalError.orEmpty(),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("WDTT Error", lastFatalError.orEmpty()))
-                        Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy error", tint = MaterialTheme.colorScheme.onErrorContainer)
-                    }
-                    IconButton(onClick = { TunnelManager.lastFatalError.value = null }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onErrorContainer)
-                    }
-                }
+        SLCard(
+            modifier = Modifier.padding(bottom = 10.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Автопрокрутка", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                SLSwitch(checked = autoScroll, onCheckedChange = { autoScroll = it })
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                JournalAction(
+                    title = "Очистить",
+                    icon = { Icon(Icons.Default.Delete, null, Modifier.size(17.dp)) },
+                    modifier = Modifier.weight(1f),
+                    onClick = { confirmClear = true },
+                )
+                JournalAction(
+                    title = "Поделиться",
+                    icon = { Icon(Icons.Default.Share, null, Modifier.size(17.dp)) },
+                    modifier = Modifier.weight(1f),
+                    onClick = { confirmShare = true },
+                )
+                JournalAction(
+                    title = if (uploadInProgress) "Отправка…" else "На сервер",
+                    icon = {
+                        if (uploadInProgress) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.CloudUpload, null, Modifier.size(17.dp))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = !uploadInProgress,
+                    onClick = { confirmUpload = true },
+                )
             }
         }
 
         Card(
             modifier = Modifier.fillMaxSize(),
-            colors = CardDefaults.cardColors(containerColor = terminalBg),
-            shape = RoundedCornerShape(20.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (pinnedStatsMessage != null || uptimeText != null) {
-                    Surface(
-                        color = WDTTColors.terminalBlue.copy(alpha = if (isDark) 0.18f else 0.12f),
-                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (pinnedStatsMessage != null) {
-                                Text(
-                                    text = pinnedStatsMessage
-                                        .removePrefix("[СТАТИСТИКА] ")
-                                        .removePrefix("[СТАТИСТИКА]"),
-                                    color = WDTTColors.terminalBlue,
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 14.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                            if (uptimeText != null) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Timer,
-                                        contentDescription = null,
-                                        tint = WDTTColors.terminalBlue,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = uptimeText,
-                                        color = WDTTColors.terminalBlue,
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(
-                        color = WDTTColors.terminalBlue.copy(alpha = 0.35f),
-                        thickness = 1.dp
+            if (journal.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Журнал пуст\n\nПодключитесь к VPN или воспроизведите проблему — новые события появятся здесь.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
                     )
                 }
-
-                AnimatedVisibility(
-                    visible = pipelineState.visible,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    Column {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().height(8.dp),
-                            color = WDTTColors.terminalBlue.copy(alpha = if (isDark) 0.10f else 0.08f),
-                        ) {}
-                        ConnectionPipelineCard(
-                            state = pipelineState,
-                            isDark = isDark,
-                        )
-                        HorizontalDivider(
-                            color = WDTTColors.terminalBlue.copy(alpha = 0.20f),
-                            thickness = 1.dp
-                        )
-                    }
-                }
-
-                if (scrollableLogs.isEmpty() && pinnedStatsMessage == null && uptimeText == null && !pipelineState.visible) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Notes,
-                                contentDescription = null,
-                                modifier = Modifier.size(64.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            )
-                            Text(
-                                text = "Логи пусты",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "Здесь будут отображаться события туннеля",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
-                    ) {
-                        items(scrollableLogs, key = { it.key }) { entry ->
-                            LogLine(entry)
-                        }
-                    }
-                }
+            } else {
+                JournalText(journal, autoScroll)
             }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Очистить технический журнал?") },
+            text = { Text("Сохранённые события приложения и туннеля будут удалены. Подключения и настройки останутся.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    DiagnosticJournal.clear()
+                }) { Text("Очистить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (confirmShare) {
+        AlertDialog(
+            onDismissRequest = { confirmShare = false },
+            title = { Text("Передать журнал?") },
+            text = { Text("Журнал может содержать адреса и идентификаторы. Передавайте его только тому, кому доверяете.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmShare = false
+                    scope.launch {
+                        runCatching { DiagnosticReportCollector.export(context) }
+                            .onSuccess { file ->
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(send, "Передать журнал"))
+                            }
+                            .onFailure {
+                                Toast.makeText(context, "Не удалось подготовить журнал: ${it.message}", Toast.LENGTH_LONG).show()
+                            }
+                    }
+                }) { Text("Продолжить") }
+            },
+            dismissButton = { TextButton(onClick = { confirmShare = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (confirmUpload) {
+        AlertDialog(
+            onDismissRequest = { confirmUpload = false },
+            title = { Text("Отправить диагностику на сервер?") },
+            text = { Text("Пароли, токены, cookies, ключи и ссылки подключения будут удалены на телефоне до отправки. Отчёт доступен только администратору и автоматически удалится через 14 дней.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUpload = false
+                    if (DiagnosticJournal.snapshot().isBlank()) {
+                        notice = UploadNotice("Журнал пуст", "Сначала воспроизведите проблему, затем повторите отправку.")
+                        return@TextButton
+                    }
+                    uploadInProgress = true
+                    scope.launch {
+                        runCatching {
+                            RemoteDiagnosticUpload.send(DiagnosticReportCollector.collect())
+                        }.onSuccess { reply ->
+                            uploadInProgress = false
+                            notice = UploadNotice(
+                                "Диагностика отправлена",
+                                "Код отчёта: ${reply.code}\nСообщите этот код администратору.",
+                                reply.code,
+                            )
+                        }.onFailure {
+                            uploadInProgress = false
+                            notice = UploadNotice("Не удалось отправить", it.message ?: "Неизвестная ошибка")
+                        }
+                    }
+                }) { Text("Отправить") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUpload = false }) { Text("Отмена") } },
+        )
+    }
+
+    notice?.let { current ->
+        AlertDialog(
+            onDismissRequest = { notice = null },
+            title = { Text(current.title) },
+            text = { Text(current.message) },
+            confirmButton = {
+                if (current.code != null) {
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Код отчёта", current.code))
+                        notice = null
+                    }) { Text("Скопировать код") }
+                } else {
+                    TextButton(onClick = { notice = null }) { Text("Готово") }
+                }
+            },
+            dismissButton = if (current.code != null) {
+                { TextButton(onClick = { notice = null }) { Text("Готово") } }
+            } else null,
+        )
     }
 }
 
 @Composable
-fun LogLine(entry: LogEntry) {
-    val color = when {
-        entry.isError -> WDTTColors.terminalRed
-        entry.priority <= 2 -> WDTTColors.terminalGreen
-        entry.priority == 3 -> WDTTColors.terminalBlue
-        else -> WDTTColors.terminalText
-    }
-
-    var trigger by remember { mutableIntStateOf(0) }
-    LaunchedEffect(entry.count) { trigger++ }
-
-    val animatedScale by animateFloatAsState(
-        targetValue = if (trigger > 0) 1.15f else 1.0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "scale",
-        finishedListener = { trigger = 0 }
-    )
-
-    val showDnsSettingsAction = entry.key == "go_dns_tip" ||
-        entry.key == "err_vk_dns" ||
-        entry.key == "go_dns_precheck_fail"
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
+private fun JournalAction(
+    title: String,
+    icon: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                color = WDTTColors.terminalCounter.copy(alpha = 0.2f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 24.dp, minHeight = 24.dp)
-                    .graphicsLayer(scaleX = animatedScale, scaleY = animatedScale)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                ) {
-                    Text(
-                        text = "${entry.count}",
-                        color = WDTTColors.terminalBlue,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Text(
-                text = entry.message,
-                color = color,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = if (entry.isError) FontWeight.Bold else FontWeight.Normal,
-                lineHeight = 18.sp,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        if (showDnsSettingsAction) {
-            TextButton(
-                onClick = { TunnelManager.requestOpenAppSettings() },
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-            ) {
-                Text(
-                    "Открыть ⚙️ → Сеть",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
+        icon()
+        Spacer(Modifier.width(4.dp))
+        Text(title, fontSize = 11.5.sp, maxLines = 1)
     }
 }
 
-/**
- * Собирает в один файл и открытый шаринг:
- *  1. UI-лог (то же, что и кнопка "Копировать") — уже распарсенные, читаемые
- *     события: этапы подключения, [RAW-DIAG], статистика.
- *  2. Реальный logcat процесса — всё остальное, включая необработанные
- *     исключения/стектрейсы и системные события (ANR, kill фонового сервиса),
- *     которые ни один парсер в UI-лог не превращает. Без READ_LOGS-разрешения
- *     (недоступно обычным приложениям на современном Android без root)
- *     `logcat -d` возвращает только строки ЭТОГО процесса — этого достаточно,
- *     так как весь наш Log.i/w/e и вывод go_client-подпроцесса попадают
- *     именно туда.
- */
-private fun exportFullLog(context: android.content.Context, uiLogText: String) {
-    MainScope().launch(Dispatchers.IO) {
-        try {
-            val process = ProcessBuilder("logcat", "-d", "-v", "threadtime")
-                .redirectErrorStream(true)
-                .start()
-            val logcatOutput = process.inputStream.bufferedReader().readText()
-            process.waitFor()
-
-            val output = buildString {
-                appendLine("=== Информация о среде ===")
-                appendLine("Приложение: qWDTT ${com.wdtt.client.BuildConfig.VERSION_NAME} (build ${com.wdtt.client.BuildConfig.VERSION_CODE})")
-                appendLine("Устройство: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (${android.os.Build.DEVICE})")
-                appendLine("Android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
-                appendLine()
-                appendLine("=== Текущее подключение ===")
-                appendLine(TunnelManager.connectionDiagnosticsSummary())
-                appendLine()
-                appendLine("=== UI-лог qWDTT ===")
-                appendLine(uiLogText)
-                appendLine()
-                appendLine("=== logcat ===")
-                append(logcatOutput)
+@Composable
+private fun JournalText(text: String, autoScroll: Boolean) {
+    val color = MaterialTheme.colorScheme.onSurface.toArgb()
+    val density = LocalDensity.current
+    val inset = with(density) { 12.dp.roundToPx() }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            TextView(context).apply {
+                setBackgroundColor(TRANSPARENT)
+                setTextColor(color)
+                typeface = Typeface.MONOSPACE
+                textSize = 10f
+                setLineSpacing(0f, 1.08f)
+                setPadding(inset, inset, inset, inset)
+                setTextIsSelectable(true)
+                movementMethod = ScrollingMovementMethod.getInstance()
             }
-
-            val dir = java.io.File(context.cacheDir, "logs").apply { mkdirs() }
-            val timestamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
-            val file = java.io.File(dir, "wdtt_log_$timestamp.txt")
-            file.writeText(output)
-
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                context, "${context.packageName}.fileprovider", file
-            )
-            val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            withContext(Dispatchers.Main) {
-                context.startActivity(
-                    android.content.Intent.createChooser(shareIntent, "Отправить лог").apply {
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        },
+        update = { view ->
+            view.setTextColor(color)
+            if (view.text.toString() != text) {
+                val oldScroll = view.scrollY
+                view.text = text
+                view.post {
+                    if (autoScroll) {
+                        val bottom = ((view.layout?.height ?: 0) - view.height + view.paddingBottom).coerceAtLeast(0)
+                        view.scrollTo(0, bottom)
+                    } else {
+                        view.scrollTo(0, oldScroll)
                     }
-                )
+                }
+            } else if (autoScroll) {
+                view.post {
+                    val bottom = ((view.layout?.height ?: 0) - view.height + view.paddingBottom).coerceAtLeast(0)
+                    view.scrollTo(0, bottom)
+                }
             }
-        } catch (e: Exception) {
-            withContext(Dispatchers.Main) {
-                Toast.makeText(context, "Не удалось выгрузить лог: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
+        },
+    )
 }

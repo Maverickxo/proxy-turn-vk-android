@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"wg-turn-client/provision"
 )
 
 // CaptchaResultChan — канал для получения токена капчи из внешнего решателя (WebView)
@@ -161,6 +164,8 @@ func main() {
 				log.Printf("[КАПЧА] Результат от Kotlin записан в канал")
 			case strings.HasPrefix(line, "TURN_CREDS|"):
 				handleTurnCredsStdinLine(line)
+			case strings.HasPrefix(line, "TRAFFIC_CAPTURE|"):
+				globalTrafficCapture.Command(strings.TrimSpace(strings.TrimPrefix(line, "TRAFFIC_CAPTURE|")))
 			}
 		}
 	}()
@@ -197,8 +202,21 @@ func main() {
 	diagPortsFlag := flag.String("diag-ports", "", "порты сервера для проверки: dtls=56000,direct=56002,raw=56003")
 	diagAuto := flag.Bool("diag-auto", true, "проверять соединение автоматически, если туннель не поднимается")
 	diagTrigger := flag.String("diag-trigger", "", "файл-триггер: появился — запустить проверку (для приложения)")
+	provisionJSONFile := flag.String("provision-json-file", "", "выполнить одну операцию мастера VPS из защищённого JSON-файла")
 
 	flag.Parse()
+	if *provisionJSONFile != "" {
+		raw, err := os.ReadFile(*provisionJSONFile)
+		if err != nil {
+			encoded, _ := json.Marshal(provision.Response{Error: "invalid_request"})
+			fmt.Printf("PROVISION_RESULT|%s\n", encoded)
+			return
+		}
+		result := provision.RunJSON(ctx, raw)
+		encoded, _ := json.Marshal(result)
+		fmt.Printf("PROVISION_RESULT|%s\n", encoded)
+		return
+	}
 	activeConnMode := strings.ToLower(strings.TrimSpace(*connMode))
 	if activeConnMode != "socks" && activeConnMode != "rawtun" {
 		activeConnMode = "vpn"

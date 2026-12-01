@@ -8,6 +8,15 @@ API_LEVEL="${ANDROID_NATIVE_API_LEVEL:-21}"
 NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 GO_VERSION="$(go version | awk '{print $3}' | sed 's/^go//')"
 
+case "$(uname -s)" in
+  Linux) HOST_TAG="linux-x86_64" ;;
+  Darwin) HOST_TAG="darwin-x86_64" ;;
+  *)
+    echo "Unsupported NDK host: $(uname -s)" >&2
+    exit 1
+    ;;
+esac
+
 needs_checklinkname_flag() {
   local major minor
   major="${GO_VERSION%%.*}"
@@ -42,7 +51,7 @@ case "$ABI" in
     ;;
 esac
 
-if [[ -n "$NDK_DIR" && ! -d "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64" ]]; then
+if [[ -n "$NDK_DIR" && ! -d "$NDK_DIR/toolchains/llvm/prebuilt/$HOST_TAG" ]]; then
   NDK_DIR=""
 fi
 
@@ -57,12 +66,15 @@ if [[ -z "$NDK_DIR" && -n "${ANDROID_SDK_ROOT:-}" ]]; then
   NDK_DIR="$(find "$ANDROID_SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n1 || true)"
 fi
 
+if [[ -z "$NDK_DIR" && -n "${ANDROID_HOME:-}" ]]; then
+  NDK_DIR="$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n1 || true)"
+fi
+
 if [[ -z "$NDK_DIR" ]]; then
   echo "NDK not found. Set ANDROID_NDK_HOME or install NDK via Android Studio." >&2
   exit 1
 fi
 
-HOST_TAG="linux-x86_64"
 CC="$NDK_DIR/toolchains/llvm/prebuilt/$HOST_TAG/bin/${CLANG_PREFIX}${API_LEVEL}-clang"
 
 if [[ ! -x "$CC" ]]; then

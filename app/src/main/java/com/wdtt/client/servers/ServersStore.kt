@@ -43,6 +43,12 @@ data class ManagedServer(
     val dtlsPort: Int = 56000,
     val wgPort: Int = 56001,
     val manualPortsEnabled: Boolean = false,
+    val vpnHost: String = "",
+    val sshFingerprint: String = "",
+    val setupStep: String = "access",
+    val vkHashes: List<String> = emptyList(),
+    val rememberAccess: Boolean = false,
+    val installationStarted: Boolean = false,
 )
 
 /**
@@ -80,6 +86,12 @@ class ServersStore(context: Context) {
         private fun dtlsPortKey(id: String) = intPreferencesKey("server_dtls_port_$id")
         private fun wgPortKey(id: String) = intPreferencesKey("server_wg_port_$id")
         private fun manualPortsKey(id: String) = booleanPreferencesKey("server_manual_ports_$id")
+        private fun vpnHostKey(id: String) = stringPreferencesKey("server_vpn_host_$id")
+        private fun sshFingerprintKey(id: String) = stringPreferencesKey("server_ssh_fingerprint_$id")
+        private fun setupStepKey(id: String) = stringPreferencesKey("server_setup_step_$id")
+        private fun vkHashesKey(id: String) = stringPreferencesKey("server_vk_hashes_$id")
+        private fun rememberAccessKey(id: String) = booleanPreferencesKey("server_remember_access_$id")
+        private fun installationStartedKey(id: String) = booleanPreferencesKey("server_installation_started_$id")
     }
 
     private val dataStore = appContext.dataStore
@@ -117,6 +129,12 @@ class ServersStore(context: Context) {
             dtlsPort = prefs[dtlsPortKey(id)] ?: 56000,
             wgPort = prefs[wgPortKey(id)] ?: 56001,
             manualPortsEnabled = prefs[manualPortsKey(id)] ?: false,
+            vpnHost = prefs[vpnHostKey(id)] ?: "",
+            sshFingerprint = prefs[sshFingerprintKey(id)] ?: "",
+            setupStep = prefs[setupStepKey(id)] ?: "access",
+            vkHashes = (prefs[vkHashesKey(id)] ?: "").split(',').filter { it.isNotBlank() },
+            rememberAccess = prefs[rememberAccessKey(id)] ?: false,
+            installationStarted = prefs[installationStartedKey(id)] ?: false,
         )
     }
 
@@ -162,6 +180,12 @@ class ServersStore(context: Context) {
             prefs[dtlsPortKey(server.id)] = server.dtlsPort
             prefs[wgPortKey(server.id)] = server.wgPort
             prefs[manualPortsKey(server.id)] = server.manualPortsEnabled
+            prefs[vpnHostKey(server.id)] = server.vpnHost
+            prefs[sshFingerprintKey(server.id)] = server.sshFingerprint
+            prefs[setupStepKey(server.id)] = server.setupStep
+            prefs[vkHashesKey(server.id)] = server.vkHashes.joinToString(",")
+            prefs[rememberAccessKey(server.id)] = server.rememberAccess
+            prefs[installationStartedKey(server.id)] = server.installationStarted
         }
     }
 
@@ -188,6 +212,12 @@ class ServersStore(context: Context) {
             prefs.remove(dtlsPortKey(id))
             prefs.remove(wgPortKey(id))
             prefs.remove(manualPortsKey(id))
+            prefs.remove(vpnHostKey(id))
+            prefs.remove(sshFingerprintKey(id))
+            prefs.remove(setupStepKey(id))
+            prefs.remove(vkHashesKey(id))
+            prefs.remove(rememberAccessKey(id))
+            prefs.remove(installationStartedKey(id))
         }
     }
 

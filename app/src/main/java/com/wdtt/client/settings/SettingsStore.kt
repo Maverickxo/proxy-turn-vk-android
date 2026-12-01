@@ -20,6 +20,18 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+data class VpnCardAppearance(
+    val style: String = "classic",
+    val palette: String = "iceBlue",
+    val syncPalette: Boolean = false,
+    val showName: Boolean = true,
+    val showRoute: Boolean = true,
+    val showTimer: Boolean = true,
+    val showStats: Boolean = true,
+)
 
 class SettingsStore(context: Context) {
     private val appContext = context.applicationContext
@@ -102,18 +114,36 @@ class SettingsStore(context: Context) {
         private val GO_DNS_CUSTOM = stringPreferencesKey("go_dns_custom")
         private val GO_DNS_DOH_CUSTOM = stringPreferencesKey("go_dns_doh_custom")
         private val OBFS_MODE = stringPreferencesKey("obfs_mode") // "audio" or "video"
-        private val INTERFACE_ROLE = stringPreferencesKey("interface_role") // "user" or "admin"
         
         // ═══ VPN Exclusions Mode ═══
         private val IS_WHITELIST = booleanPreferencesKey("is_whitelist")
         private val SPLIT_TUNNEL_WHITELIST_MIGRATED = booleanPreferencesKey("split_tunnel_whitelist_migrated")
         /** Обход VPN: IP/CIDR/wildcard/домены, по одному на строку. */
         private val BYPASS_ROUTES = stringPreferencesKey("bypass_routes")
+        /** Популярные российские сайты и сервисы идут напрямую, как в iOS-клиенте. */
+        private val RUSSIAN_SITES_DIRECT = booleanPreferencesKey("russian_sites_direct")
 
         // ═══ Theme Mode ═══
         private val THEME_MODE = stringPreferencesKey("theme_mode") // "system", "light", "dark"
         private val IS_DYNAMIC_COLOR = booleanPreferencesKey("is_dynamic_color")
         private val THEME_PALETTE = stringPreferencesKey("theme_palette")
+        private val DARK_MATTER_STYLE = stringPreferencesKey("dark_matter_style")
+        private val DARK_MATTER_COLOR = stringPreferencesKey("dark_matter_color")
+        private val DARK_MATTER_MOTION = booleanPreferencesKey("dark_matter_motion")
+        private val DARK_MATTER_MOTION_MODE = stringPreferencesKey("dark_matter_motion_mode")
+        private val DARK_MATTER_SHIELD = booleanPreferencesKey("dark_matter_shield")
+        private val DARK_MATTER_ROUTES = booleanPreferencesKey("dark_matter_routes")
+        private val DARK_MATTER_QUALITY = stringPreferencesKey("dark_matter_quality")
+        private val DOCK_ACCENT_MODE = stringPreferencesKey("dock_accent_mode")
+        private val DOCK_PULSE = booleanPreferencesKey("dock_pulse")
+        private val VPN_CARD_STYLE = stringPreferencesKey("vpn_card_style")
+        private val VPN_CARD_PALETTE = stringPreferencesKey("vpn_card_palette")
+        private val VPN_CARD_SYNC_PALETTE = booleanPreferencesKey("vpn_card_sync_palette")
+        private val VPN_CARD_NAME = booleanPreferencesKey("vpn_card_name")
+        private val VPN_CARD_ROUTE = booleanPreferencesKey("vpn_card_route")
+        private val VPN_CARD_TIMER = booleanPreferencesKey("vpn_card_timer")
+        private val VPN_CARD_STATS = booleanPreferencesKey("vpn_card_stats")
+        private val ADVANCED_MODE = booleanPreferencesKey("advanced_mode")
 
         val CURRENT_PROFILE_ID = stringPreferencesKey("current_profile_id")
         val CURRENT_PROFILE_NAME = stringPreferencesKey("current_profile_name")
@@ -166,6 +196,22 @@ class SettingsStore(context: Context) {
         private val migrationReady = CompletableDeferred<Unit>()
         @Volatile
         private var migrationStarted = false
+
+        private val PORTABLE_SETTING_NAMES = setOf(
+            "global_vk_hashes", "secondary_vk_hash", "workers_per_hash", "protocol", "listen_port",
+            "manual_ports_enabled", "server_dtls_port", "server_wg_port", "server_direct_port", "server_raw_port",
+            "no_dtls_enabled", "turn_transport", "turn_hosts", "sni", "excluded_apps", "detailed_logs",
+            "captcha_mode", "captcha_solve_method", "captcha_wbv_solve_method", "vk_auth_mode", "vk_anon_path",
+            "go_dns_preset", "go_dns_custom", "go_dns_doh_custom", "obfs_mode",
+            "is_whitelist", "split_tunnel_whitelist_migrated", "bypass_routes", "russian_sites_direct", "theme_mode", "is_dynamic_color",
+            "theme_palette", "dark_matter_style", "dark_matter_color", "dark_matter_motion", "dark_matter_motion_mode",
+            "dark_matter_shield", "dark_matter_routes", "dark_matter_quality", "dock_accent_mode", "dock_pulse",
+            "vpn_card_style", "vpn_card_palette", "vpn_card_sync_palette", "vpn_card_name", "vpn_card_route",
+            "vpn_card_timer", "vpn_card_stats", "advanced_mode", "auto_switch_to_logs", "stop_on_wifi",
+            "bypass_auto_refresh", "connection_pipeline_enabled", "sort_profiles_by_ping", "connection_mode",
+            "socks_port", "socks_auth_enabled", "socks_username", "sub_auto_refresh_hours", "has_seen_welcome_dialog",
+            "update_check_interval_hours", "include_beta_updates",
+        )
 
         /** Нормализованный путь VK для Go-клиента. */
         fun normalizeVkAnonPath(path: String?): String {
@@ -412,15 +458,12 @@ class SettingsStore(context: Context) {
     val goDnsCustom: Flow<String> = dataStore.data.map { it[GO_DNS_CUSTOM] ?: "" }
     val goDnsDohCustom: Flow<String> = dataStore.data.map { it[GO_DNS_DOH_CUSTOM] ?: "" }
     val obfsMode: Flow<String> = dataStore.data.map { normalizeObfsMode(it[OBFS_MODE]) }
-    /** "admin" показывает вкладку Деплой; "user" скрывает. По умолчанию admin. */
-    val interfaceRole: Flow<String> = dataStore.data.map {
-        if ((it[INTERFACE_ROLE] ?: "admin").equals("user", ignoreCase = true)) "user" else "admin"
-    }
     val captchaWbvSolveMethod: Flow<String> = dataStore.data.map { it[CAPTCHA_WBV_SOLVE_METHOD] ?: "auto" }
 
     // ═══ VPN Exclusions Mode ═══
     val isWhitelist: Flow<Boolean> = dataStore.data.map { it[IS_WHITELIST] ?: false }
     val bypassRoutes: Flow<String> = dataStore.data.map { it[BYPASS_ROUTES] ?: "" }
+    val russianSitesDirect: Flow<Boolean> = dataStore.data.map { it[RUSSIAN_SITES_DIRECT] ?: false }
 
     // ═══ Theme Mode ═══
     val hasSeenWelcomeDialog: Flow<Boolean> = dataStore.data
@@ -437,6 +480,60 @@ class SettingsStore(context: Context) {
     val themeMode: Flow<String> = dataStore.data.map { it[THEME_MODE] ?: "system" }
     val isDynamicColor: Flow<Boolean> = dataStore.data.map { it[IS_DYNAMIC_COLOR] ?: false }
     val themePalette: Flow<String> = dataStore.data.map { it[THEME_PALETTE] ?: "indigo" }
+    val darkMatterStyle: Flow<String> = dataStore.data.map {
+        when (it[DARK_MATTER_STYLE]) {
+            "cloud", "silentTransition" -> "silentTransition"
+            else -> "secureEdition"
+        }
+    }
+    val darkMatterColor: Flow<String> = dataStore.data.map {
+        when (val stored = it[DARK_MATTER_COLOR]) {
+            "emerald", "violet", "silver" -> stored
+            else -> "iceBlue"
+        }
+    }
+    val darkMatterMotion: Flow<Boolean> = dataStore.data.map { it[DARK_MATTER_MOTION] ?: true }
+    val darkMatterMotionMode: Flow<String> = dataStore.data.map {
+        it[DARK_MATTER_MOTION_MODE] ?: if (it[DARK_MATTER_MOTION] == false) "disabled" else "full"
+    }
+    val darkMatterShield: Flow<Boolean> = dataStore.data.map { it[DARK_MATTER_SHIELD] ?: true }
+    val darkMatterRoutes: Flow<Boolean> = dataStore.data.map { it[DARK_MATTER_ROUTES] ?: true }
+    val darkMatterQuality: Flow<String> = dataStore.data.map { it[DARK_MATTER_QUALITY] ?: "automatic" }
+    val dockAccentMode: Flow<String> = dataStore.data.map { it[DOCK_ACCENT_MODE] ?: "ice" }
+    val dockPulse: Flow<Boolean> = dataStore.data.map { it[DOCK_PULSE] ?: true }
+    val vpnCardStyle: Flow<String> = dataStore.data.map { it[VPN_CARD_STYLE] ?: "classic" }
+    val vpnCardPalette: Flow<String> = dataStore.data.map {
+        when (val stored = it[VPN_CARD_PALETTE]) {
+            "emerald", "violet", "silver" -> stored
+            else -> "iceBlue"
+        }
+    }
+    val vpnCardSyncPalette: Flow<Boolean> = dataStore.data.map { it[VPN_CARD_SYNC_PALETTE] ?: false }
+    val vpnCardName: Flow<Boolean> = dataStore.data.map { it[VPN_CARD_NAME] ?: true }
+    val vpnCardRoute: Flow<Boolean> = dataStore.data.map { it[VPN_CARD_ROUTE] ?: true }
+    val vpnCardTimer: Flow<Boolean> = dataStore.data.map { it[VPN_CARD_TIMER] ?: true }
+    val vpnCardStats: Flow<Boolean> = dataStore.data.map { it[VPN_CARD_STATS] ?: true }
+    val vpnCardAppearance: Flow<VpnCardAppearance> = dataStore.data.map { values ->
+        val ownPalette = when (val stored = values[VPN_CARD_PALETTE]) {
+            "emerald", "violet", "silver" -> stored
+            else -> "iceBlue"
+        }
+        val syncPalette = values[VPN_CARD_SYNC_PALETTE] ?: false
+        val darkMatterPalette = when (val stored = values[DARK_MATTER_COLOR]) {
+            "emerald", "violet", "silver" -> stored
+            else -> "iceBlue"
+        }
+        VpnCardAppearance(
+            style = values[VPN_CARD_STYLE] ?: "classic",
+            palette = if (syncPalette) darkMatterPalette else ownPalette,
+            syncPalette = syncPalette,
+            showName = values[VPN_CARD_NAME] ?: true,
+            showRoute = values[VPN_CARD_ROUTE] ?: true,
+            showTimer = values[VPN_CARD_TIMER] ?: true,
+            showStats = values[VPN_CARD_STATS] ?: true,
+        )
+    }
+    val advancedMode: Flow<Boolean> = dataStore.data.map { it[ADVANCED_MODE] ?: false }
 
     val currentProfileId: Flow<String> = dataStore.data.map { it[CURRENT_PROFILE_ID] ?: "" }
     val currentProfileName: Flow<String> = dataStore.data.map { it[CURRENT_PROFILE_NAME] ?: "" }
@@ -510,7 +607,7 @@ class SettingsStore(context: Context) {
     suspend fun saveSubscriptionAutoRefreshHours(hours: Int) {
         val normalized = when (hours) {
             SUB_AUTO_REFRESH_NEVER, SUB_AUTO_REFRESH_EVERY_OPEN -> hours
-            6, 12, 24 -> hours
+            6, 12, 24, 72 -> hours
             else -> DEFAULT_SUB_AUTO_REFRESH_HOURS
         }
         dataStore.edit { prefs -> prefs[SUB_AUTO_REFRESH_HOURS] = normalized }
@@ -536,6 +633,66 @@ class SettingsStore(context: Context) {
         dataStore.edit { prefs ->
             prefs[THEME_PALETTE] = palette
         }
+    }
+
+    suspend fun saveDarkMatterStyle(style: String) {
+        val normalized = when (style) {
+            "cloud", "silentTransition" -> "silentTransition"
+            else -> "secureEdition"
+        }
+        dataStore.edit { it[DARK_MATTER_STYLE] = normalized }
+    }
+
+    suspend fun saveDarkMatterColor(color: String) {
+        val normalized = when (color) {
+            "emerald", "violet", "silver" -> color
+            else -> "iceBlue"
+        }
+        dataStore.edit { it[DARK_MATTER_COLOR] = normalized }
+    }
+
+    suspend fun saveDarkMatterMotion(enabled: Boolean) {
+        dataStore.edit { it[DARK_MATTER_MOTION] = enabled }
+    }
+    suspend fun saveDarkMatterMotionMode(value: String) {
+        val normalized = when (value) { "simplified", "disabled" -> value; else -> "full" }
+        dataStore.edit {
+            it[DARK_MATTER_MOTION_MODE] = normalized
+            it[DARK_MATTER_MOTION] = normalized != "disabled"
+        }
+    }
+
+    suspend fun saveDarkMatterShield(enabled: Boolean) { dataStore.edit { it[DARK_MATTER_SHIELD] = enabled } }
+    suspend fun saveDarkMatterRoutes(enabled: Boolean) { dataStore.edit { it[DARK_MATTER_ROUTES] = enabled } }
+    suspend fun saveDarkMatterQuality(value: String) {
+        val normalized = when (value) {
+            "economical", "standard", "highRefresh" -> value
+            "high" -> "highRefresh"
+            else -> "automatic"
+        }
+        dataStore.edit { it[DARK_MATTER_QUALITY] = normalized }
+    }
+    suspend fun saveDockAccentMode(value: String) { dataStore.edit { it[DOCK_ACCENT_MODE] = value } }
+    suspend fun saveDockPulse(enabled: Boolean) { dataStore.edit { it[DOCK_PULSE] = enabled } }
+    suspend fun saveVpnCardStyle(value: String) { dataStore.edit { it[VPN_CARD_STYLE] = value } }
+    suspend fun saveVpnCardPalette(value: String) {
+        val normalized = when (value) {
+            "emerald", "violet", "silver" -> value
+            else -> "iceBlue"
+        }
+        dataStore.edit { it[VPN_CARD_PALETTE] = normalized }
+    }
+    suspend fun saveVpnCardSyncPalette(enabled: Boolean) { dataStore.edit { it[VPN_CARD_SYNC_PALETTE] = enabled } }
+    suspend fun saveVpnCardName(enabled: Boolean) { dataStore.edit { it[VPN_CARD_NAME] = enabled } }
+    suspend fun saveVpnCardRoute(enabled: Boolean) { dataStore.edit { it[VPN_CARD_ROUTE] = enabled } }
+    suspend fun saveAdvancedMode(enabled: Boolean) { dataStore.edit { it[ADVANCED_MODE] = enabled } }
+
+    suspend fun saveVpnCardTimer(enabled: Boolean) {
+        dataStore.edit { it[VPN_CARD_TIMER] = enabled }
+    }
+
+    suspend fun saveVpnCardStats(enabled: Boolean) {
+        dataStore.edit { it[VPN_CARD_STATS] = enabled }
     }
 
     suspend fun saveCurrentProfile(id: String, name: String) {
@@ -620,6 +777,10 @@ class SettingsStore(context: Context) {
 
     suspend fun saveServerRawPort(port: Int) {
         dataStore.edit { prefs -> prefs[SERVER_RAW_PORT] = port.coerceIn(1, 65535) }
+    }
+
+    suspend fun saveServerDirectPort(port: Int) {
+        dataStore.edit { prefs -> prefs[SERVER_DIRECT_PORT] = port.coerceIn(1, 65535) }
     }
 
     suspend fun saveTurnTransport(transport: String) {
@@ -760,13 +921,6 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun saveInterfaceRole(role: String) {
-        val normalized = if (role.equals("user", ignoreCase = true)) "user" else "admin"
-        dataStore.edit { prefs ->
-            prefs[INTERFACE_ROLE] = normalized
-        }
-    }
-
     suspend fun resolveGoDnsArg(): String {
         return when (val preset = normalizeGoDnsPreset(goDnsPreset.first())) {
             "custom" -> {
@@ -794,6 +948,10 @@ class SettingsStore(context: Context) {
         dataStore.edit { prefs -> prefs[BYPASS_ROUTES] = raw.trim() }
     }
 
+    suspend fun saveRussianSitesDirect(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[RUSSIAN_SITES_DIRECT] = enabled }
+    }
+
     suspend fun saveExceptionsMode(packages: String, isWhitelist: Boolean) {
         dataStore.edit { prefs ->
             prefs[EXCLUDED_APPS] = packages
@@ -807,6 +965,48 @@ class SettingsStore(context: Context) {
             prefs[IS_WHITELIST] = isWhitelist
             prefs[SPLIT_TUNNEL_WHITELIST_MIGRATED] = true
         }
+    }
+
+    /** Portable UI/network settings. Device-bound encrypted blobs are never copied. */
+    suspend fun exportPortableSettings(): JSONObject = withContext(Dispatchers.IO) {
+        val prefs = dataStore.data.first()
+        JSONObject().apply {
+            for ((key, value) in prefs.asMap()) {
+                if (key.name !in PORTABLE_SETTING_NAMES) continue
+                val encoded = JSONObject().put("value", value)
+                when (value) {
+                    is String -> encoded.put("type", "string")
+                    is Int -> encoded.put("type", "int")
+                    is Long -> encoded.put("type", "long")
+                    is Boolean -> encoded.put("type", "boolean")
+                    is Float -> encoded.put("type", "float")
+                    is Double -> encoded.put("type", "double")
+                    else -> continue
+                }
+                put(key.name, encoded)
+            }
+            put("portable_socks_password", socksPassword.first())
+        }
+    }
+
+    suspend fun importPortableSettings(root: JSONObject) = withContext(Dispatchers.IO) {
+        dataStore.edit { prefs ->
+            val names = root.keys()
+            while (names.hasNext()) {
+                val name = names.next()
+                if (name !in PORTABLE_SETTING_NAMES) continue
+                val encoded = root.optJSONObject(name) ?: continue
+                when (encoded.optString("type")) {
+                    "string" -> prefs[stringPreferencesKey(name)] = encoded.optString("value")
+                    "int" -> prefs[intPreferencesKey(name)] = encoded.optInt("value")
+                    "long" -> prefs[longPreferencesKey(name)] = encoded.optLong("value")
+                    "boolean" -> prefs[booleanPreferencesKey(name)] = encoded.optBoolean("value")
+                    "float" -> prefs[androidx.datastore.preferences.core.floatPreferencesKey(name)] = encoded.optDouble("value").toFloat()
+                    "double" -> prefs[androidx.datastore.preferences.core.doublePreferencesKey(name)] = encoded.optDouble("value")
+                }
+            }
+        }
+        if (root.has("portable_socks_password")) saveSocksPassword(root.optString("portable_socks_password"))
     }
 
     suspend fun migrateLegacyWhitelistMode() {

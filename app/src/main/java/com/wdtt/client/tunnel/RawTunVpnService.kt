@@ -10,6 +10,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
+internal data class TunInterfaceAddress(val address: String, val prefixLength: Int)
+
+internal fun parseTunInterfaceAddress(value: String): TunInterfaceAddress {
+    val trimmed = value.trim()
+    require(trimmed.isNotEmpty()) { "VPN address is empty" }
+    val address = trimmed.substringBefore('/').trim()
+    require(address.isNotEmpty()) { "VPN address is empty" }
+    val maxPrefix = if (address.contains(':')) 128 else 32
+    val prefix = trimmed.substringAfter('/', "").trim()
+        .takeIf { it.isNotEmpty() }
+        ?.toIntOrNull()
+        ?: maxPrefix
+    require(prefix in 0..maxPrefix) { "Invalid VPN prefix: $prefix" }
+    return TunInterfaceAddress(address, prefix)
+}
+
 /**
  * VpnService для raw-IP режима (без WireGuard): TUN устанавливается сам и
  * отдаётся напрямую в go_client через [TunFdBridge].
@@ -54,7 +70,7 @@ class RawTunVpnService : VpnService() {
 
         val builder = Builder()
         runCatching {
-            builder.setSession("qWDTT-raw")
+            builder.setSession("Shadow Link")
             diag("Builder.setSession OK")
         }.onFailure { diag("Builder.setSession FAILED: ${it}", isError = true) }
 
@@ -63,10 +79,17 @@ class RawTunVpnService : VpnService() {
             diag("Builder.setMtu($mtu) OK")
         }.onFailure { diag("Builder.setMtu($mtu) FAILED: ${it}", isError = true) }
 
-        runCatching {
-            builder.addAddress(ip, 32)
-            diag("Builder.addAddress($ip/32) OK")
-        }.onFailure { diag("Builder.addAddress($ip/32) FAILED: ${it}", isError = true) }
+        val tunAddress = parseTunInterfaceAddress(ip)
+        try {
+            builder.addAddress(tunAddress.address, tunAddress.prefixLength)
+            diag("Builder.addAddress(${tunAddress.address}/${tunAddress.prefixLength}) OK")
+        } catch (e: Exception) {
+            diag(
+                "Builder.addAddress(${tunAddress.address}/${tunAddress.prefixLength}) FAILED: $e",
+                isError = true,
+            )
+            throw e
+        }
 
         // setMetered() тоже НЕ вызывается — оставляем минимальный набор
         // Builder-вызовов.
@@ -131,16 +154,18 @@ class RawTunVpnService : VpnService() {
             return
         }
         val store = SettingsStore(applicationContext)
-        val raw = runBlocking(Dispatchers.IO) { store.bypassRoutes.first() }
-        diag("Bypass routes raw setting: ${if (raw.isBlank()) "(empty)" else raw}")
-        if (raw.isBlank()) {
+        val (raw, russianSitesDirect) = runBlocking(Dispatchers.IO) {
+            store.bypassRoutes.first() to store.russianSitesDirect.first()
+        }
+        diag("Bypass routes raw setting: ${if (raw.isBlank()) "(empty)" else raw}; russianSitesDirect=$russianSitesDirect")
+        if (raw.isBlank() && !russianSitesDirect) {
             runCatching {
                 builder.addRoute("0.0.0.0", 0)
                 diag("Builder.addRoute(0.0.0.0/0) OK (no bypass configured)")
             }.onFailure { diag("Builder.addRoute(0.0.0.0/0) FAILED: ${it}", isError = true) }
             return
         }
-        val result = BypassRoutes.buildAllowedIps(raw, applicationContext)
+        val result = BypassRoutes.buildAllowedIps(raw, applicationContext, russianSitesDirect)
         diag("BypassRoutes.buildAllowedIps: excludeCount=${result.excludeCount} truncated=${result.truncated} unresolved=${result.unresolved}")
         if (result.unresolved.isNotEmpty()) {
             Log.w(TAG, "Bypass unresolved: ${result.unresolved.joinToString()}")

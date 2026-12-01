@@ -34,31 +34,24 @@ fun GroupManagementDialog(
     var editGroup by remember { mutableStateOf<ProfileGroup?>(null) }
     var deleteGroup by remember { mutableStateOf<ProfileGroup?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        title = { Text("Управление папками", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 400.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+    SLFullScreenSheet(title = "Управление папками", onDismiss = onDismissRequest) {
+            SLPrimaryButton("Новая папка", onClick = { showAddDialog = true }, icon = Icons.Filled.Add)
+            SLSectionTitle("Папки подключений", modifier = Modifier.padding(start = 0.dp))
                 if (groups.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    SLCard {
+                      Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
                             Text("У вас пока нет папок", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         }
+                      }
                     }
                 } else {
                     groups.forEach { group ->
                         val isSubscription = subscriptionGroupIds.contains(group.id)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                        ) {
+                        SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -92,36 +85,21 @@ fun GroupManagementDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(onClick = { showAddDialog = true }) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Новая папка")
-            }
-        },
-    )
+    }
 
     if (showAddDialog || editGroup != null) {
         var nameInput by remember { mutableStateOf(editGroup?.name ?: "") }
-        AlertDialog(
-            onDismissRequest = {
+        SLFullScreenSheet(
+            title = if (editGroup == null) "Создать папку" else "Переименовать папку",
+            onDismiss = {
                 showAddDialog = false
                 editGroup = null
             },
-            title = { Text(if (editGroup == null) "Создать папку" else "Переименовать папку") },
-            text = {
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    label = { Text("Название папки") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+        ) {
+            SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)) {
+                SLLabeledField("Название папки", nameInput, { nameInput = it }, placeholder = "Например, Работа")
+            }
+            SLPrimaryButton("Сохранить", onClick = {
                     val finalName = nameInput.trim()
                     val isEditing = editGroup != null
                     val isAdding = showAddDialog
@@ -137,52 +115,26 @@ fun GroupManagementDialog(
                             }
                         }
                     }
-                }) {
-                    Text("Сохранить")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showAddDialog = false
-                    editGroup = null
-                }) {
-                    Text("Отмена")
-                }
-            }
-        )
+                }, enabled = nameInput.trim().isNotEmpty())
+        }
     }
 
     if (deleteGroup != null) {
         val target = deleteGroup!!
         val isSubDelete = subscriptionGroupIds.contains(target.id)
-        AlertDialog(
-            onDismissRequest = { deleteGroup = null },
-            title = { Text(if (isSubDelete) "Удалить подписку?" else "Удалить папку?") },
-            text = {
-                Text(
-                    if (isSubDelete) {
-                        "Подписка «${target.name}» и все её профили будут удалены."
-                    } else {
-                        "Папка «${target.name}» и все профили в ней будут удалены без возможности восстановления."
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
+        SLConfirmationDialog(
+            title = if (isSubDelete) "Удалить подписку?" else "Удалить папку?",
+            message = if (isSubDelete) "Подписка «${target.name}» и все её профили будут удалены."
+                else "Папка «${target.name}» и все профили в ней будут удалены без возможности восстановления.",
+            confirmTitle = "Удалить",
+            destructive = true,
+            onDismiss = { deleteGroup = null },
+            onConfirm = {
                         scope.launch {
                             profilesStore.deleteGroup(target.id)
                             deleteGroup = null
                         }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Удалить")
-                }
             },
-            dismissButton = {
-                TextButton(onClick = { deleteGroup = null }) { Text("Отмена") }
-            }
         )
     }
 }

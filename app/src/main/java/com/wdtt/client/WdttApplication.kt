@@ -2,6 +2,7 @@ package com.wdtt.client
 
 import android.app.Application
 import android.content.Context
+import com.wdtt.client.support.DiagnosticJournal
 import com.wireguard.android.backend.GoBackend
 
 class WdttApplication : Application() {
@@ -13,6 +14,7 @@ class WdttApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticJournal.init(this)
         NotificationHelper.ensureTunnelChannel(this)
         DeployManager.init(this)
         AppShortcuts.refreshAsync(this)

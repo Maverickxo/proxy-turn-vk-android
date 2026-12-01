@@ -21,6 +21,8 @@ import java.io.File
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+import com.wdtt.client.support.DiagnosticJournal
 import kotlin.math.min
 import kotlin.math.pow
 
@@ -33,6 +35,50 @@ data class LogEntry(
     val count: Int = 1,
     val priority: Int = 99, // 0 - Creds, 1 - DTLS, 2 - Ready, 3 - Stats, 99 - Errors/Other
     val isError: Boolean = false
+)
+
+@Stable
+data class ShadowLiveStats(
+    val active: Int = 0,
+    val total: Int = 0,
+    val txBytes: Long = 0,
+    val rxBytes: Long = 0,
+    val txRate: Double = 0.0,
+    val rxRate: Double = 0.0,
+    val turnRttMs: Double = 0.0,
+    val dtlsHandshakeMs: Double = 0.0,
+    val internetRttMs: Double = 0.0,
+    val reconnects: Long = 0,
+    val poolFilled: Int = 0,
+    val poolWithCreds: Int = 0,
+    val poolSize: Int = 0,
+    val poolRelays: Int = 0,
+    val quotaRefusals: Long = 0,
+    val mintPausedSec: Int = 0,
+    val uptimeSec: Long = 0,
+    val sampleAtMs: Long = 0,
+)
+
+@Stable
+data class TrafficAddress(
+    val ip: String,
+    val names: List<String> = emptyList(),
+    val protocols: List<String> = emptyList(),
+    val ports: List<Int> = emptyList(),
+    val sent: Long = 0L,
+    val received: Long = 0L,
+)
+
+@Stable
+data class TrafficCaptureState(
+    val session: String = "",
+    val running: Boolean = false,
+    val startedAtMs: Long = 0L,
+    val untilMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val truncated: Boolean = false,
+    val entries: List<TrafficAddress> = emptyList(),
+    val updatedAtMs: Long = 0L,
 )
 
 object TunnelManager {
@@ -79,6 +125,9 @@ object TunnelManager {
     // Генерируется заново на каждый запуск в start(), читается в startLogReader().
     @Volatile
     private var rawTunSockName: String = ""
+    /** The iOS-derived Go core owns both WRAP-A and WireGuard over our TUN. */
+    @Volatile
+    private var usingShadowCore: Boolean = false
     private var lastContext: java.lang.ref.WeakReference<Context>? = null
     private var forceRegenerateUA = false // принудительная перегенерация UA при ошибках
     private var currentCaptchaMode = "wv" // режим обхода капчи: "wv" или "rjs"
@@ -91,9 +140,9 @@ object TunnelManager {
     private var lastSessionTrafficMb = 0.0
 
     val running = MutableStateFlow(false)
-    /** true с момента нажатия «Подключить» до запуска Go-процесса или ошибки/отмены. */
+    /** true с момента нажатия «Подключить» до фактического подъёма VPN/SOCKS или ошибки. */
     val isConnecting = MutableStateFlow(false)
-    /** Epoch ms когда текущий Go-процесс стал running; 0 если не подключён. */
+    /** Epoch ms, когда фактически поднялся VPN/SOCKS; 0 если не подключён. */
     val connectedSinceMs = MutableStateFlow(0L)
     val logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val unreadErrorCount = MutableStateFlow(0)
@@ -106,6 +155,8 @@ object TunnelManager {
     val lastFatalError = MutableStateFlow<String?>(null)
     val config = MutableStateFlow<String?>(null)
     val stats = MutableStateFlow("Ожидание данных...")
+    val liveStats = MutableStateFlow(ShadowLiveStats())
+    val trafficCapture = MutableStateFlow(TrafficCaptureState())
     val activeWorkers = MutableStateFlow(0)
     val isReconnecting = MutableStateFlow(false)
     val connectionPipeline = MutableStateFlow(ConnectionPipelineState())
@@ -134,6 +185,17 @@ object TunnelManager {
     private fun markRunning(value: Boolean) {
         running.value = value
         connectedSinceMs.value = if (value) System.currentTimeMillis() else 0L
+        if (!value) {
+            liveStats.value = ShadowLiveStats()
+            trafficCapture.value = TrafficCaptureState()
+        }
+    }
+
+    /** Публикуем connected только после создания системного туннеля/прокси. */
+    private fun markTunnelReady() {
+        isConnecting.value = false
+        markRunning(true)
+        restartAttempts = 0
     }
     
     val cooldownSeconds = MutableStateFlow(0)
@@ -261,6 +323,7 @@ object TunnelManager {
     }
 
     private fun updateLog(key: String, message: String, priority: Int, isError: Boolean = false) {
+        DiagnosticJournal.append(message)
         if (isError) {
             val list = logs.value
             if (list.none { it.key == key }) {
@@ -303,7 +366,7 @@ object TunnelManager {
         val appContext = context.applicationContext // Защита от Memory Leak
         
         if (!isSwitching) {
-            clearLogs()
+            resetSessionLogs()
             lastFatalError.value = null
             diagnostics.value = DiagnosticsState(requested = pendingManualDiag)
             // Флаг обновится в startJob через first()/collect; пока — кэш.
@@ -428,8 +491,12 @@ object TunnelManager {
                 updateLog("config_info", "[$hashMode] Хешей=$hashCount, Потоков=$totalWorkers", 1)
 
 
-                // CRITICAL FIX: Use nativeLibraryDir with extractNativeLibs="true"
-                val binaryPath = context.applicationInfo.nativeLibraryDir + "/libclient.so"
+                // Shadow Link VPN profiles use the protocol core shared with
+                // iOS. RAW/SOCKS stay on the legacy binary during migration.
+                val normalizedMode = SettingsStore.normalizeConnectionMode(params.connectionMode)
+                usingShadowCore = normalizedMode == SettingsStore.CONNECTION_MODE_VPN
+                val binaryName = if (usingShadowCore) "libshadowcore.so" else "libclient.so"
+                val binaryPath = context.applicationInfo.nativeLibraryDir + "/$binaryName"
                 val binaryFile = File(binaryPath)
                 
                 if (!binaryFile.exists()) {
@@ -550,7 +617,14 @@ object TunnelManager {
                     }
                     mode == SettingsStore.CONNECTION_MODE_VPN -> {
                         cmd.add("vpn")
-                        updateLog("conn_mode", "[СЕТЬ] Режим: VPN (WireGuard)", 1, false)
+                        if (usingShadowCore) {
+                            rawTunSockName = TunFdBridge.newSocketName()
+                            cmd.add("-tun-fd-sock")
+                            cmd.add(TunFdBridge.goSockPath(rawTunSockName))
+                            updateLog("conn_mode", "[СЕТЬ] Режим: Shadow Link (общее ядро iOS/Android)", 1, false)
+                        } else {
+                            updateLog("conn_mode", "[СЕТЬ] Режим: VPN (WireGuard)", 1, false)
+                        }
                     }
                     else -> {
                         cmd.add("socks")
@@ -676,9 +750,10 @@ object TunnelManager {
                 if (!isSwitching) {
                     transportRestartInProgress = false
                 }
-                isConnecting.value = false
-                markRunning(true)
-                stats.value = "Ожидание данных..."
+                // Запущенный Go-процесс ещё не означает работающий VPN. Он
+                // должен сначала получить RAWCONF/WireGuard-конфиг и передать
+                // TUN fd. До этого главная остаётся в состоянии подключения.
+                stats.value = "Настройка VPN…"
                 startLogReader()
                 startWatchdog(appContext, params)
 
@@ -734,7 +809,7 @@ object TunnelManager {
      * stopService), так что runBlocking здесь не создаёт заметной задержки.
      */
     private fun stopRawTunIfNeeded() {
-        if (currentParams?.isRawTunMode != true) return
+        if (currentParams?.isRawTunMode != true && !usingShadowCore) return
         val ctx = lastContext?.get() ?: return
         runBlocking { runCatching { RawTunEngine.stop(ctx) } }
     }
@@ -811,7 +886,11 @@ object TunnelManager {
                         return@forEachLine
                     }
 
-                    val isError = lineTrim.contains("Ошибка", true) || lineTrim.contains("error", true) || lineTrim.contains("FAIL", true) || lineTrim.contains("timeout", true) || lineTrim.contains("refused", true) || lineTrim.contains("FATAL_AUTH", true)
+                    val isError = lineTrim.contains("Ошибка", true) || lineTrim.contains("error", true) || lineTrim.contains("FAIL", true) || lineTrim.contains("timeout", true) || lineTrim.contains("refused", true) || lineTrim.contains("FATAL_AUTH", true) || lineTrim.startsWith("SHADOW_FATAL|")
+
+                    if (lineTrim.startsWith("SHADOW_FATAL|")) {
+                        android.util.Log.e("ShadowCore", lineTrim)
+                    }
 
                     // 0. FATAL AUTH — мгновенная остановка (пароль / срок / устройство)
                     if (lineTrim.contains("FATAL_AUTH")) {
@@ -892,6 +971,89 @@ object TunnelManager {
                             scope.launch {
                                 handleVkAuthRequired(hash)
                             }
+                        }
+                        return@forEachLine
+                    }
+
+                    if (lineTrim.startsWith("TRAFFIC_CAPTURE|")) {
+                        runCatching {
+                            val json = JSONObject(lineTrim.substringAfter("TRAFFIC_CAPTURE|"))
+                            val rawEntries = json.optJSONArray("entries")
+                            val entries = buildList {
+                                if (rawEntries != null) {
+                                    for (i in 0 until rawEntries.length()) {
+                                        val item = rawEntries.optJSONObject(i) ?: continue
+                                        fun strings(key: String): List<String> {
+                                            val values = item.optJSONArray(key) ?: return emptyList()
+                                            return buildList {
+                                                for (index in 0 until values.length()) {
+                                                    values.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                                                }
+                                            }
+                                        }
+                                        val rawPorts = item.optJSONArray("ports")
+                                        val ports = buildList {
+                                            if (rawPorts != null) for (index in 0 until rawPorts.length()) {
+                                                rawPorts.optInt(index).takeIf { it in 1..65535 }?.let(::add)
+                                            }
+                                        }
+                                        add(
+                                            TrafficAddress(
+                                                ip = item.optString("ip"),
+                                                names = strings("names"),
+                                                protocols = strings("protocols"),
+                                                ports = ports,
+                                                sent = item.optLong("sent"),
+                                                received = item.optLong("received"),
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            trafficCapture.value = TrafficCaptureState(
+                                session = json.optString("session"),
+                                running = json.optBoolean("running"),
+                                startedAtMs = json.optLong("started_at") * 1000L,
+                                untilMs = json.optLong("until") * 1000L,
+                                expiresAtMs = json.optLong("expires_at") * 1000L,
+                                truncated = json.optBoolean("truncated"),
+                                entries = entries,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                        return@forEachLine
+                    }
+
+                    if (lineTrim.startsWith("SHADOW_STATS|")) {
+                        runCatching {
+                            val json = JSONObject(lineTrim.substringAfter("SHADOW_STATS|"))
+                            val previous = liveStats.value
+                            val sampleAt = System.currentTimeMillis()
+                            val tx = json.optLong("tx")
+                            val rx = json.optLong("rx")
+                            val elapsed = ((sampleAt - previous.sampleAtMs) / 1000.0).takeIf {
+                                previous.sampleAtMs > 0 && it > 0
+                            }
+                            liveStats.value = ShadowLiveStats(
+                                active = json.optInt("active"),
+                                total = json.optInt("total"),
+                                txBytes = tx,
+                                rxBytes = rx,
+                                txRate = elapsed?.let { ((tx - previous.txBytes).coerceAtLeast(0)) / it } ?: 0.0,
+                                rxRate = elapsed?.let { ((rx - previous.rxBytes).coerceAtLeast(0)) / it } ?: 0.0,
+                                turnRttMs = json.optDouble("turn_rtt_ms"),
+                                dtlsHandshakeMs = json.optDouble("dtls_handshake_ms"),
+                                internetRttMs = previous.internetRttMs,
+                                reconnects = json.optLong("reconnects"),
+                                poolFilled = json.optInt("pool_filled"),
+                                poolWithCreds = json.optInt("pool_with_creds"),
+                                poolSize = json.optInt("pool_size"),
+                                poolRelays = json.optInt("pool_relays"),
+                                quotaRefusals = json.optLong("quota_refusals"),
+                                mintPausedSec = json.optInt("mint_paused_sec"),
+                                uptimeSec = json.optLong("uptime_sec"),
+                                sampleAtMs = sampleAt,
+                            )
                         }
                         return@forEachLine
                     }
@@ -1192,6 +1354,7 @@ object TunnelManager {
                                         RawTunEngine.start(rawCtx, ip, dnsCsv, mtu, rawTunSockName)
                                         markConnectionPipelineCompleted(ConnectionStep.RAW)
                                         finishConnectionPipeline()
+                                        markTunnelReady()
                                         stats.value = "RAW $ip"
                                     } catch (e: Exception) {
                                         failConnectionPipeline(ConnectionStep.RAW)
@@ -1223,6 +1386,7 @@ object TunnelManager {
                         if (!isRaw) {
                             markConnectionPipelineCompleted(ConnectionStep.SOCKS)
                             finishConnectionPipeline()
+                            markTunnelReady()
                         }
                         stats.value = if (isRaw) {
                             "Ожидание данных..."
@@ -1258,6 +1422,7 @@ object TunnelManager {
                                         }
                                         markConnectionPipelineCompleted(ConnectionStep.VPN)
                                         finishConnectionPipeline()
+                                        markTunnelReady()
                                     } catch (e: Exception) {
                                         failConnectionPipeline(ConnectionStep.VPN)
                                         val msg = "Ошибка запуска VPN: ${e.readableMessage()}"
@@ -1314,7 +1479,14 @@ object TunnelManager {
                     process = null
                     interruptDiagnostics()
                     if (!transportRestartInProgress) {
+                        val stoppedBeforeReady = isConnecting.value && !running.value
                         markRunning(false)
+                        isConnecting.value = false
+                        if (stoppedBeforeReady && lastFatalError.value == null) {
+                            val message = "Подключение прервано до запуска VPN"
+                            lastFatalError.value = message
+                            updateLog("process_stopped_before_tun", message, 99, true)
+                        }
                     }
                 }
             }
@@ -1350,6 +1522,11 @@ object TunnelManager {
      * следующим подключением.
      */
     fun requestDiagnostics(): Boolean {
+        if (usingShadowCore) {
+            val ok = writeGoCommand("DIAG")
+            if (ok) diagnostics.value = DiagnosticsState(requested = true)
+            return ok
+        }
         val proc = process
         val trigger = diagTriggerFile
         if (proc != null && proc.isAlive && trigger != null) {
@@ -1360,6 +1537,11 @@ object TunnelManager {
         pendingManualDiag = true
         diagnostics.value = DiagnosticsState(requested = true)
         return false
+    }
+
+    fun requestTrafficCapture(action: String): Boolean {
+        if (action !in setOf("start", "stop", "clear", "status")) return false
+        return writeGoCommand("TRAFFIC_CAPTURE|$action")
     }
 
     /** Go-процесс ушёл посреди проверки — события `end` уже не будет. */
@@ -1418,7 +1600,7 @@ object TunnelManager {
         watchdogJob = scope.launch {
             var zeroWorkersSince = 0L
             delay(10_000) // Даём 10 сек на старт
-            while (isActive && running.value) {
+            while (isActive && (running.value || isConnecting.value || isReconnecting.value)) {
                 val proc = process
                 if (proc == null || !proc.isAlive) {
                     // Go-процесс мёртв! применяем экспоненциальный бэкофф перед перезапуском
@@ -1427,7 +1609,7 @@ object TunnelManager {
                     activeWorkers.value = 0
                     forceRegenerateUA = true
                     delay(backoffMs)
-                    if (running.value) {
+                    if (running.value || isConnecting.value || isReconnecting.value) {
                         restartAttempts = (restartAttempts + 1).coerceAtMost(6)
                         reconnectAll("процесс упал")
                     }
@@ -1495,7 +1677,7 @@ object TunnelManager {
         reconnectAll(reason, force = force, preserveVpn = true)
     }
 
-    fun isRawTunModeActive(): Boolean = currentParams?.isRawTunMode == true
+    fun isRawTunModeActive(): Boolean = currentParams?.isRawTunMode == true || usingShadowCore
 
     fun hasRecentTransportActivity(maxAgeMs: Long = 25_000L): Boolean {
         val now = System.currentTimeMillis()
@@ -1543,7 +1725,7 @@ object TunnelManager {
                     preservedWireGuardConfig = null
                     withContext(Dispatchers.IO) {
                         ensureTransportStopped(params.port)
-                        if (params.isRawTunMode) {
+                        if (params.isRawTunMode || usingShadowCore) {
                             if (preserveVpn) {
                                 RawTunEngine.prepareForTransportRestart()
                             } else {
@@ -1570,7 +1752,7 @@ object TunnelManager {
                     start(context, params, isSwitching = true)
                     startJob?.join()
                     if (currentParams == null || process == null) return@withLock
-                    if (params.isRawTunMode) {
+                    if (params.isRawTunMode || usingShadowCore) {
                         awaitRawTunReady()
                     } else if (!params.isSocksMode) {
                         awaitWireGuardReady()
@@ -1777,16 +1959,18 @@ object TunnelManager {
 
         val paramsSnapshot = currentParams
         val wgHelperSnapshot = wgHelper
+        val shadowCoreSnapshot = usingShadowCore
         currentParams = null
         stopJob = scope.launch(Dispatchers.IO) {
             runCatching { stopGoProcessGracefully() }
-            if (paramsSnapshot?.isRawTunMode == true) {
+            if (paramsSnapshot?.isRawTunMode == true || shadowCoreSnapshot) {
                 val ctx = lastContext?.get()
                 if (ctx != null) {
                     runCatching { RawTunEngine.stop(ctx) }
                 }
             }
             runCatching { wgHelperSnapshot?.stopTunnel() }
+            usingShadowCore = false
         }
     }
 
@@ -1795,7 +1979,7 @@ object TunnelManager {
         currentParams?.connectionMode?.let { SettingsStore.normalizeConnectionMode(it) }
 
     fun reloadWireGuard() {
-        if (running.value && currentParams?.isSocksMode != true) {
+        if (running.value && currentParams?.isSocksMode != true && !usingShadowCore) {
             scope.launch {
                 wgHelper?.reloadTunnel()
             }
@@ -1817,6 +2001,10 @@ object TunnelManager {
             return
         }
         val mode = requestMode.lowercase()
+        // CAPTCHA_SOLVE is the authoritative transition out of VK bootstrap.
+        // Without it the 30-second VK timeout could terminate a perfectly
+        // valid manual/automatic captcha while its WebView was still open.
+        markConnectionPipelineCaptchaRequired()
 
         try {
             if (mode == "manual") {
@@ -1839,6 +2027,7 @@ object TunnelManager {
             }
             updateLog("captcha_wv_step_4", "[КАПЧА WBV] Капча решена ✓", 5, false)
             writeCaptchaResult(token)
+            advanceConnectionPipeline(ConnectionStep.CAPTCHA, ConnectionStep.WRAP)
         } catch (e: IllegalStateException) {
             val errorMsg = e.message ?: "WV state error"
             updateLog("captcha_wv_err", "[КАПЧА WBV] $errorMsg", 5, true)
@@ -1975,6 +2164,11 @@ object TunnelManager {
     }
 
     fun clearLogs() {
+        resetSessionLogs()
+        DiagnosticJournal.clear()
+    }
+
+    private fun resetSessionLogs() {
         logs.value = emptyList()
         activeWorkers.value = 0
     }

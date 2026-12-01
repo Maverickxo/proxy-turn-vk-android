@@ -255,6 +255,9 @@ func (d *Dispatcher) readLoop() {
 		if d.tunFile == nil {
 			d.clientAddr.Store(&addr)
 		}
+		if d.tunFile != nil {
+			globalTrafficCapture.Observe(buf[:n], true)
+		}
 		d.stats.TotalBytesUp.Add(int64(n))
 
 		if d.tunFile != nil {
@@ -415,6 +418,7 @@ func (d *Dispatcher) writeLoop() {
 			return
 		case pkt := <-d.ReturnCh:
 			if d.tunFile != nil {
+				globalTrafficCapture.Observe(pkt, false)
 				if atomic.CompareAndSwapUint32(&d.firstPktDown, 0, 1) {
 					log.Printf("[ДИСП] [ДЕБАГ] Отправляем ПЕРВЫЙ пакет обратно в TUN (%d байт)", len(pkt))
 				}

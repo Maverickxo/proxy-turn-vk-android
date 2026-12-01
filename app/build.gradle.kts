@@ -19,11 +19,11 @@ android {
     compileSdk = 35
     
     defaultConfig {
-        applicationId = "net.qwdtt.client"
+        applicationId = "net.shadowlink.client"
         minSdk = 28
         targetSdk = 35
-        versionCode = 43
-        versionName = "1.4.5"
+        versionCode = 59
+        versionName = "1.6.4-shadowlink.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -47,9 +47,13 @@ android {
         localProperties.load(localPropertiesFile.inputStream())
     }
 
+    fun signingValue(property: String, environment: String): String? =
+        localProperties.getProperty(property)?.takeIf { it.isNotBlank() }
+            ?: System.getenv(environment)?.takeIf { it.isNotBlank() }
+
     signingConfigs {
         create("release") {
-            val keyFile = localProperties.getProperty("KEYSTORE_FILE")
+            val keyFile = signingValue("KEYSTORE_FILE", "SHADOWLINK_KEYSTORE_FILE")
             if (keyFile != null) {
                 // Резолвим путь: если начинается с "..", берём от корня проекта
                 val resolvedFile = if (keyFile.startsWith("..")) {
@@ -60,9 +64,9 @@ android {
                 }
                 if (resolvedFile.exists()) {
                     storeFile = resolvedFile
-                    storePassword = localProperties.getProperty("KEYSTORE_PASSWORD")
-                    keyAlias = localProperties.getProperty("KEY_ALIAS")
-                    keyPassword = localProperties.getProperty("KEY_PASSWORD")
+                    storePassword = signingValue("KEYSTORE_PASSWORD", "SHADOWLINK_KEYSTORE_PASSWORD")
+                    keyAlias = signingValue("KEY_ALIAS", "SHADOWLINK_KEY_ALIAS")
+                    keyPassword = signingValue("KEY_PASSWORD", "SHADOWLINK_KEY_PASSWORD")
                 } else {
                     println("WARNING: Keystore file not found: $keyFile (resolved: ${resolvedFile.absolutePath})")
                 }
@@ -81,7 +85,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val keyFile = localProperties.getProperty("KEYSTORE_FILE")
+            val keyFile = signingValue("KEYSTORE_FILE", "SHADOWLINK_KEYSTORE_FILE")
             val resolvedFile = if (keyFile != null && keyFile.startsWith("..")) {
                 file(rootDir.resolve(keyFile.substring(3)))
             } else if (keyFile != null) {
@@ -92,7 +96,11 @@ android {
                 signingConfig = signingConfigs.getByName("release")
                 println("✅ Signing config applied: ${resolvedFile.absolutePath}")
             } else {
-                println("⚠️ WARNING: Keystore not found, using debug signing")
+                // Local installable release: non-debuggable/minified, signed with
+                // Android's development key. Production distribution must provide
+                // KEYSTORE_* values in local.properties instead.
+                signingConfig = signingConfigs.getByName("debug")
+                println("⚠️ Release keystore not found, using local development signing")
                 println("   Looked for: ${resolvedFile?.absolutePath ?: keyFile}")
             }
         }
@@ -185,4 +193,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -1,0 +1,78 @@
+package com.wdtt.client
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+class SubscriptionImportTest {
+    @Test
+    fun parsesShadowLinkSchemaWithHashArrayAndManagedPorts() {
+        val parsed = SubscriptionImport.parsePayload(
+            """{
+                "schema":2,
+                "configRevision":42,
+                "subscriptionName":"Shadow Link",
+                "profiles":[{
+                    "name":"Personal",
+                    "peer":"203.0.113.8:57000",
+                    "password":"subscriber-only",
+                    "hashes":["hashAAAA","hashBBBB","hashCCCC","hashDDDD"],
+                    "workers":30,
+                    "port":9000,
+                    "wgPort":57001,
+                    "rawPort":57003
+                }]
+            }""".trimIndent()
+        )
+
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.version)
+        assertEquals("Shadow Link", parsed.subscriptionName)
+        assertEquals("hashAAAA,hashBBBB,hashCCCC,hashDDDD", parsed.profiles.single().vkHashes)
+        assertEquals(57001, parsed.profiles.single().serverWgPort)
+        assertEquals(57003, parsed.profiles.single().serverRawPort)
+    }
+
+    @Test
+    fun addsQwdttFormatWithoutDroppingQueryOrFragment() {
+        assertEquals(
+            "https://vpn.example/sub/abc?token=1&format=qwdtt#profile",
+            SubscriptionImport.qwdttFormatUrl("https://vpn.example/sub/abc?token=1#profile")
+        )
+        assertEquals(
+            "https://vpn.example/sub/abc?format=qwdtt",
+            SubscriptionImport.qwdttFormatUrl("https://vpn.example/sub/abc?format=qwdtt")
+        )
+    }
+
+    @Test
+    fun keepsUnescapedAmpersandsInTrailingQwdttPassword() {
+        val link = "qwdtt://config?name=Phone&peer=vpn.example:56000&pass=first&middle&last"
+
+        assertEquals(
+            "first&middle&last",
+            SubscriptionImport.trailingRawQueryValue(link, "pass")
+        )
+    }
+
+    @Test
+    fun stopsIosInvitationPasswordBeforeInvitationMetadata() {
+        val link = "qwdtt://config?name=Phone&peer=vpn.example:56000" +
+            "&pass=correct%2Bpassword&invitationID=11111111-2222-4333-8444-555555555555" +
+            "&statsToken=abcdefghijklmnopqrstuvwxyz012345"
+
+        assertEquals("correct+password", SubscriptionImport.qwdttPassword(link))
+    }
+
+    @Test
+    fun importsIosInvitationMetadataForSelfServiceStats() {
+        val link = "qwdtt://config?name=Guest&peer=vpn.example:56000&hashes=hashAAAA" +
+            "&workers=9&port=9000&pass=secret&invitationID=11111111-2222-4333-8444-555555555555" +
+            "&statsToken=abcdefghijklmnopqrstuvwxyz012345"
+
+        val profile = SubscriptionImport.parsePayload(link)!!.profiles.single()
+        assertEquals("11111111-2222-4333-8444-555555555555", profile.invitationId)
+        assertEquals("abcdefghijklmnopqrstuvwxyz012345", profile.guestStatsToken)
+        assertEquals("secret", profile.password)
+    }
+}

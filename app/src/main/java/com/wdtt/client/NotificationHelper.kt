@@ -36,7 +36,7 @@ object NotificationHelper {
         }
         val channel = NotificationChannel(
             TUNNEL_CHANNEL_ID,
-            "qWDTT Туннель",
+            "Shadow Link VPN",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "Статус VPN-туннеля и переподключение"

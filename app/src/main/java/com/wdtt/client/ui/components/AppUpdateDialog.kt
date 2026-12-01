@@ -31,11 +31,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.wdtt.client.DownloadState
 import com.wdtt.client.downloadUpdate
-import com.wdtt.client.installApk
+import com.wdtt.client.InstallRequestResult
+import com.wdtt.client.UpdateInstaller
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +51,8 @@ import com.wdtt.client.RemoteVersionSource
 fun AppUpdateDialog(
     release: AppReleaseInfo,
     onPostpone: () -> Unit,
-    onUpdate: () -> Unit
+    onOpenRelease: () -> Unit,
+    onInstallStarted: (InstallRequestResult) -> Unit,
 ) {
     val isTagOnly = release.source == RemoteVersionSource.Tag
     val title = if (isTagOnly) "Найден новый tag" else "Доступно обновление"
@@ -163,20 +165,22 @@ fun AppUpdateDialog(
                                 onClick = {
                                     if (release.downloadUrl != null && !isTagOnly) {
                                         scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                downloadUpdate(context, release.downloadUrl, release.versionTag).collect { newState ->
-                                                    withContext(Dispatchers.Main) {
-                                                        downloadState = newState
-                                                        if (newState is DownloadState.Finished) {
-                                                            installApk(context, newState.file)
-                                                            onPostpone() // Close dialog
+                                            downloadUpdate(context, release)
+                                                .flowOn(Dispatchers.IO)
+                                                .collect { newState ->
+                                                    downloadState = newState
+                                                    if (newState is DownloadState.Finished) {
+                                                        val result = UpdateInstaller.requestInstall(context, newState.file)
+                                                        if (result == InstallRequestResult.Failed) {
+                                                            downloadState = DownloadState.Error("Не удалось открыть системный установщик")
+                                                        } else {
+                                                            onInstallStarted(result)
                                                         }
-                                                    }
                                                 }
                                             }
                                         }
                                     } else {
-                                        onUpdate() // Fallback to browser
+                                        onOpenRelease()
                                     }
                                 },
                                 modifier = Modifier
@@ -201,6 +205,19 @@ fun AppUpdateDialog(
                             )
                             Text(
                                 text = "Скачивание... ${(state.progress * 100).toInt()}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    is DownloadState.Verifying -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(8.dp))
+                            Text(
+                                text = state.message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

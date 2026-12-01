@@ -84,11 +84,13 @@ object BypassShare {
             when (scope) {
                 Scope.All -> {
                     root.put("bypassRoutes", settings.bypassRoutes.first())
+                    root.put("russianSitesDirect", settings.russianSitesDirect.first())
                     root.put("excludedApps", settings.excludedApps.first())
                     root.put("isWhitelist", settings.isWhitelist.first())
                 }
                 Scope.Routes -> {
                     root.put("bypassRoutes", settings.bypassRoutes.first())
+                    root.put("russianSitesDirect", settings.russianSitesDirect.first())
                 }
                 Scope.Apps -> {
                     root.put("excludedApps", settings.excludedApps.first())
@@ -151,6 +153,9 @@ object BypassShare {
                 BypassRoutes.clearResolveCache()
                 routesCount = routes.size
                 truncated = parsed.size > routes.size
+            }
+            if (root.has("russianSitesDirect")) {
+                settings.saveRussianSitesDirect(root.optBoolean("russianSitesDirect"))
             }
         }
 

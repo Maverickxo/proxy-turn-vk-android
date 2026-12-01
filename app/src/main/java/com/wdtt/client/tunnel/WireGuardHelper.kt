@@ -124,7 +124,8 @@ class WireGuardHelper(context: Context) {
                 bypassExcludeCount = 0
             } else {
                 val bypassRaw = settingsStore.bypassRoutes.first()
-                val bypass = BypassRoutes.buildAllowedIps(bypassRaw, appContext)
+                val russianSitesDirect = settingsStore.russianSitesDirect.first()
+                val bypass = BypassRoutes.buildAllowedIps(bypassRaw, appContext, russianSitesDirect)
                 if (bypass.unresolved.isNotEmpty()) {
                     Log.w("WG", "Bypass unresolved: ${bypass.unresolved.joinToString()}")
                 }

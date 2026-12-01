@@ -2,16 +2,28 @@ package com.wdtt.client.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
+import androidx.compose.material.icons.outlined.AddCircle
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,11 +42,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wdtt.client.ProfilesStore
+import com.wdtt.client.SettingsStore
+import kotlinx.coroutines.launch
+import java.net.URI
 import com.wdtt.client.ProfileSubscription
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,45 +81,13 @@ fun AddSubscriptionDialog(
 ) {
     var urlInput by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("Новая подписка", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("Адрес подписки") },
-                    placeholder = { Text("https://example.com/sub.json") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !saving
-                )
-                Text(
-                    "Вставьте ссылку — название и профили загрузятся автоматически.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(urlInput) },
-                enabled = !saving && urlInput.isNotBlank()
-            ) {
-                if (saving) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("Добавить")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { if (!saving) onDismiss() }, enabled = !saving) {
-                Text("Отмена")
-            }
+    SLFullScreenSheet(title = "Новая подписка", onDismiss = { if (!saving) onDismiss() }) {
+        SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 2.dp)) {
+            SLLabeledField("Адрес подписки", urlInput, { urlInput = it }, placeholder = "https://example.com/sub.json", enabled = !saving)
         }
-    )
+        Text("Вставьте ссылку — название и профили загрузятся автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+        SLPrimaryButton(if (saving) "Загрузка…" else "Добавить", onClick = { onConfirm(urlInput) }, enabled = !saving && urlInput.isNotBlank())
+    }
 }
 
 @Composable
@@ -109,21 +96,13 @@ fun DeleteSubscriptionDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Удалить подписку?") },
-        text = { Text("«${sub.name}» и папка с профилями будут удалены.") },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-            ) {
-                Text("Удалить")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
-        }
+    SLConfirmationDialog(
+        title = "Удалить подписку?",
+        message = "«${sub.name}» и папка с профилями будут удалены.",
+        confirmTitle = "Удалить",
+        destructive = true,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
     )
 }
 
@@ -256,4 +235,179 @@ fun SubscriptionInfoCard(
             }
         }
     }
+}
+
+@Composable
+fun ShadowSubscriptionsScreen(
+    settingsStore: SettingsStore,
+    profilesStore: ProfilesStore,
+    onBack: () -> Unit,
+) {
+    val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
+    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val autoRefresh by settingsStore.subscriptionAutoRefreshHours.collectAsStateWithLifecycle(
+        initialValue = SettingsStore.DEFAULT_SUB_AUTO_REFRESH_HOURS,
+    )
+    val scope = rememberCoroutineScope()
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var url by remember { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
+    var refreshingId by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<ProfileSubscription?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showRefreshChoices by remember { mutableStateOf(false) }
+    val selected = subscriptions.firstOrNull { it.id == selectedId }
+
+    ShadowLinkDetailFrame(if (selected == null) "Подписки" else "Подписка", {
+        if (selected != null) selectedId = null else onBack()
+    }) {
+        Column(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (selected == null) {
+                SLSectionTitle("Новая подписка", modifier = Modifier.padding(start = 0.dp))
+                SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                    SLFormTextField(url, { url = it }, "https://example.com/sub.json")
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth().clickable(enabled = !adding && url.isNotBlank()) {
+                            scope.launch {
+                                adding = true
+                                profilesStore.addSubscription(url).fold(
+                                    onSuccess = { url = "" },
+                                    onFailure = { error = it.message ?: "Не удалось добавить подписку" },
+                                )
+                                adding = false
+                            }
+                        }.padding(vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.AddCircle, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Text(if (adding) "Добавляем…" else "Добавить подписку", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Text(
+                    "Принимается HTTPS JSON qWDTT: profiles/servers, массив профилей, Base64 или одиночная qwdtt://config ссылка.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+
+                SLSectionTitle("Подписки", modifier = Modifier.padding(start = 0.dp))
+                if (subscriptions.isEmpty()) {
+                    SLCard { Text("Подписок пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                } else {
+                    subscriptions.forEach { sub ->
+                        val count = profiles.count { it.groupId == sub.groupId }
+                        SLCard {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { selectedId = sub.id }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Default.RssFeed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                    Text(sub.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                                    Text("${subscriptionHost(sub.url)} · профилей: $count", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                    if (sub.lastSyncError.isNotBlank()) Text("Не удалось обновить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+
+                SLSectionTitle("Обновление", modifier = Modifier.padding(start = 0.dp))
+                Box {
+                    SLCard {
+                        SLMenuRow(
+                            "Обновлять при запуске",
+                            autoRefreshLabel(autoRefresh),
+                            Icons.Outlined.Schedule,
+                            showChevron = true,
+                        ) { showRefreshChoices = true }
+                    }
+                    androidx.compose.material3.DropdownMenu(
+                        expanded = showRefreshChoices,
+                        onDismissRequest = { showRefreshChoices = false },
+                    ) {
+                        listOf(0 to "При каждом запуске", 6 to "Если прошло 6 часов", 12 to "Если прошло 12 часов", 24 to "Если прошли сутки", 72 to "Если прошло 3 дня", -1 to "Выключено").forEach { (value, label) ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    showRefreshChoices = false
+                                    scope.launch { settingsStore.saveSubscriptionAutoRefreshHours(value) }
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Приложение проверяет срок при запуске. Если обновление не удалось, рабочие профили не удаляются.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            } else {
+                val count = profiles.count { it.groupId == selected.groupId }
+                SLCard {
+                    Text(selected.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Профилей: $count", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(subscriptionHost(selected.url), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(selected.url, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text("Ссылка может содержать ключ доступа. Передавайте её только доверенным людям.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    if (selected.description.isNotBlank()) Text(selected.description, style = MaterialTheme.typography.bodySmall)
+                    Text("Обновлено: ${formatSyncTime(selected.lastSyncAt)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    if (selected.lastSyncError.isNotBlank()) Text(selected.lastSyncError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            refreshingId = selected.id
+                            scope.launch {
+                                profilesStore.refreshSubscription(selected.id).onFailure { error = it.message ?: "Не удалось обновить" }
+                                refreshingId = null
+                            }
+                        },
+                        enabled = refreshingId == null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (refreshingId == selected.id) "Обновляем…" else "Обновить") }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { pendingDelete = selected },
+                        enabled = refreshingId == null,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    pendingDelete?.let { sub ->
+        DeleteSubscriptionDialog(
+            sub = sub,
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                scope.launch {
+                    profilesStore.deleteSubscription(sub.id)
+                    selectedId = null
+                }
+            },
+        )
+    }
+}
+
+private fun subscriptionHost(url: String): String = runCatching { URI(url).host }.getOrNull().orEmpty().ifBlank { url }
+
+private fun autoRefreshLabel(value: Int): String = when (value) {
+    0 -> "При каждом запуске"
+    6 -> "Если прошло 6 часов"
+    12 -> "Если прошло 12 часов"
+    24 -> "Если прошли сутки"
+    72 -> "Если прошло 3 дня"
+    else -> "Выключено"
 }

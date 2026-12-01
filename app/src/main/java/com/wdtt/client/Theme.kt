@@ -4,6 +4,7 @@ import android.os.Build
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 // ═══ Inter Font Family ═══
@@ -35,18 +37,18 @@ val WDTTTypography = Typography(
     displayLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 57.sp, lineHeight = 64.sp),
     displayMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 45.sp, lineHeight = 52.sp),
     displaySmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 36.sp, lineHeight = 44.sp),
-    headlineLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 32.sp, lineHeight = 40.sp),
+    headlineLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 41.sp, letterSpacing = (-0.4).sp),
     headlineMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 28.sp, lineHeight = 36.sp),
     headlineSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 32.sp),
     titleLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp),
-    titleMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.15.sp),
-    titleSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
-    bodyLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.5.sp),
-    bodyMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.25.sp),
-    bodySmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.4.sp),
-    labelLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
-    labelMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp),
-    labelSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp),
+    titleMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp),
+    titleSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp),
+    bodyLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 17.sp, lineHeight = 22.sp),
+    bodyMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp),
+    labelLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
 )
 
 // ═══ Светлая палитра — «Раф на кокосовом молоке» ═══
@@ -189,12 +191,79 @@ private val ForestDarkColorScheme = darkColorScheme(
     outlineVariant = Color(0xFF48454E),
 )
 
+/** Exact Android counterpart of SLTheme.swift. */
+private val ShadowLinkLightColorScheme = lightColorScheme(
+    primary = Color(0xFF236FD1),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDCEAFF),
+    onPrimaryContainer = Color(0xFF102D51),
+    secondary = Color(0xFF5D6A7C),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFEDF2F8),
+    onSecondaryContainer = Color(0xFF17212F),
+    tertiary = Color(0xFF18835B),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFD7F7E9),
+    onTertiaryContainer = Color(0xFF0C4934),
+    background = Color(0xFFF6F8FB),
+    onBackground = Color(0xFF17212F),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF17212F),
+    surfaceVariant = Color(0xFFEDF2F8),
+    onSurfaceVariant = Color(0xFF5D6A7C),
+    outline = Color(0xFF9BA9BA),
+    outlineVariant = Color(0xFFDDE4ED),
+    error = Color(0xFFC43649),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFE4E7),
+    onErrorContainer = Color(0xFF681A26),
+    inverseSurface = Color(0xFF171D27),
+    inverseOnSurface = Color(0xFFF3F6FA),
+    inversePrimary = Color(0xFF5CAEFF),
+    surfaceTint = Color(0xFF236FD1),
+)
+
+private val ShadowLinkDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF5CAEFF),
+    onPrimary = Color(0xFF082A4C),
+    primaryContainer = Color(0xFF173C61),
+    onPrimaryContainer = Color(0xFFDCEAFF),
+    secondary = Color(0xFFAAB6C6),
+    onSecondary = Color(0xFF202B38),
+    secondaryContainer = Color(0xFF222B38),
+    onSecondaryContainer = Color(0xFFF3F6FA),
+    tertiary = Color(0xFF4DD29A),
+    onTertiary = Color(0xFF073D2B),
+    tertiaryContainer = Color(0xFF174E3A),
+    onTertiaryContainer = Color(0xFFD7F7E9),
+    background = Color(0xFF0D1118),
+    onBackground = Color(0xFFF3F6FA),
+    surface = Color(0xFF171D27),
+    onSurface = Color(0xFFF3F6FA),
+    surfaceVariant = Color(0xFF222B38),
+    onSurfaceVariant = Color(0xFFAAB6C6),
+    outline = Color(0xFF657286),
+    outlineVariant = Color(0xFF303A49),
+    error = Color(0xFFFA7982),
+    onError = Color(0xFF4A1017),
+    errorContainer = Color(0xFF651D29),
+    onErrorContainer = Color(0xFFFFE4E7),
+    inverseSurface = Color(0xFFF3F6FA),
+    inverseOnSurface = Color(0xFF171D27),
+    inversePrimary = Color(0xFF236FD1),
+    surfaceTint = Color(0xFF5CAEFF),
+)
+
+private val ShadowLinkShapes = Shapes(
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+    small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+)
+
 private fun getAppColorScheme(palette: String, isDark: Boolean): androidx.compose.material3.ColorScheme {
-    return when (palette) {
-        "espresso" -> if (isDark) DarkColorScheme else LightColorScheme
-        "forest" -> if (isDark) ForestDarkColorScheme else ForestLightColorScheme
-        else -> if (isDark) IndigoDarkColorScheme else IndigoLightColorScheme
-    }
+    return if (isDark) ShadowLinkDarkColorScheme else ShadowLinkLightColorScheme
 }
 
 // ═══ Расширенные цвета для кастомных элементов ═══
@@ -228,13 +297,7 @@ fun WDTTTheme(
         else -> isSystemInDarkTheme()
     }
 
-    val colorScheme = when {
-        dynamicColor && !darkTheme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            dynamicLightColorScheme(context)
-        }
-        else -> getAppColorScheme(themePalette, darkTheme)
-    }
+    val colorScheme = getAppColorScheme(themePalette, darkTheme)
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -261,6 +324,7 @@ fun WDTTTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = WDTTTypography,
+        shapes = ShadowLinkShapes,
         content = content
     )
 }

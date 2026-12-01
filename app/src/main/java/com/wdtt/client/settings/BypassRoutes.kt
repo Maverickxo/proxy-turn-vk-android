@@ -46,6 +46,26 @@ object BypassRoutes {
     private const val MAX_ALLOWED_PREFIXES = 2000
     private const val MAX_PARALLEL_DNS_RULES = 12
 
+    /** Тот же набор известных российских сервисов, что используется iOS Shadow Link. */
+    internal val RUSSIAN_PRESET_DOMAINS = listOf(
+        "ru", "su", "xn--p1ai", "ozon.com", "ozon.app", "ozon.travel", "ozonusercontent.com",
+        "yandex", "yandex.com", "yandex.net", "yandex.cloud", "yandexcloud.net",
+        "yandexgo.com", "yastatic.net", "yastat.net", "yadi.sk",
+        "wbcontent.net", "wbstatic.net", "paywb.com", "wibes.com",
+        "vk.com", "vk.me", "vk.cc", "userapi.com", "cdn-vk.net", "vk-portal.net",
+        "vk-cdn.net", "vkuser.net", "vkuseraudio.net", "vkuseraudio.com",
+        "vkuservideo.net", "vkuservideo.com",
+    )
+
+    internal val RUSSIAN_PRESET_SEED_HOSTS = listOf(
+        "yandex.ru", "ya.ru", "vk.ru", "mail.ru", "ok.ru",
+        "ozon.ru", "wildberries.ru", "avito.ru", "dzen.ru", "rutube.ru",
+        "gosuslugi.ru", "rbc.ru", "sberbank.ru", "tbank.ru",
+        // Независимые RU-проверки нужны и как реальные сайты, и как контроль
+        // того, что трафик действительно вышел через провайдера, а не через VPN.
+        "lezhitli.ru", "reg.ru", "2ip.ru", "2ip.io",
+    )
+
     private val resolveCache = ConcurrentHashMap<String, Pair<Long, Set<Ipv4Cidr>>>()
     private const val RESOLVE_TTL_MS = 5 * 60 * 1000L
 
@@ -92,8 +112,20 @@ object BypassRoutes {
         return s.trim().trimEnd('.')
     }
 
-    fun hasDomainRules(raw: String): Boolean {
-        return parseRules(raw).any { parseRule(it) == null && domainLookupHosts(it) != null }
+    internal fun effectiveRules(raw: String, russianSitesDirect: Boolean): List<String> {
+        val manual = limitRules(parseRules(raw))
+        if (!russianSitesDirect) return manual
+        // TLD-маркеры ru/su/xn--p1ai/yandex используются iOS для динамического DNS-learning.
+        // WireGuard Android принимает только IP-маршруты, поэтому здесь резолвим тот же
+        // перечень известных сервисов и стартовых RU-хостов; он обновляется каждые 20 минут.
+        val presetHosts = (RUSSIAN_PRESET_SEED_HOSTS + RUSSIAN_PRESET_DOMAINS)
+            .filter(::isDomainName)
+        return (manual + presetHosts).distinct()
+    }
+
+    fun hasDomainRules(raw: String, russianSitesDirect: Boolean = false): Boolean {
+        return effectiveRules(raw, russianSitesDirect)
+            .any { parseRule(it) == null && domainLookupHosts(it) != null }
     }
 
     fun noteAppliedAllowedIps(allowedIps: String) {
@@ -131,8 +163,9 @@ object BypassRoutes {
                         break
                     }
                     val raw = store.bypassRoutes.first()
-                    if (!hasDomainRules(raw)) continue
-                    val result = buildAllowedIps(raw, app)
+                    val russianSitesDirect = store.russianSitesDirect.first()
+                    if (!hasDomainRules(raw, russianSitesDirect)) continue
+                    val result = buildAllowedIps(raw, app, russianSitesDirect)
                     val previous = lastAppliedAllowedIps
                     if (previous != null && result.allowedIps == previous) {
                         Log.d(TAG, "auto-refresh: IPs unchanged (${result.excludeCount} excludes)")
@@ -157,8 +190,18 @@ object BypassRoutes {
         autoRefreshJob = null
     }
 
-    fun buildAllowedIps(rawRules: String, context: Context): BuildResult {
-        val rules = limitRules(parseRules(rawRules))
+    fun buildAllowedIps(
+        rawRules: String,
+        context: Context,
+        russianSitesDirect: Boolean = false,
+    ): BuildResult {
+        val manualRules = limitRules(parseRules(rawRules)).toSet()
+        val rules = effectiveRules(rawRules, russianSitesDirect)
+        val russianPresetRules = if (russianSitesDirect) {
+            effectiveRules("", russianSitesDirect = true).toSet()
+        } else {
+            emptySet()
+        }
         if (rules.isEmpty()) {
             return BuildResult("0.0.0.0/0", 0, emptyList(), false)
         }
@@ -184,8 +227,15 @@ object BypassRoutes {
                         if (parsed != null) {
                             return@async RuleResult(rule, parsed, false)
                         }
-                        val hosts = domainLookupHosts(rule)
-                            ?: return@async RuleResult(rule, null, false)
+                        val hosts = if (rule in russianPresetRules) {
+                            // Встроенные правила работают как доменные суффиксы в iOS.
+                            // Для статической таблицы Android заранее получаем как apex,
+                            // так и самый частый вариант перенаправления на www.
+                            listOf(rule, "www.$rule")
+                        } else {
+                            domainLookupHosts(rule)
+                                ?: return@async RuleResult(rule, null, false)
+                        }
                         val resolved = semaphore.withPermit {
                             resolveHosts(goDnsArg, hosts)
                         }
@@ -206,7 +256,9 @@ object BypassRoutes {
                 break
             }
             if (r.cidrs == null) {
-                unresolved.add(r.rule)
+                // Не пугаем пользователя временным сбоем одного из встроенных CDN.
+                // Ошибки его собственных правил по-прежнему показываем в интерфейсе.
+                if (r.rule in manualRules) unresolved.add(r.rule)
                 continue
             }
             excludes.addAll(r.cidrs)

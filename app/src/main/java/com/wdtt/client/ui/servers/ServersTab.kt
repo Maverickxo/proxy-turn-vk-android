@@ -80,7 +80,7 @@ private sealed class ServersTabScreen {
 }
 
 @Composable
-fun ServersTab() {
+fun ServersTab(onAddServerRequested: (() -> Unit)? = null) {
     val context = LocalContext.current
     val serversStore = remember { ServersStore(context) }
 
@@ -92,7 +92,7 @@ fun ServersTab() {
     // к списку серверов, а не закрыть Activity.
     BackHandler(enabled = screen !is ServersTabScreen.ServerList) {
         screen = when (val current = screen) {
-            is ServersTabScreen.AccessList -> ServersTabScreen.ServerOverview(current.serverId)
+            is ServersTabScreen.AccessList -> ServersTabScreen.ServerDeploy(current.serverId)
             is ServersTabScreen.ServerDeploy -> current.serverId
                 ?.let { ServersTabScreen.ServerOverview(it) }
                 ?: ServersTabScreen.ServerList
@@ -105,8 +105,12 @@ fun ServersTab() {
         when (val s = current) {
             is ServersTabScreen.ServerList -> ServerListScreen(
                 serversStore = serversStore,
-                onOpenServer = { id -> screen = ServersTabScreen.ServerOverview(id) },
-                onAddServer = { screen = ServersTabScreen.ServerDeploy(null) },
+                onOpenServer = { id -> screen = ServersTabScreen.ServerDeploy(id) },
+                onResumeSetup = { id -> screen = ServersTabScreen.ServerDeploy(id) },
+                onAddServer = {
+                    if (onAddServerRequested != null) onAddServerRequested()
+                    else screen = ServersTabScreen.ServerDeploy(null)
+                },
             )
             is ServersTabScreen.ServerOverview -> ServerOverviewHost(
                 serversStore = serversStore,
@@ -118,11 +122,13 @@ fun ServersTab() {
             is ServersTabScreen.AccessList -> AccessListHost(
                 serversStore = serversStore,
                 serverId = s.serverId,
-                onBack = { screen = ServersTabScreen.ServerOverview(s.serverId) },
+                onBack = { screen = ServersTabScreen.ServerDeploy(s.serverId) },
             )
             is ServersTabScreen.ServerDeploy -> DeployScreen(
                 initialServerId = s.serverId,
-                onBack = { screen = s.serverId?.let { ServersTabScreen.ServerOverview(it) } ?: ServersTabScreen.ServerList },
+                onBack = { screen = ServersTabScreen.ServerList },
+                onFinished = { screen = ServersTabScreen.ServerList },
+                onOpenUsers = s.serverId?.let { id -> { screen = ServersTabScreen.AccessList(id) } },
             )
         }
     }
@@ -225,24 +231,18 @@ private fun ServerOverviewHost(
                 }
             )
         }
-        if (showDeleteConfirm) {
-            AlertDialog(
-                onDismissRequest = { showDeleteConfirm = false },
-                title = { Text("Удалить сервер?") },
-                text = { Text("Из приложения будут удалены только данные подключения. Сервер и созданные на нём доступы останутся без изменений.") },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            scope.launch { serversStore.deleteServer(server.id) }
-                            showDeleteConfirm = false
-                            onBack()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    ) { Text("Удалить") }
-                },
-                dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Отмена") } },
-            )
-        }
+        if (showDeleteConfirm) SLConfirmationDialog(
+            title = "Удалить сервер?",
+            message = "Из приложения будут удалены только данные подключения. Сервер и созданные на нём доступы останутся без изменений.",
+            confirmTitle = "Удалить",
+            destructive = true,
+            onDismiss = { showDeleteConfirm = false },
+            onConfirm = {
+                scope.launch { serversStore.deleteServer(server.id) }
+                showDeleteConfirm = false
+                onBack()
+            },
+        )
     }
 }
 
@@ -343,7 +343,7 @@ private fun ServerOverviewScreen(
                 AppSectionCard(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(18.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
@@ -410,13 +410,14 @@ private fun ServerActionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     description: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     AppSectionCard(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = modifier.clickable(onClick = onClick),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -446,6 +447,7 @@ private fun ServerActionCard(
 private fun ServerListScreen(
     serversStore: ServersStore,
     onOpenServer: (String) -> Unit,
+    onResumeSetup: (String) -> Unit,
     onAddServer: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -468,104 +470,41 @@ private fun ServerListScreen(
         multiDeployResults = emptyMap()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (multiSelectMode) "Выберите серверы" else "Серверы",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        if (multiSelectMode) "Выбрано: ${selectedForDeploy.size}" else "Управление вашими VPS",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (multiSelectMode) {
-                    TextButton(onClick = ::exitMultiSelect) {
-                        Text("Отмена")
-                    }
-                }
-            }
+    Column(modifier = Modifier.fillMaxSize()) {
+            SLScreenTitle(
+                "Мои VPS",
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 36.dp, bottom = 16.dp),
+            )
 
-            if (servers.size > 1 && !multiSelectMode) {
-                OutlinedButton(
-                    onClick = { multiSelectMode = true },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Обновить несколько серверов", fontWeight = FontWeight.SemiBold)
-                }
+            SLCard(modifier = Modifier.padding(horizontal = 18.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                SLMenuRow(
+                    title = "Добавить VPS",
+                    subtitle = "Установить VPN на новый сервер",
+                    icon = Icons.Filled.Add,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    showChevron = true,
+                    onClick = onAddServer,
+                )
             }
 
             if (servers.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Icon(
-                            Icons.Filled.Dns,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Spacer(modifier = Modifier.height(26.dp))
-                        Text(
-                            "Добавьте первый VPS, чтобы установить сервер и управлять пользователями",
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(modifier = Modifier.height(30.dp))
-                        Button(
-                            onClick = onAddServer,
-                            modifier = Modifier.widthIn(max = 304.dp).fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Добавить сервер")
-                        }
-                    }
-                }
+                Spacer(modifier = Modifier.weight(1f))
             } else {
+                val readyServers = servers.filter { it.setupStep == "ready" }
+                val pendingServers = servers.filter { it.setupStep != "ready" }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = 20.dp,
-                        top = 4.dp,
-                        bottom = if (multiSelectMode) 24.dp else 104.dp,
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = 12.dp,
+                        bottom = 104.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(servers, key = { it.id }) { server ->
-                        if (multiSelectMode) {
-                            ServerCard(
-                                server = server,
-                                multiSelectMode = true,
-                                isChecked = selectedForDeploy.contains(server.id),
-                                onCheckedChange = { checked ->
-                                    selectedForDeploy = if (checked) selectedForDeploy + server.id else selectedForDeploy - server.id
-                                },
-                                onOpenServer = { onOpenServer(server.id) },
-                            )
-                        } else {
+                    if (readyServers.isNotEmpty()) {
+                        item { SLSectionTitle("Мои серверы", modifier = Modifier.padding(start = 0.dp)) }
+                        items(readyServers, key = { it.id }) { server ->
                             ServerCard(
                                 server = server,
                                 multiSelectMode = false,
@@ -575,38 +514,20 @@ private fun ServerListScreen(
                             )
                         }
                     }
-                }
-            }
-
-            if (multiSelectMode && selectedForDeploy.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.background,
-                ) {
-                    Button(
-                        onClick = { showMultiDeployConfirm = true },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(contentColor = MaterialTheme.colorScheme.onPrimary),
-                    ) {
-                        Text("Установить на выбранные (${selectedForDeploy.size})", fontWeight = FontWeight.SemiBold)
+                    if (pendingServers.isNotEmpty()) {
+                        item { SLSectionTitle("Продолжить настройку", modifier = Modifier.padding(start = 0.dp, top = 4.dp)) }
+                        items(pendingServers, key = { it.id }) { server ->
+                            ServerCard(
+                                server = server,
+                                multiSelectMode = false,
+                                isChecked = false,
+                                onCheckedChange = {},
+                                onOpenServer = { onResumeSetup(server.id) },
+                            )
+                        }
                     }
                 }
             }
-        }
-
-        if (!multiSelectMode && servers.isNotEmpty()) {
-            FloatingActionButton(
-                onClick = onAddServer,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 22.dp).size(58.dp),
-                shape = RoundedCornerShape(20.dp),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp, pressedElevation = 8.dp),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Добавить сервер")
-            }
-        }
     }
 
     if (showMultiDeployConfirm) {
@@ -677,67 +598,43 @@ private fun ServerCard(
     onCheckedChange: (Boolean) -> Unit,
     onOpenServer: () -> Unit,
 ) {
-    AppSectionCard(
+    SLCard(
         modifier = Modifier.clickable {
             if (multiSelectMode) onCheckedChange(!isChecked) else onOpenServer()
         },
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 15.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        shadowElevation = 0.dp,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (multiSelectMode) {
+        if (multiSelectMode) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = isChecked, onCheckedChange = onCheckedChange)
                 Spacer(modifier = Modifier.width(8.dp))
-            } else {
-                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Icon(
-                        Icons.Filled.Dns,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(11.dp).size(22.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
+                Text(server.name.ifBlank { server.ip }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    server.name.ifBlank { server.ip },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (server.name.isNotBlank() && server.name != server.ip) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        server.ip,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    if (server.manualPortsEnabled) "SSH ${server.sshPort} · WG ${server.wgPort}" else "SSH ${server.sshPort}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (!multiSelectMode) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "Открыть сервер",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        } else {
+            SLMenuRow(
+                title = server.name.ifBlank { server.ip },
+                subtitle = if (server.name.isNotBlank() && server.name != server.ip) server.ip else "",
+                icon = if (server.setupStep == "ready") Icons.Filled.Dns else Icons.Filled.CloudUpload,
+                showChevron = true,
+            )
         }
+        Text(
+            when (server.setupStep) {
+                "review" -> "Готов к установке"
+                "installing" -> "Установка · проверить состояние"
+                "vk" -> "Осталось настроить VK"
+                "ready" -> "Сервер настроен"
+                else -> "Не завершён ввод доступа"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            "Состояние сервера ещё не проверено",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -757,7 +654,7 @@ private fun MultiDeployBlockingDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 8.dp,
         ) {

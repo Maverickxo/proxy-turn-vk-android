@@ -1,6 +1,15 @@
 package com.wdtt.client
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -9,25 +18,23 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
-import android.content.Context
-import android.content.Intent
-import androidx.core.content.FileProvider
 
 const val UPDATE_CHECK_NEVER = -1
-const val DEFAULT_UPDATE_CHECK_INTERVAL_HOURS = 12
+const val DEFAULT_UPDATE_CHECK_INTERVAL_HOURS = 24
 
 private const val UPDATE_LOG_TAG = "qWDTT"
-private const val GITHUB_RELEASES_URL = "https://api.github.com/repos/SpaceNeuroX/proxy-turn-vk-android/releases?per_page=30"
-private const val GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/SpaceNeuroX/proxy-turn-vk-android/releases/latest"
-private const val GITHUB_LATEST_RELEASE_WEB_URL = "https://github.com/SpaceNeuroX/proxy-turn-vk-android/releases/latest"
-private const val GITHUB_RELEASE_TAG_URL_PREFIX = "https://github.com/SpaceNeuroX/proxy-turn-vk-android/releases/tag/"
-private const val GITHUB_RELEASE_BY_TAG_URL_PREFIX = "https://api.github.com/repos/SpaceNeuroX/proxy-turn-vk-android/releases/tags/"
-private const val GITHUB_TAGS_URL = "https://api.github.com/repos/SpaceNeuroX/proxy-turn-vk-android/tags?per_page=100"
-private const val GITHUB_TAG_TREE_URL_PREFIX = "https://github.com/SpaceNeuroX/proxy-turn-vk-android/tree/"
+private const val GITHUB_RELEASES_URL = "https://api.github.com/repos/Maverickxo/proxy-turn-vk-android/releases?per_page=30"
+private const val GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Maverickxo/proxy-turn-vk-android/releases/latest"
+private const val GITHUB_LATEST_RELEASE_WEB_URL = "https://github.com/Maverickxo/proxy-turn-vk-android/releases/latest"
+private const val GITHUB_RELEASE_TAG_URL_PREFIX = "https://github.com/Maverickxo/proxy-turn-vk-android/releases/tag/"
+private const val GITHUB_RELEASE_BY_TAG_URL_PREFIX = "https://api.github.com/repos/Maverickxo/proxy-turn-vk-android/releases/tags/"
+private const val GITHUB_TAGS_URL = "https://api.github.com/repos/Maverickxo/proxy-turn-vk-android/tags?per_page=100"
+private const val GITHUB_TAG_TREE_URL_PREFIX = "https://github.com/Maverickxo/proxy-turn-vk-android/tree/"
 private const val GITHUB_API_RATE_LIMIT_FALLBACK_MS = 30L * 60L * 1000L
 private val VERSION_NUMBER_REGEX = Regex("\\d+(?:\\.\\d+)*")
 
@@ -46,6 +53,10 @@ data class AppReleaseInfo(
     val downloadUrl: String? = null,
     val releaseNotes: String = "",
     val isPrerelease: Boolean = false,
+    val downloadName: String? = null,
+    val downloadSize: Long? = null,
+    val expectedSha256: String? = null,
+    val checksumUrl: String? = null,
 )
 
 enum class RemoteVersionSource {
@@ -59,8 +70,13 @@ suspend fun fetchLatestReleaseInfo(
 ): AppReleaseInfo? = withContext(Dispatchers.IO) {
     // Сначала API — там есть assets/.apk. Веб-редирект раньше брался первым и
     // возвращал версию без downloadUrl → в UI всегда «В браузере».
-    var latestRelease = fetchReleaseFromLatestEndpoint(includePrerelease)
-        ?: fetchLatestReleaseFromList(includePrerelease)
+    var latestRelease = if (includePrerelease) {
+        // GitHub /releases/latest deliberately excludes prereleases.
+        fetchLatestReleaseFromList(includePrerelease = true)
+    } else {
+        fetchReleaseFromLatestEndpoint(includePrerelease = false)
+            ?: fetchLatestReleaseFromList(includePrerelease = false)
+    }
         ?: fetchReleaseFromLatestWebRedirect(includePrerelease)
 
     if (latestRelease != null &&
@@ -70,20 +86,16 @@ suspend fun fetchLatestReleaseInfo(
         latestRelease = enrichReleaseWithAssets(latestRelease) ?: latestRelease
     }
 
-    val latestTag = if (includePrerelease) null else fetchLatestTagFromList()
-
-    when {
-        latestRelease == null -> latestTag
-        latestTag == null -> latestRelease
-        isNewerVersion(latestRelease.versionTag, latestTag.versionTag, includePrerelease) -> latestTag
-        else -> latestRelease
-    }
+    // Tags without an APK are source-code markers, not installable Android updates.
+    // Showing them in the updater previously produced a dead-end "open browser" flow.
+    latestRelease?.takeIf { !it.downloadUrl.isNullOrBlank() }
 }
 
 fun isNewerVersion(local: String, remote: String, includePrerelease: Boolean = false): Boolean {
     val localParsed = parseVersionTag(local)
     val remoteParsed = parseVersionTag(remote)
     if (remoteParsed.core.isEmpty()) return false
+    if (remoteParsed.prerelease?.let(::isSemanticPrerelease) == true && !includePrerelease) return false
     if (localParsed.core.isEmpty()) return true
 
     val maxLen = maxOf(localParsed.core.size, remoteParsed.core.size)
@@ -100,6 +112,13 @@ fun isNewerVersion(local: String, remote: String, includePrerelease: Boolean = f
     if (localPre == null && remotePre != null) return includePrerelease
     if (localPre != null && remotePre == null) return true
     return comparePrerelease(remotePre!!, localPre!!) > 0
+}
+
+private fun isSemanticPrerelease(suffix: String): Boolean {
+    val normalized = suffix.lowercase()
+    return listOf("alpha", "beta", "rc", "preview", "dev", "snapshot").any { marker ->
+        normalized == marker || normalized.startsWith("$marker.") || normalized.startsWith("$marker-")
+    }
 }
 
 private data class ParsedVersionTag(
@@ -146,6 +165,7 @@ private fun fetchLatestReleaseFromList(includePrerelease: Boolean): AppReleaseIn
         if (json.optBoolean("draft")) continue
         if (!includePrerelease && json.optBoolean("prerelease")) continue
         val release = json.toAppReleaseInfo() ?: continue
+        if (release.downloadUrl.isNullOrBlank()) continue
         if (bestRelease == null || isNewerVersion(bestRelease.versionTag, release.versionTag, includePrerelease)) {
             bestRelease = release
         }
@@ -324,20 +344,45 @@ private fun enrichReleaseWithAssets(info: AppReleaseInfo): AppReleaseInfo? {
     )
 }
 
-private fun pickApkAssetUrl(assets: JSONArray): String? {
-    data class ApkAsset(val name: String, val url: String)
+private data class ApkAsset(
+    val name: String,
+    val url: String,
+    val size: Long?,
+    val sha256: String?,
+)
+
+private fun pickApkAsset(assets: JSONArray): ApkAsset? {
     val apks = mutableListOf<ApkAsset>()
     for (i in 0 until assets.length()) {
         val asset = assets.optJSONObject(i) ?: continue
         val name = asset.optString("name")
         val url = asset.optString("browser_download_url").trim()
         if (!name.endsWith(".apk", ignoreCase = true) || url.isBlank()) continue
-        apks += ApkAsset(name, url)
+        val digest = asset.optString("digest")
+            .removePrefix("sha256:")
+            .lowercase()
+            .takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        apks += ApkAsset(
+            name = name,
+            url = url,
+            size = asset.optLong("size").takeIf { it > 0L },
+            sha256 = digest,
+        )
     }
     if (apks.isEmpty()) return null
-    return apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }?.url
-        ?: apks.firstOrNull { it.name.contains("arm64", ignoreCase = true) }?.url
-        ?: apks.first().url
+    val abiTokens = Build.SUPPORTED_ABIS.flatMap { abi ->
+        when (abi) {
+            "arm64-v8a" -> listOf("arm64-v8a", "arm64")
+            "armeabi-v7a" -> listOf("armeabi-v7a", "armeabi")
+            "x86_64" -> listOf("x86_64", "x64")
+            "x86" -> listOf("x86")
+            else -> listOf(abi)
+        }
+    }
+    return abiTokens.firstNotNullOfOrNull { token ->
+        apks.firstOrNull { it.name.contains(token, ignoreCase = true) }
+    } ?: apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }
+        ?: apks.first()
 }
 
 private fun JSONObject.toAppReleaseInfo(): AppReleaseInfo? {
@@ -346,15 +391,30 @@ private fun JSONObject.toAppReleaseInfo(): AppReleaseInfo? {
     if (versionTag.isBlank() || releaseUrl.isBlank()) return null
 
     val assets = optJSONArray("assets")
-    val downloadUrl = if (assets != null) pickApkAssetUrl(assets) else null
+    val apk = if (assets != null) pickApkAsset(assets) else null
+    var checksumUrl: String? = null
+    if (assets != null) {
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name")
+            if (name.equals("SHA256SUMS.txt", ignoreCase = true) || name.endsWith(".sha256", ignoreCase = true)) {
+                checksumUrl = asset.optString("browser_download_url").trim().takeIf { it.isNotBlank() }
+                if (name.equals("${apk?.name}.sha256", ignoreCase = true)) break
+            }
+        }
+    }
 
     return AppReleaseInfo(
         versionTag,
         releaseUrl,
         RemoteVersionSource.Release,
-        downloadUrl,
+        apk?.url,
         releaseNotes = optString("body").trim(),
         isPrerelease = optBoolean("prerelease"),
+        downloadName = apk?.name,
+        downloadSize = apk?.size,
+        expectedSha256 = apk?.sha256,
+        checksumUrl = checksumUrl,
     )
 }
 
@@ -379,11 +439,17 @@ private fun extractTagFromReleaseUrl(releaseUrl: String): String? {
 sealed class DownloadState {
     object Idle : DownloadState()
     data class Downloading(val progress: Float) : DownloadState()
+    data class Verifying(val message: String) : DownloadState()
     data class Finished(val file: File) : DownloadState()
     data class Error(val message: String) : DownloadState()
 }
 
-fun downloadUpdate(context: Context, downloadUrl: String, versionTag: String): Flow<DownloadState> = flow {
+fun downloadUpdate(context: Context, release: AppReleaseInfo): Flow<DownloadState> = flow {
+    val downloadUrl = release.downloadUrl
+    if (downloadUrl.isNullOrBlank()) {
+        emit(DownloadState.Error("В выпуске нет APK для этого устройства"))
+        return@flow
+    }
     emit(DownloadState.Downloading(0f))
     var conn: HttpURLConnection? = null
     try {
@@ -393,7 +459,11 @@ fun downloadUpdate(context: Context, downloadUrl: String, versionTag: String): F
         // Clean up old updates
         updatesDir.listFiles()?.forEach { it.delete() }
         
-        val apkFile = File(updatesDir, "qWDTT_$versionTag.apk")
+        val safeName = release.downloadName
+            ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            ?.takeIf { it.endsWith(".apk", ignoreCase = true) }
+            ?: "Shadow_Link_${release.versionTag.replace(Regex("[^A-Za-z0-9._-]"), "_")}.apk"
+        val apkFile = File(updatesDir, safeName)
         
         conn = URL(downloadUrl).openConnection() as HttpURLConnection
         conn.requestMethod = "GET"
@@ -437,6 +507,35 @@ fun downloadUpdate(context: Context, downloadUrl: String, versionTag: String): F
             }
         }
         
+        if (release.downloadSize != null && downloadedBytes != release.downloadSize) {
+            apkFile.delete()
+            emit(DownloadState.Error("Размер APK не совпадает с опубликованным"))
+            return@flow
+        }
+
+        emit(DownloadState.Verifying("Проверка SHA-256…"))
+        val actualSha256 = sha256(apkFile)
+        val expectedSha256 = release.expectedSha256
+            ?: release.checksumUrl?.let { fetchExpectedChecksum(it, release.downloadName ?: safeName) }
+        if (expectedSha256 == null) {
+            apkFile.delete()
+            emit(DownloadState.Error("У выпуска нет контрольной суммы SHA-256"))
+            return@flow
+        }
+        if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+            apkFile.delete()
+            emit(DownloadState.Error("SHA-256 APK не совпадает с GitHub"))
+            return@flow
+        }
+
+        emit(DownloadState.Verifying("Проверка пакета и подписи…"))
+        val verificationError = verifyDownloadedApk(context, apkFile)
+        if (verificationError != null) {
+            apkFile.delete()
+            emit(DownloadState.Error(verificationError))
+            return@flow
+        }
+
         emit(DownloadState.Finished(apkFile))
     } catch (e: Exception) {
         emit(DownloadState.Error(e.message ?: "Unknown error"))
@@ -445,15 +544,122 @@ fun downloadUpdate(context: Context, downloadUrl: String, versionTag: String): F
     }
 }
 
-fun installApk(context: Context, apkFile: File) {
-    try {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+private fun fetchExpectedChecksum(url: String, apkName: String): String? {
+    val text = fetchHttpText(url, "checksum", "text/plain,*/*") ?: return null
+    val digestRegex = Regex("(?i)^([0-9a-f]{64})\\s+\\*?(.+)$")
+    return text.lineSequence().mapNotNull { line ->
+        val match = digestRegex.matchEntire(line.trim()) ?: return@mapNotNull null
+        match.groupValues[1].takeIf { match.groupValues[2].trim() == apkName }
+    }.firstOrNull()
+}
+
+private fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
         }
-        context.startActivity(intent)
-    } catch (e: Exception) {
-        Log.e(UPDATE_LOG_TAG, "Failed to install APK", e)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+@Suppress("DEPRECATION")
+private fun packageInfo(pm: PackageManager, packageNameOrArchive: String, archive: Boolean): PackageInfo? {
+    val flags = PackageManager.GET_SIGNING_CERTIFICATES
+    return if (archive) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            pm.getPackageArchiveInfo(packageNameOrArchive, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageArchiveInfo(packageNameOrArchive, flags)
+        }
+    } else {
+        if (Build.VERSION.SDK_INT >= 33) {
+            pm.getPackageInfo(packageNameOrArchive, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageInfo(packageNameOrArchive, flags)
+        }
+    }
+}
+
+private fun PackageInfo.longVersion(): Long = if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+
+private fun PackageInfo.signerDigests(): Set<String> {
+    val info = signingInfo ?: return emptySet()
+    val signatures = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+    return signatures.orEmpty().map { signature ->
+        MessageDigest.getInstance("SHA-256").digest(signature.toByteArray()).joinToString("") { "%02x".format(it) }
+    }.toSet()
+}
+
+private fun verifyDownloadedApk(context: Context, apkFile: File): String? {
+    val pm = context.packageManager
+    val archive = packageInfo(pm, apkFile.absolutePath, archive = true)
+        ?: return "Файл не является корректным APK"
+    val installed = runCatching { packageInfo(pm, context.packageName, archive = false) }.getOrNull()
+        ?: return "Не удалось прочитать установленное приложение"
+    if (archive.packageName != context.packageName) return "APK предназначен для другого приложения"
+    if (archive.longVersion() <= installed.longVersion()) return "В APK нет более новой сборки"
+    val installedSigners = installed.signerDigests()
+    val archiveSigners = archive.signerDigests()
+    if (installedSigners.isEmpty() || archiveSigners.isEmpty() || archiveSigners.none(installedSigners::contains)) {
+        return "Подпись APK не совпадает с установленным приложением"
+    }
+    return null
+}
+
+enum class InstallRequestResult { InstallerOpened, PermissionRequested, Failed }
+
+object UpdateInstaller {
+    private const val PREFS = "update_installer"
+    private const val PENDING_APK = "pending_apk"
+
+    fun requestInstall(context: Context, apkFile: File): InstallRequestResult {
+        if (!apkFile.isFile) return InstallRequestResult.Failed
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(PENDING_APK, apkFile.absolutePath).apply()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            return try {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                InstallRequestResult.PermissionRequested
+            } catch (e: Exception) {
+                Log.e(UPDATE_LOG_TAG, "Failed to request install permission", e)
+                InstallRequestResult.Failed
+            }
+        }
+        return openInstaller(context, apkFile)
+    }
+
+    fun resumePendingInstall(activity: Activity): InstallRequestResult? {
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val path = prefs.getString(PENDING_APK, null) ?: return null
+        val file = File(path)
+        if (!file.isFile) {
+            prefs.edit().remove(PENDING_APK).apply()
+            return InstallRequestResult.Failed
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) return null
+        return openInstaller(activity, file)
+    }
+
+    private fun openInstaller(context: Context, apkFile: File): InstallRequestResult {
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data = uri
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                putExtra(Intent.EXTRA_RETURN_RESULT, false)
+            }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PENDING_APK).apply()
+            context.startActivity(intent)
+            InstallRequestResult.InstallerOpened
+        } catch (e: Exception) {
+            Log.e(UPDATE_LOG_TAG, "Failed to install APK", e)
+            InstallRequestResult.Failed
+        }
     }
 }

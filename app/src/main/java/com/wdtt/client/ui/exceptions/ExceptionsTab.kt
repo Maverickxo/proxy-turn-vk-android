@@ -2,11 +2,13 @@ package com.wdtt.client.ui
 
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,12 +18,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.ListAlt
+import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.Stable
@@ -46,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.BypassRoutes
 import com.wdtt.client.BypassShare
 import com.wdtt.client.SettingsStore
+import com.wdtt.client.ProfilesStore
 import com.wdtt.client.TunnelManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -70,18 +80,45 @@ object AppCache {
 
 private enum class ExceptionsPane { Routes, Apps }
 
-private val BypassCardShape = RoundedCornerShape(24.dp)
-private val BypassControlShape = RoundedCornerShape(14.dp)
+private val BypassCardShape = RoundedCornerShape(14.dp)
+private val BypassControlShape = RoundedCornerShape(12.dp)
+
+@Composable
+private fun BypassPaneSegment(
+    title: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shape = RoundedCornerShape(7.dp),
+        shadowElevation = if (selected) 1.dp else 0.dp,
+        modifier = modifier.fillMaxHeight().clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                title,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExceptionsTab() {
+fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)? = null) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val settingsStore = remember { SettingsStore(context) }
     val colors = MaterialTheme.colorScheme
 
     var pane by rememberSaveable { mutableStateOf(ExceptionsPane.Routes) }
+    var detailPane by rememberSaveable { mutableStateOf<ExceptionsPane?>(null) }
 
     val savedExcluded by settingsStore.excludedApps.collectAsStateWithLifecycle(initialValue = "")
     val selectedPackages = remember(savedExcluded) {
@@ -96,9 +133,14 @@ fun ExceptionsTab() {
 
     val isWhitelist by settingsStore.isWhitelist.collectAsStateWithLifecycle(initialValue = false)
     val savedBypass by settingsStore.bypassRoutes.collectAsStateWithLifecycle(initialValue = "")
+    val russianSitesDirect by settingsStore.russianSitesDirect.collectAsStateWithLifecycle(initialValue = false)
     val connectionMode by settingsStore.connectionMode.collectAsStateWithLifecycle(
         initialValue = SettingsStore.CONNECTION_MODE_VPN
     )
+    val profilesStore = remember { ProfilesStore(context) }
+    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
+    val currentProfile = profiles.firstOrNull { it.id == currentProfileId }
     val isRawTunMode = SettingsStore.normalizeConnectionMode(connectionMode) ==
         SettingsStore.CONNECTION_MODE_RAWTUN
     val tunnelRunning by TunnelManager.running.collectAsStateWithLifecycle(initialValue = false)
@@ -130,7 +172,7 @@ fun ExceptionsTab() {
                 settingsStore.saveBypassRoutes(raw)
                 BypassRoutes.clearResolveCache()
                 val result = withContext(Dispatchers.IO) {
-                    BypassRoutes.buildAllowedIps(raw, context)
+                    BypassRoutes.buildAllowedIps(raw, context, russianSitesDirect)
                 }
                 bypassHint = when {
                     result.unresolved.isNotEmpty() ->
@@ -146,6 +188,32 @@ fun ExceptionsTab() {
                 if (!isRawTunMode) {
                     TunnelManager.reloadWireGuard()
                 }
+            } catch (e: Exception) {
+                bypassHint = "Ошибка: ${e.message}"
+            } finally {
+                bypassBusy = false
+            }
+        }
+    }
+
+    fun setRussianSitesDirect(enabled: Boolean) {
+        if (bypassBusy || enabled == russianSitesDirect) return
+        scope.launch {
+            bypassBusy = true
+            bypassHint = null
+            try {
+                settingsStore.saveRussianSitesDirect(enabled)
+                BypassRoutes.clearResolveCache()
+                val result = withContext(Dispatchers.IO) {
+                    BypassRoutes.buildAllowedIps(savedBypass, context, enabled)
+                }
+                bypassHint = when {
+                    result.truncated -> "Часть адресов не поместилась в таблицу маршрутов"
+                    isRawTunMode && tunnelRunning -> "Применится при следующем подключении"
+                    enabled -> "RU-обход включён · ${result.excludeCount} адресов напрямую"
+                    else -> "RU-обход выключен"
+                }
+                if (!isRawTunMode) TunnelManager.reloadWireGuard()
             } catch (e: Exception) {
                 bypassHint = "Ошибка: ${e.message}"
             } finally {
@@ -292,6 +360,85 @@ fun ExceptionsTab() {
         )
     }
 
+    BackHandler(enabled = !showTitle && detailPane != null) { detailPane = null }
+    LaunchedEffect(detailPane) {
+        detailPane?.let { pane = it }
+    }
+
+    if (!showTitle && detailPane == null) {
+        val routeConfigured = russianSitesDirect || bypassRules.isNotEmpty()
+        val modeTitle = when (SettingsStore.normalizeConnectionMode(connectionMode)) {
+            SettingsStore.CONNECTION_MODE_RAWTUN -> "qWDTT RAW"
+            SettingsStore.CONNECTION_MODE_SOCKS -> "Локальный SOCKS5"
+            else -> "VPN через VK"
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+        ) {
+            SLSectionTitle(
+                currentProfile?.let { "Выбранное подключение: ${it.name}" } ?: "Выбранное подключение",
+                modifier = Modifier.padding(start = 0.dp),
+            )
+            SLCard {
+                SLMenuRow(
+                    title = currentProfile?.let { modeTitle } ?: "Нет подключения",
+                    subtitle = currentProfile?.peer.orEmpty(),
+                    icon = Icons.Outlined.NetworkCheck,
+                )
+            }
+
+            SLSectionTitle("Обход VPN", modifier = Modifier.padding(start = 0.dp, top = 14.dp))
+            SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Language, null, tint = colors.primary, modifier = Modifier.size(23.dp))
+                    Text("RU-сайты напрямую", color = colors.onSurface, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(start = 13.dp))
+                    Text("Эксперимент", color = ShadowLinkColors.Warning, fontSize = 11.sp, modifier = Modifier.padding(end = 10.dp))
+                    SLSwitch(russianSitesDirect, ::setRussianSitesDirect, enabled = !bypassBusy)
+                }
+                HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(start = 36.dp))
+                SLMenuRow(
+                    title = "Адреса вне VPN",
+                    subtitle = if (routeConfigured) "Настроено · ${bypassRules.size}" else "Выкл.",
+                    icon = Icons.Outlined.AltRoute,
+                    showChevron = true,
+                    onClick = { detailPane = ExceptionsPane.Routes },
+                )
+                HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                SLMenuRow(
+                    title = "Приложения вне VPN",
+                    subtitle = if (selectedPackages.isEmpty()) "Не выбраны" else "Выбрано: ${selectedPackages.size}",
+                    icon = Icons.Outlined.Apps,
+                    showChevron = true,
+                    onClick = { detailPane = ExceptionsPane.Apps },
+                )
+                if (onOpenNetworkActivity != null) {
+                    HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                    SLMenuRow(
+                        title = "Сетевые обращения",
+                        subtitle = "Адреса через VPN",
+                        icon = Icons.Outlined.ListAlt,
+                        showChevron = true,
+                        onClick = onOpenNetworkActivity,
+                    )
+                }
+            }
+            Text(
+                "Правила общие для всех подключений. RU-режим выводит .ru, .рф, .su и известные российские сервисы; остальной трафик остаётся в VPN. Изменения применяются после переподключения.",
+                color = colors.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -300,21 +447,35 @@ fun ExceptionsTab() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp, bottom = 12.dp),
+                .padding(top = 0.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "Обход",
-                style = MaterialTheme.typography.headlineSmall.copy(
+            if (!showTitle && detailPane != null) {
+                IconButton(onClick = { detailPane = null }, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Назад", tint = colors.primary)
+                }
+                Text(
+                    if (detailPane == ExceptionsPane.Routes) "Адреса вне VPN" else "Приложения вне VPN",
+                    color = colors.onSurface,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.2).sp
-                ),
-                color = colors.onSurface,
-                modifier = Modifier.weight(1f)
-            )
+                    modifier = Modifier.weight(1f).padding(start = 6.dp),
+                )
+            } else if (showTitle) {
+                Text(
+                    "Обход",
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp
+                    ),
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            } else Spacer(Modifier.weight(1f))
             IconButton(
                 onClick = { showExportDialog = true },
-                enabled = !shareBusy && !bypassBusy
+                enabled = !shareBusy && !bypassBusy,
+                modifier = Modifier.size(42.dp),
             ) {
                 Icon(
                     Icons.Outlined.FileUpload,
@@ -324,7 +485,8 @@ fun ExceptionsTab() {
             }
             IconButton(
                 onClick = { importLauncher.launch("*/*") },
-                enabled = !shareBusy && !bypassBusy
+                enabled = !shareBusy && !bypassBusy,
+                modifier = Modifier.size(42.dp),
             ) {
                 Icon(
                     Icons.Outlined.FileDownload,
@@ -345,62 +507,81 @@ fun ExceptionsTab() {
             )
         }
 
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 14.dp)
-        ) {
-            SegmentedButton(
-                selected = pane == ExceptionsPane.Routes,
-                onClick = { pane = ExceptionsPane.Routes },
-                shape = SegmentedButtonDefaults.itemShape(0, 2),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = colors.secondaryContainer,
-                    activeContentColor = colors.onSecondaryContainer,
-                    inactiveContainerColor = Color.Transparent,
-                    inactiveContentColor = colors.onSurfaceVariant
-                ),
-                border = SegmentedButtonDefaults.borderStroke(colors.outlineVariant.copy(alpha = 0.7f))
+        if (showTitle) {
+            Surface(
+                color = colors.surfaceVariant,
+                shape = RoundedCornerShape(9.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp).height(36.dp),
             ) {
-                Text(
-                    "Сайты  ${bypassRules.size}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-            SegmentedButton(
-                selected = pane == ExceptionsPane.Apps,
-                onClick = { pane = ExceptionsPane.Apps },
-                shape = SegmentedButtonDefaults.itemShape(1, 2),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = colors.secondaryContainer,
-                    activeContentColor = colors.onSecondaryContainer,
-                    inactiveContainerColor = Color.Transparent,
-                    inactiveContentColor = colors.onSurfaceVariant
-                ),
-                border = SegmentedButtonDefaults.borderStroke(colors.outlineVariant.copy(alpha = 0.7f))
-            ) {
-                Text(
-                    "Приложения  ${selectedPackages.size}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium
-                )
+                Row(Modifier.padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BypassPaneSegment(
+                        title = "Сайты  ${bypassRules.size}",
+                        selected = pane == ExceptionsPane.Routes,
+                        modifier = Modifier.weight(1f),
+                    ) { pane = ExceptionsPane.Routes }
+                    BypassPaneSegment(
+                        title = "Приложения  ${selectedPackages.size}",
+                        selected = pane == ExceptionsPane.Apps,
+                        modifier = Modifier.weight(1f),
+                    ) { pane = ExceptionsPane.Apps }
+                }
             }
         }
 
         Surface(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .then(
+                    if (pane == ExceptionsPane.Apps) Modifier.fillMaxHeight()
+                    else Modifier.wrapContentHeight()
+                )
                 .padding(bottom = 4.dp),
             shape = BypassCardShape,
-            color = colors.surfaceContainerLow,
-            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+            color = colors.surface,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp
         ) {
             when (pane) {
                 ExceptionsPane.Routes -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "RU-сайты напрямую",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    ".ru, .рф, .su и российские сервисы · эксперимент",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            SLSwitch(
+                                checked = russianSitesDirect,
+                                onCheckedChange = ::setRussianSitesDirect,
+                                enabled = !bypassBusy,
+                            )
+                        }
+                        if (onOpenNetworkActivity != null) {
+                            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f), modifier = Modifier.padding(start = 18.dp))
+                            Row(
+                                Modifier.fillMaxWidth().clickable(onClick = onOpenNetworkActivity).heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Сетевые обращения", color = colors.onSurface, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                Text("Адреса через VPN", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("›", color = colors.onSurfaceVariant, fontSize = 22.sp)
+                            }
+                        }
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -461,7 +642,7 @@ fun ExceptionsTab() {
 
                         if (bypassRules.isEmpty()) {
                             Box(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxWidth().height(120.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -473,7 +654,7 @@ fun ExceptionsTab() {
                             }
                         } else {
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp),
                                 contentPadding = PaddingValues(bottom = 12.dp)
                             ) {
                                 items(bypassRules, key = { it }) { rule ->
@@ -521,47 +702,29 @@ fun ExceptionsTab() {
                                     color = colors.onSurfaceVariant
                                 )
                             }
-                            SingleChoiceSegmentedButtonRow {
-                                SegmentedButton(
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SLChoiceChip(
+                                    title = "ЧС",
                                     selected = !isWhitelist,
                                     onClick = {
-                                        if (isWhitelist) {
-                                            scope.launch {
-                                                settingsStore.saveExceptionsMode(false)
-                                                delay(300)
-                                                TunnelManager.reloadWireGuard()
-                                            }
+                                        if (isMigrationReady && isWhitelist) scope.launch {
+                                            settingsStore.saveExceptionsMode(false)
+                                            delay(300)
+                                            TunnelManager.reloadWireGuard()
                                         }
                                     },
-                                    enabled = isMigrationReady,
-                                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                                    colors = SegmentedButtonDefaults.colors(
-                                        activeContainerColor = colors.primary,
-                                        activeContentColor = colors.onPrimary,
-                                        inactiveContainerColor = Color.Transparent,
-                                        inactiveContentColor = colors.onSurfaceVariant
-                                    )
-                                ) { Text("ЧС", style = MaterialTheme.typography.labelMedium) }
-                                SegmentedButton(
+                                )
+                                SLChoiceChip(
+                                    title = "БС",
                                     selected = isWhitelist,
                                     onClick = {
-                                        if (!isWhitelist) {
-                                            scope.launch {
-                                                settingsStore.saveExceptionsMode(true)
-                                                delay(300)
-                                                TunnelManager.reloadWireGuard()
-                                            }
+                                        if (isMigrationReady && !isWhitelist) scope.launch {
+                                            settingsStore.saveExceptionsMode(true)
+                                            delay(300)
+                                            TunnelManager.reloadWireGuard()
                                         }
                                     },
-                                    enabled = isMigrationReady,
-                                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                                    colors = SegmentedButtonDefaults.colors(
-                                        activeContainerColor = colors.primary,
-                                        activeContentColor = colors.onPrimary,
-                                        inactiveContainerColor = Color.Transparent,
-                                        inactiveContentColor = colors.onSurfaceVariant
-                                    )
-                                ) { Text("БС", style = MaterialTheme.typography.labelMedium) }
+                                )
                             }
                         }
 
@@ -576,7 +739,7 @@ fun ExceptionsTab() {
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f)
                             )
-                            Switch(
+                            SLSwitch(
                                 checked = showSystemApps,
                                 onCheckedChange = { showSystemApps = it }
                             )
@@ -622,63 +785,55 @@ fun ExceptionsTab() {
                 }
             }
         }
+        if (pane == ExceptionsPane.Routes) {
+            Text(
+                "RU-режим выводит российские сайты напрямую. Остальной трафик остаётся в VPN. Для Raw переподключитесь после изменений.",
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
     }
 
-    if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = { Text("Очистить сайты?") },
-            text = { Text("Будут удалены все ${bypassRules.size} правил.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearConfirm = false
-                        persistBypass(emptyList())
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error)
-                ) { Text("Удалить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("Отмена") }
-            }
-        )
-    }
+    if (showClearConfirm) SLConfirmationDialog(
+        title = "Очистить сайты?",
+        message = "Будут удалены все ${bypassRules.size} правил.",
+        confirmTitle = "Удалить",
+        destructive = true,
+        onDismiss = { showClearConfirm = false },
+        onConfirm = {
+            showClearConfirm = false
+            persistBypass(emptyList())
+        },
+    )
 
     if (showExportDialog) {
-        AlertDialog(
-            onDismissRequest = { showExportDialog = false },
-            title = { Text("Экспорт") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        "Что сохранить в файл?",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
+        SLFullScreenSheet(title = "Экспорт", onDismiss = { showExportDialog = false }) {
+            Text("Что сохранить в файл?", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+            SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     ScopeRadio(
                         label = "Всё",
                         subtitle = "Сайты и приложения",
                         selected = exportScope == BypassShare.Scope.All,
                         onClick = { exportScope = BypassShare.Scope.All }
                     )
+                    HorizontalDivider(color = colors.outlineVariant)
                     ScopeRadio(
                         label = "Только сайты",
                         subtitle = "${bypassRules.size} правил",
                         selected = exportScope == BypassShare.Scope.Routes,
                         onClick = { exportScope = BypassShare.Scope.Routes }
                     )
+                    HorizontalDivider(color = colors.outlineVariant)
                     ScopeRadio(
                         label = "Только приложения",
                         subtitle = "${selectedPackages.size} · ${if (isWhitelist) "БС" else "ЧС"}",
                         selected = exportScope == BypassShare.Scope.Apps,
                         onClick = { exportScope = BypassShare.Scope.Apps }
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
+            }
+            SLPrimaryButton("Сохранить", onClick = {
                         showExportDialog = false
                         pendingExportScope = exportScope
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
@@ -688,26 +843,18 @@ fun ExceptionsTab() {
                             BypassShare.Scope.Apps -> "apps"
                         }
                         exportLauncher.launch("qwdtt_bypass_${suffix}_$stamp.json")
-                    }
-                ) { Text("Сохранить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExportDialog = false }) { Text("Отмена") }
-            }
-        )
+                    })
+            SLSecondaryButton("Отмена", onClick = { showExportDialog = false })
+        }
     }
 
     if (showImportDialog) {
         val peek = importPeek
-        AlertDialog(
-            onDismissRequest = {
+        SLFullScreenSheet(title = "Импорт", onDismiss = {
                 showImportDialog = false
                 pendingImportJson = null
                 importPeek = null
-            },
-            title = { Text("Импорт") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            }) {
                     if (peek != null) {
                         Text(
                             buildString {
@@ -721,10 +868,9 @@ fun ExceptionsTab() {
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(6.dp))
                     }
-                    Text("Что заменить в текущих настройках?", style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(4.dp))
+                    Text("Что заменить в текущих настройках?", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 16.dp))
+                    SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     ScopeRadio(
                         label = "Всё",
                         subtitle = "Сайты и приложения",
@@ -732,6 +878,7 @@ fun ExceptionsTab() {
                         enabled = peek?.hasRoutes == true && peek.hasApps,
                         onClick = { importScope = BypassShare.Scope.All }
                     )
+                    HorizontalDivider(color = colors.outlineVariant)
                     ScopeRadio(
                         label = "Только сайты",
                         subtitle = "Приложения не трогать",
@@ -739,6 +886,7 @@ fun ExceptionsTab() {
                         enabled = peek?.hasRoutes == true,
                         onClick = { importScope = BypassShare.Scope.Routes }
                     )
+                    HorizontalDivider(color = colors.outlineVariant)
                     ScopeRadio(
                         label = "Только приложения",
                         subtitle = "Сайты не трогать",
@@ -746,18 +894,14 @@ fun ExceptionsTab() {
                         enabled = peek?.hasApps == true,
                         onClick = { importScope = BypassShare.Scope.Apps }
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
+                    }
+                SLPrimaryButton("Импортировать", onClick = {
                         val json = pendingImportJson
                         val chosen = importScope
                         showImportDialog = false
                         pendingImportJson = null
                         importPeek = null
-                        if (json == null) return@TextButton
-                        scope.launch {
+                        if (json != null) scope.launch {
                             shareBusy = true
                             bypassBusy = true
                             bypassHint = null
@@ -769,7 +913,8 @@ fun ExceptionsTab() {
                                 ) {
                                     withContext(Dispatchers.IO) {
                                         val raw = settingsStore.bypassRoutes.first()
-                                        BypassRoutes.buildAllowedIps(raw, context)
+                                        val russian = settingsStore.russianSitesDirect.first()
+                                        BypassRoutes.buildAllowedIps(raw, context, russian)
                                     }
                                 } else null
                                 // Иначе остаётся старая подсказка «Обход сайтов выключен»
@@ -808,19 +953,13 @@ fun ExceptionsTab() {
                                 bypassBusy = false
                             }
                         }
-                    }
-                ) { Text("Импортировать") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
+                    })
+                SLSecondaryButton("Отмена", onClick = {
                         showImportDialog = false
                         pendingImportJson = null
                         importPeek = null
-                    }
-                ) { Text("Отмена") }
-            }
-        )
+                    })
+        }
     }
 }
 

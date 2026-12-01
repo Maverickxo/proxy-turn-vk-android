@@ -6,13 +6,13 @@ import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
@@ -28,6 +28,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -56,6 +58,38 @@ import java.util.Properties
 
 private const val CMD_TIMEOUT = 900000L // 15 minutes
 
+private data class DeployPalette(
+    val Base: Color,
+    val Card: Color,
+    val Raised: Color,
+    val Stroke: Color,
+    val Primary: Color,
+    val Secondary: Color,
+    val Accent: Color,
+    val Warning: Color,
+    val Danger: Color,
+    val Ice: Color,
+)
+
+/** Adaptive Android counterpart of the iOS SLTheme tokens used by the VPS wizard. */
+@Composable
+private fun deployPalette(): DeployPalette {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    return DeployPalette(
+        Base = colors.background,
+        Card = colors.surface,
+        Raised = colors.surfaceVariant,
+        Stroke = colors.outlineVariant,
+        Primary = colors.onBackground,
+        Secondary = colors.onSurfaceVariant,
+        Accent = colors.primary,
+        Warning = if (dark) Color(0xFFF4BC67) else Color(0xFF9B6500),
+        Danger = colors.error,
+        Ice = if (dark) Color(0xFFE1F3FF) else colors.primary,
+    )
+}
+
 private data class DeployResult(
     val success: Boolean,
     val adminApiToken: String = "",
@@ -80,11 +114,14 @@ private fun generateAdminApiToken(): String {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
+private fun LegacyDeployScreen(initialServerId: String?, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settingsStore = remember { SettingsStore(context) }
     val serversStore = remember { ServersStore(context) }
+    // Local name deliberately mirrors the shared design token object so the
+    // wizard uses the exact adaptive light/dark scheme instead of fixed dark values.
+    val ShadowLinkColors = deployPalette()
 
     LaunchedEffect(Unit) { DeployManager.init(context) }
     LaunchedEffect(Unit) { serversStore.migrateLegacyServerIfNeeded() }
@@ -157,10 +194,10 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
     LaunchedEffect(flowServerDtlsPort) { if (selectedServerId == null) serverDtlsPort = flowServerDtlsPort }
     LaunchedEffect(flowServerWgPort) { if (selectedServerId == null) serverWgPort = flowServerWgPort }
 
-    var showSecretsDialog by remember { mutableStateOf(false) }
     var showUninstallDialog by remember { mutableStateOf(false) }
     var showSuccessBanner by rememberSaveable { mutableStateOf(false) }
     var successCountdown by rememberSaveable { mutableIntStateOf(5) }
+    var wizardStep by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(showSuccessBanner) {
         if (showSuccessBanner) {
@@ -355,12 +392,92 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
         }
     }
 
+    LaunchedEffect(isDeploying) {
+        if (isDeploying) wizardStep = 2
+    }
+
+    val startDeployAction: () -> Unit = startDeploy@{
+        if (ip.isBlank() || !hasSshCredentials || mainPass.isBlank()) return@startDeploy
+        val effectiveLogin = if (login.isBlank()) "root" else login
+        val effectiveDtlsPort = if (manualPorts) serverDtlsPort.coerceIn(1, 65535) else 56000
+        val effectiveWgPort = if (manualPorts) serverWgPort.coerceIn(1, 65535) else 56001
+        val effectiveDirectPort = savedServerDirectPort.coerceIn(1, 65535)
+        val effectiveRawPort = savedServerRawPort.coerceIn(1, 65535)
+        val appContext = context.applicationContext
+        val sshAuth = buildSshAuth(
+            useKey = sshUseKey,
+            password = password,
+            privateKey = savedSshPrivateKey,
+            keyPassphrase = sshKeyPassphrase,
+        )
+        DeployManager.scope.launch {
+            try {
+                DeployManager.startDeploy()
+                val intent = Intent(appContext, TunnelService::class.java).apply { action = "DEPLOY_START" }
+                if (Build.VERSION.SDK_INT >= 26) appContext.startForegroundService(intent)
+                else appContext.startService(intent)
+
+                val deployToken = adminApiToken.ifBlank { generateAdminApiToken() }
+                val result = performDeploy(
+                    context = appContext,
+                    host = ip,
+                    user = effectiveLogin,
+                    port = sshPort.toIntOrNull() ?: 22,
+                    sshAuth = sshAuth,
+                    mainPass = mainPass,
+                    adminId = adminId,
+                    botToken = botToken,
+                    adminApiToken = deployToken,
+                    dtlsPort = effectiveDtlsPort,
+                    wgPort = effectiveWgPort,
+                    directPort = effectiveDirectPort,
+                    rawPort = effectiveRawPort,
+                    dns1 = dns1,
+                    dns2 = dns2,
+                    onProgress = { p, s -> DeployManager.updateProgress(p, s) }
+                )
+                if (result.success) {
+                    adminApiToken = result.adminApiToken
+                    adminCertPin = result.adminCertPin
+                    val savedId = selectedServerId
+                    if (savedId != null) {
+                        val existing = serversStore.getServerOnce(savedId)
+                        if (existing != null) {
+                            serversStore.updateServer(
+                                existing.copy(
+                                    adminApiToken = result.adminApiToken,
+                                    adminCertPin = result.adminCertPin,
+                                )
+                            )
+                        }
+                    } else {
+                        val saved = serversStore.addServer(
+                            currentFormAsServer(null, ip).copy(
+                                adminApiToken = result.adminApiToken,
+                                adminCertPin = result.adminCertPin,
+                            )
+                        )
+                        selectedServerId = saved.id
+                    }
+                    successCountdown = 5
+                    showSuccessBanner = true
+                }
+            } finally {
+                try {
+                    appContext.startService(Intent(appContext, TunnelService::class.java).apply { action = "DEPLOY_STOP" })
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 16.dp)
-            .padding(bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 20.dp)
+            .padding(top = 8.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -370,31 +487,55 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Назад",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            Text(
-                "Управление сервером",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (initialServerId == null) "Новый VPS" else "Настройка VPS",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    if (ip.isBlank()) "Shadow Link Server" else ip,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
                 onClick = { showServerNameDialog = true },
                 enabled = !isDeploying && ip.isNotBlank()
             ) {
-                Icon(
-                    Icons.Default.Save,
-                    contentDescription = "Сохранить",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("Сохранить", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
             }
         }
+
+        val stepTitles = listOf("Сервер", "Защита", "Сеть")
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            stepTitles.forEachIndexed { index, _ ->
+                Surface(
+                    modifier = Modifier.weight(1f).height(4.dp),
+                    shape = RoundedCornerShape(100.dp),
+                    color = if (index <= wizardStep) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ) {}
+            }
+        }
+        Text(
+            "Шаг ${wizardStep + 1} из 3  ·  ${stepTitles[wizardStep]}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 2.dp, bottom = 2.dp),
+        )
 
         if (isDeploying) {
             AppSectionCard(
                 contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -405,7 +546,7 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                         text = currentStep,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -420,7 +561,7 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                     progress = { animatedProgress },
                     modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant,
                 )
             }
         }
@@ -449,163 +590,40 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
             }
         }
 
-        val deploySecretsMissing = mainPass.isBlank()
-        OutlinedButton(
-            onClick = { showSecretsDialog = true },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = if (deploySecretsMissing) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
-                contentColor = if (deploySecretsMissing) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-            ),
-            border = BorderStroke(
-                1.dp,
-                if (deploySecretsMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-            )
-        ) {
-            Icon(Icons.Default.Key, null, Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                when {
-                    deploySecretsMissing && manualPorts -> "Секреты — укажите пароль WDTT, порты"
-                    deploySecretsMissing -> "Секреты — нужен пароль WDTT"
-                    manualPorts -> "Секреты (BOT, Пароли, Порты)"
-                    else -> "Секреты (BOT, Пароли)"
-                },
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Button(
-                onClick = {
-                    if (ip.isBlank() || !hasSshCredentials || mainPass.isBlank()) return@Button
-                    val effectiveLogin = if (login.isBlank()) "root" else login
-                    val effectiveDtlsPort = if (manualPorts) serverDtlsPort.coerceIn(1, 65535) else 56000
-                    val effectiveWgPort = if (manualPorts) serverWgPort.coerceIn(1, 65535) else 56001
-                    // Direct/Raw включаются на сервере ВСЕГДА, а не только когда совпадают с
-                    // режимом, выбранным сейчас на этом телефоне — иначе один деплой гасит
-                    // порт другого транспорта, и переключение клиента между режимами требует
-                    // повторного деплоя. DTLS/WG уже так работают (см. effectiveDtlsPort/
-                    // effectiveWgPort выше — они не завязаны на connectionMode).
-                    val effectiveDirectPort = savedServerDirectPort.coerceIn(1, 65535)
-                    val effectiveRawPort = savedServerRawPort.coerceIn(1, 65535)
-                    val appContext = context.applicationContext
-                    val sshAuth = buildSshAuth(
-                        useKey = sshUseKey,
-                        password = password,
-                        privateKey = savedSshPrivateKey,
-                        keyPassphrase = sshKeyPassphrase,
-                    )
-                    DeployManager.scope.launch {
-                        try {
-                            DeployManager.startDeploy()
-                            val intent = Intent(appContext, TunnelService::class.java).apply { action = "DEPLOY_START" }
-                            if (Build.VERSION.SDK_INT >= 26) appContext.startForegroundService(intent)
-                            else appContext.startService(intent)
-
-                            val deployToken = adminApiToken.ifBlank { generateAdminApiToken() }
-                            val result = performDeploy(
-                                context = appContext,
-                                host = ip,
-                                user = effectiveLogin,
-                                port = sshPort.toIntOrNull() ?: 22,
-                                sshAuth = sshAuth,
-                                mainPass = mainPass,
-                                adminId = adminId,
-                                botToken = botToken,
-                                adminApiToken = deployToken,
-                                dtlsPort = effectiveDtlsPort,
-                                wgPort = effectiveWgPort,
-                                directPort = effectiveDirectPort,
-                                rawPort = effectiveRawPort,
-                                dns1 = dns1,
-                                dns2 = dns2,
-                                onProgress = { p, s -> DeployManager.updateProgress(p, s) }
-                            )
-                            if (result.success) {
-                                adminApiToken = result.adminApiToken
-                                adminCertPin = result.adminCertPin
-                                val savedId = selectedServerId
-                                if (savedId != null) {
-                                    val existing = serversStore.getServerOnce(savedId)
-                                    if (existing != null) {
-                                        serversStore.updateServer(
-                                            existing.copy(
-                                                adminApiToken = result.adminApiToken,
-                                                adminCertPin = result.adminCertPin,
-                                            )
-                                        )
-                                    }
-                                } else {
-                                    val saved = serversStore.addServer(
-                                        currentFormAsServer(null, ip).copy(
-                                            adminApiToken = result.adminApiToken,
-                                            adminCertPin = result.adminCertPin,
-                                        )
-                                    )
-                                    selectedServerId = saved.id
-                                }
-                                successCountdown = 5
-                                showSuccessBanner = true
-                            }
-                        } finally {
-                            try { appContext.startService(Intent(appContext, TunnelService::class.java).apply { action = "DEPLOY_STOP" }) } catch (_: Exception) {}
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f).height(50.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(contentColor = MaterialTheme.colorScheme.onPrimary),
-                enabled = !isDeploying && ip.isNotBlank() && hasSshCredentials && mainPass.isNotBlank()
-            ) {
-                if (isDeploying) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.CloudUpload, null, Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (isDeploying) "Установка..." else "Установить", fontWeight = FontWeight.Bold)
-            }
-
-            Button(
-                onClick = {
-                    if (ip.isBlank() || !hasSshCredentials) return@Button
-                    showUninstallDialog = true
-                },
-                modifier = Modifier.weight(1f).height(50.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                ),
-                enabled = !isDeploying && ip.isNotBlank() && hasSshCredentials
-            ) {
-                Icon(Icons.Default.Delete, null, Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Удалить", fontWeight = FontWeight.Bold)
-            }
-        }
-
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-        // ═══ Поля ввода в Card ═══
-        AppSectionCard(
+            Text(
+                when (wizardStep) {
+                    0 -> "Доступ к серверу"
+                    1 -> "Защита и управление"
+                    else -> "Сеть и установка"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                when (wizardStep) {
+                    0 -> "Введите данные SSH. Они хранятся только на устройстве."
+                    1 -> "Создайте пароль владельца для управления пользователями Shadow Link."
+                    else -> "Проверьте DNS и порты перед установкой сервера."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+        if (wizardStep == 0) AppSectionCard(
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(22.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
+            OutlinedTextField(
                     value = ip,
                     onValueChange = {
                         ip = it.filter { c -> !c.isWhitespace() }
@@ -614,11 +632,11 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                     label = { Text("IP / домен") },
                     placeholder = { Text("1.2.3.4") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     enabled = !isDeploying,
                 )
-                OutlinedTextField(
+            OutlinedTextField(
                     value = login,
                     onValueChange = {
                         login = it.filter { c -> !c.isWhitespace() }
@@ -627,17 +645,16 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                     label = { Text("Логин") },
                     placeholder = { Text("root") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     enabled = !isDeploying,
                 )
-            }
 
             Text(
                 "Вход на сервер",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Row(
@@ -656,20 +673,19 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                     enabled = !isDeploying,
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = if (!sshUseKey) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.surfaceVariant
                         } else {
                             MaterialTheme.colorScheme.surface
                         },
                         contentColor = if (!sshUseKey) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
                             MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     ),
                     border = BorderStroke(
                         1.dp,
-                        if (!sshUseKey) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        if (!sshUseKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     )
                 ) {
                     Text("Пароль", fontWeight = if (!sshUseKey) FontWeight.Bold else FontWeight.Medium)
@@ -686,20 +702,19 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                     enabled = !isDeploying,
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = if (sshUseKey) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.surfaceVariant
                         } else {
                             MaterialTheme.colorScheme.surface
                         },
                         contentColor = if (sshUseKey) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
                             MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     ),
                     border = BorderStroke(
                         1.dp,
-                        if (sshUseKey) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        if (sshUseKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     )
                 ) {
                     Text("SSH-ключ", fontWeight = if (sshUseKey) FontWeight.Bold else FontWeight.Medium)
@@ -820,10 +835,67 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                 )
             }
 
-            Row(
+        }
+
+        if (wizardStep == 1) AppSectionCard(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(22.dp),
+        ) {
+            OutlinedTextField(
+                value = mainPass,
+                onValueChange = { mainPass = it },
+                label = { Text("Пароль владельца") },
+                placeholder = { Text("Не короче 8 символов") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+                shape = RoundedCornerShape(16.dp),
+                enabled = !isDeploying,
+                supportingText = { Text("Понадобится для создания и отзыва доступов") },
+            )
+            OutlinedTextField(
+                value = sshPort,
+                onValueChange = { sshPort = it.filter(Char::isDigit).take(5) },
+                label = { Text("SSH-порт") },
+                placeholder = { Text("22") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                enabled = !isDeploying,
+            )
+            Text("Telegram — необязательно", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value = adminId,
+                onValueChange = { adminId = it.filter { c -> c.isDigit() || c == '-' } },
+                label = { Text("Telegram Admin ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                enabled = !isDeploying,
+            )
+            OutlinedTextField(
+                value = botToken,
+                onValueChange = { botToken = it.filterNot(Char::isWhitespace) },
+                label = { Text("Bot Token") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                enabled = !isDeploying,
+            )
+        }
+
+        if (wizardStep == 2) AppSectionCard(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(22.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = dns1,
                     onValueChange = {
@@ -868,34 +940,111 @@ fun DeployScreen(initialServerId: String?, onBack: () -> Unit) {
                     checked = manualPorts,
                     enabled = !isDeploying,
                     onCheckedChange = { enabled ->
+                        manualPorts = enabled
                         scope.launch { settingsStore.saveManualPortsEnabled(enabled) }
                     }
                 )
             }
-        }
+            if (manualPorts) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = serverDtlsPort.toString(),
+                        onValueChange = { serverDtlsPort = it.filter(Char::isDigit).toIntOrNull() ?: 0 },
+                        label = { Text("DTLS") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        enabled = !isDeploying,
+                    )
+                    OutlinedTextField(
+                        value = serverWgPort.toString(),
+                        onValueChange = { serverWgPort = it.filter(Char::isDigit).toIntOrNull() ?: 0 },
+                        label = { Text("WireGuard") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        enabled = !isDeploying,
+                    )
+                }
+            }
 
-        }
-
-        if (showSecretsDialog) {
-            DeploySecretsDialog(
-                settingsStore = settingsStore,
-                initialMainPass = mainPass,
-                initialAdminId = adminId,
-                initialBotToken = botToken,
-                initialSshPort = sshPort,
-                manualPortsEnabled = manualPorts,
-                initialServerDtlsPort = serverDtlsPort.toString(),
-                initialServerWgPort = serverWgPort.toString(),
-                onSaved = { newMainPass, newAdminId, newBotToken, newSshPort, newDtlsPort, newWgPort ->
-                    mainPass = newMainPass
-                    adminId = newAdminId
-                    botToken = newBotToken
-                    sshPort = newSshPort
-                    serverDtlsPort = newDtlsPort.toIntOrNull() ?: serverDtlsPort
-                    serverWgPort = newWgPort.toIntOrNull() ?: serverWgPort
-                },
-                onDismiss = { showSecretsDialog = false }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("Будет установлено", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Shadow Link Server  ·  ${if (manualPorts) "DTLS $serverDtlsPort / WG $serverWgPort" else "автоматические порты"}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
+            if (ip.isBlank() || !hasSshCredentials || mainPass.isBlank()) {
+                Text(
+                    when {
+                        ip.isBlank() -> "Вернитесь назад и укажите IP сервера."
+                        !hasSshCredentials -> "Вернитесь назад и укажите пароль или SSH-ключ."
+                        else -> "Вернитесь на шаг «Защита» и задайте пароль владельца."
+                    },
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
+            if (wizardStep == 2 && initialServerId != null) {
+                TextButton(
+                    onClick = { showUninstallDialog = true },
+                    enabled = !isDeploying && ip.isNotBlank() && hasSshCredentials,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Удалить серверное ПО", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (wizardStep > 0 && !isDeploying) {
+                OutlinedButton(
+                    onClick = { wizardStep-- },
+                    modifier = Modifier.weight(0.42f).height(54.dp),
+                    shape = RoundedCornerShape(17.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                ) { Text("Назад", fontWeight = FontWeight.SemiBold) }
+            }
+            Button(
+                onClick = {
+                    if (wizardStep < 2) wizardStep++ else startDeployAction()
+                },
+                modifier = Modifier.weight(1f).height(54.dp),
+                shape = RoundedCornerShape(17.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.background,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                enabled = when (wizardStep) {
+                    0 -> !isDeploying && ip.isNotBlank() && hasSshCredentials
+                    1 -> !isDeploying && mainPass.isNotBlank()
+                    else -> !isDeploying && ip.isNotBlank() && hasSshCredentials && mainPass.isNotBlank()
+                },
+            ) {
+                if (isDeploying) {
+                    CircularProgressIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                } else if (wizardStep == 2) {
+                    Icon(Icons.Default.CloudUpload, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    when {
+                        isDeploying -> "Установка..."
+                        wizardStep < 2 -> "Продолжить"
+                        else -> "Установить сервер"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
 
         if (showUninstallDialog) {

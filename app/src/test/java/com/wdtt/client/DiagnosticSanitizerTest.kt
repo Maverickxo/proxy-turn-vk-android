@@ -1,0 +1,40 @@
+package com.wdtt.client
+
+import com.wdtt.client.support.DiagnosticSanitizer
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiagnosticSanitizerTest {
+    @Test
+    fun removesCredentialsLinksAndPrivateKeysBeforeUpload() {
+        val source = """
+            password=very-secret
+            Authorization: Bearer abc.def-123
+            qwdtt://config?token=secret
+            https://vk.com/call/join/secret-hash
+            -----BEGIN PRIVATE KEY-----
+            hidden-key
+            -----END PRIVATE KEY-----
+        """.trimIndent()
+
+        val result = DiagnosticSanitizer.redactForUpload(source)
+
+        assertFalse(result.contains("very-secret"))
+        assertFalse(result.contains("abc.def-123"))
+        assertFalse(result.contains("secret-hash"))
+        assertFalse(result.contains("hidden-key"))
+        assertTrue(result.contains("<redacted>"))
+        assertTrue(result.contains("<redacted-connection-link>"))
+        assertTrue(result.contains("<redacted-vk-link>"))
+        assertTrue(result.contains("<redacted-private-key>"))
+    }
+
+    @Test
+    fun byteLimitKeepsValidUtf8Tail() {
+        val result = DiagnosticSanitizer.redactForUpload("я".repeat(1_000), maximumBytes = 101)
+
+        assertTrue(result.startsWith("[Ранние строки"))
+        assertFalse(result.contains('\uFFFD'))
+    }
+}

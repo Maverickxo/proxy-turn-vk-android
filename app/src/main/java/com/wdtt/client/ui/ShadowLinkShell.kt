@@ -1,0 +1,1708 @@
+package com.wdtt.client.ui
+
+import android.os.SystemClock
+import android.graphics.Paint as AndroidPaint
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.AltRoute
+import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.Pattern
+import androidx.compose.material.icons.outlined.PhoneIphone
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.FilterAlt
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wdtt.client.BuildConfig
+import com.wdtt.client.SettingsStore
+import com.wdtt.client.ProfilesStore
+import com.wdtt.client.TunnelManager
+import com.wdtt.client.TunnelControl
+import com.wdtt.client.MainActivity
+import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.connectionValidationIssue
+import com.wdtt.client.ProfileGroup
+import com.wdtt.client.ServersStore
+import com.wdtt.client.ManagedVpsAccess
+import com.wdtt.client.ConnectionRole
+import com.wdtt.client.HashCheckHelper
+import com.wdtt.client.HashCheckResult
+import com.wdtt.client.VkAuthWebViewManager
+import com.wdtt.client.VkCallHashGenerator
+import com.wdtt.client.GuestProfileClient
+import com.wdtt.client.PeerAddress
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.roundToInt
+
+object ShadowLinkColors {
+    val Base = Color(0xFF080B11)
+    val SceneTop = Color(0xFF111B2A)
+    val SceneMiddle = Color(0xFF0B121D)
+    val Card = Color(0xFF171D27)
+    val Raised = Color(0xFF222B38)
+    val Stroke = Color(0xFF303A49)
+    val Primary = Color(0xFFF3F6FA)
+    val Secondary = Color(0xFFAAB6C6)
+    val Accent = Color(0xFF5CAEFF)
+    val Success = Color(0xFF4DD29A)
+    val Warning = Color(0xFFF4BC67)
+    val Danger = Color(0xFFFA7982)
+    val Ice = Color(0xFFE1F3FF)
+}
+
+@Composable
+fun ShadowLinkDetailFrame(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 56.dp),
+            )
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 1.dp).size(46.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.ChevronLeft,
+                    contentDescription = "Назад",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(27.dp),
+                )
+            }
+        }
+        Box(Modifier.fillMaxSize()) { content() }
+    }
+}
+
+@Composable
+fun ShadowLinkHome(
+    settingsStore: SettingsStore,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onOpenConnections: () -> Unit,
+) {
+    val context = LocalContext.current
+    val profilesStore = remember { ProfilesStore(context) }
+    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
+    val globalVkHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
+    val running by TunnelManager.running.collectAsStateWithLifecycle()
+    val connecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
+    val reconnecting by TunnelManager.isReconnecting.collectAsStateWithLifecycle()
+    val fatalError by TunnelManager.lastFatalError.collectAsStateWithLifecycle()
+    val connectedSince by TunnelManager.connectedSinceMs.collectAsStateWithLifecycle()
+    val stats by TunnelManager.stats.collectAsStateWithLifecycle()
+    val darkMatterStyle by settingsStore.darkMatterStyle.collectAsStateWithLifecycle(initialValue = "secureEdition")
+    val darkMatterColor by settingsStore.darkMatterColor.collectAsStateWithLifecycle(initialValue = "iceBlue")
+    val darkMatterMotion by settingsStore.darkMatterMotionMode.collectAsStateWithLifecycle(initialValue = "full")
+    val darkMatterQuality by settingsStore.darkMatterQuality.collectAsStateWithLifecycle(initialValue = "automatic")
+    val darkMatterRoutes by settingsStore.darkMatterRoutes.collectAsStateWithLifecycle(initialValue = true)
+    val darkMatterShield by settingsStore.darkMatterShield.collectAsStateWithLifecycle(initialValue = true)
+    val showTimer by settingsStore.vpnCardTimer.collectAsStateWithLifecycle(initialValue = true)
+    val showStats by settingsStore.vpnCardStats.collectAsStateWithLifecycle(initialValue = true)
+    val currentProfile = profiles.firstOrNull { it.id == currentProfileId }
+    val configIssue = if (currentProfile == null) {
+        "Добавьте подключение."
+    } else {
+        currentProfile.connectionValidationIssue(globalVkHashes)
+    }
+    LaunchedEffect(running, currentProfileId, connectedSince) {
+        val profile = currentProfile ?: return@LaunchedEffect
+        if (!running) return@LaunchedEffect
+        if (profile.serverRawPort > 0 || profile.diagKey.isNotBlank() || profile.invitationId.isNotBlank()) {
+            runCatching { GuestProfileClient.sync(context, profile) }.onSuccess { remote ->
+                val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
+                val updated = profile.copy(
+                    peer = "$host:${remote.dtlsPort}",
+                    vkHashes = remote.hashes.ifBlank { profile.vkHashes },
+                    workersPerHash = remote.workers,
+                    serverRawPort = remote.rawPort.takeIf { it > 0 } ?: profile.serverRawPort,
+                    managedSubId = remote.subId,
+                    managedConfigRevision = remote.configRevision,
+                )
+                if (updated != profile) profilesStore.saveProfile(updated)
+            }
+        }
+    }
+
+    if (currentProfile == null && !running && !connecting && !reconnecting) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.radialGradient(
+                    colors = listOf(ShadowLinkColors.SceneTop, ShadowLinkColors.SceneMiddle, ShadowLinkColors.Base),
+                    radius = 1150f,
+                )
+            ),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(10.dp))
+                Text("Shadow Link", color = Color(0xFFEDF3FF), fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text(
+                    "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}",
+                    color = ShadowLinkColors.Secondary,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.height(24.dp))
+                SLCard(hero = true, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(Icons.Outlined.Storage, null, tint = ShadowLinkColors.Accent, modifier = Modifier.size(38.dp))
+                        Text("Нет подключений", color = ShadowLinkColors.Primary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Добавьте свой сервер или импортируйте готовое подключение.",
+                            color = ShadowLinkColors.Secondary,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                        SLPrimaryButton("Добавить подключение", onOpenConnections)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(ShadowLinkColors.SceneTop, ShadowLinkColors.SceneMiddle, ShadowLinkColors.Base),
+                    radius = 1150f,
+                )
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Shadow Link",
+                color = Color(0xFFEDF3FF),
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 2.sp,
+            )
+            Text(
+                "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}",
+                color = ShadowLinkColors.Secondary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+
+            Spacer(Modifier.height(22.dp))
+            DarkMatterOrb(
+                active = running,
+                busy = connecting || reconnecting,
+                failed = fatalError != null && !running,
+                style = darkMatterStyle,
+                colorMode = darkMatterColor,
+                motionMode = darkMatterMotion,
+                quality = darkMatterQuality,
+                routesEnabled = darkMatterRoutes,
+                stats = stats,
+                showShield = darkMatterShield,
+            )
+            Spacer(Modifier.height(18.dp))
+
+            val title = when {
+                reconnecting -> "Восстанавливаем связь…"
+                connecting -> "Подключаемся…"
+                running -> "VPN подключён"
+                fatalError != null -> "Не удалось подключиться"
+                else -> "Не подключено"
+            }
+            val detail = when {
+                reconnecting -> "Ожидаем восстановления подключения"
+                connecting -> "Устанавливаем связь с сервером"
+                running -> "Доступ без границ"
+                fatalError != null -> "Проверьте сообщение ниже"
+                else -> "Готовы, когда понадобится"
+            }
+            Text(title, color = ShadowLinkColors.Primary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                detail,
+                color = ShadowLinkColors.Secondary,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+
+            if (running) {
+                ShadowSessionSummary(connectedSince = connectedSince, stats = stats, showTimer = showTimer, showStats = showStats)
+            }
+
+            Button(
+                onClick = when {
+                    running || connecting || reconnecting -> onDisconnect
+                    currentProfile == null -> onOpenConnections
+                    else -> onConnect
+                },
+                enabled = currentProfile == null || running || connecting || reconnecting || configIssue == null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 22.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White.copy(alpha = 0.025f),
+                    contentColor = ShadowLinkColors.Primary,
+                    disabledContainerColor = Color.White.copy(alpha = 0.015f),
+                    disabledContentColor = ShadowLinkColors.Secondary,
+                ),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2C4660)),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 14.dp),
+            ) {
+                Text(
+                    when {
+                        running || connecting || reconnecting -> "Отключить"
+                        currentProfile == null -> "Добавить подключение"
+                        else -> "Подключить"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (fatalError != null && !running) {
+                Text(
+                    fatalError.orEmpty(),
+                    color = ShadowLinkColors.Danger,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+
+            if (!running && !connecting && !reconnecting && fatalError == null && currentProfile != null && configIssue != null) {
+                Text(
+                    configIssue,
+                    color = ShadowLinkColors.Warning,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+fun ShadowLinkConnections(
+    settingsStore: SettingsStore,
+    onAdd: () -> Unit,
+    onOpenVps: () -> Unit = {},
+    onProfileApplied: () -> Unit,
+) {
+    val context = LocalContext.current
+    val profilesStore = remember { ProfilesStore(context) }
+    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
+    val running by TunnelManager.running.collectAsStateWithLifecycle()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var inspectingProfileId by rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var showLatency by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var showSubscriptions by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val inspectingProfile = profiles.firstOrNull { it.id == inspectingProfileId }
+
+    BackHandler(enabled = inspectingProfileId != null || showSubscriptions || showLatency) {
+        when {
+            inspectingProfileId != null -> inspectingProfileId = null
+            showSubscriptions -> showSubscriptions = false
+            showLatency -> showLatency = false
+        }
+    }
+
+    if (showSubscriptions) {
+        ShadowSubscriptionsScreen(
+            settingsStore = settingsStore,
+            profilesStore = profilesStore,
+            onBack = { showSubscriptions = false },
+        )
+        return
+    }
+
+    if (inspectingProfile != null) {
+        ShadowLinkConnectionDetail(
+            profile = inspectingProfile,
+            selected = inspectingProfile.id == currentProfileId,
+            running = running,
+            settingsStore = settingsStore,
+            profilesStore = profilesStore,
+            onBack = { inspectingProfileId = null },
+            onOpenVps = onOpenVps,
+            onProfileApplied = onProfileApplied,
+        )
+        return
+    }
+    if (showLatency) {
+        ShadowLatencyComparisonScreen(settingsStore, profiles, onBack = { showLatency = false })
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+    ) {
+        Text(
+            "Подключения",
+            style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(start = 2.dp, top = 60.dp, bottom = 12.dp),
+        )
+
+        SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+            Surface(
+                onClick = onAdd,
+                modifier = Modifier.fillMaxWidth().height(62.dp),
+                shape = RoundedCornerShape(31.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = .22f),
+                contentColor = MaterialTheme.colorScheme.primary,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.size(14.dp))
+                    Text("Добавить", fontSize = 19.sp, lineHeight = 24.sp)
+                }
+            }
+        }
+        Text(
+            "Готовое подключение — по ссылке, QR-коду или файлу.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+
+        SLSectionTitle("Готовые подключения · ${profiles.size}", modifier = Modifier.padding(top = 4.dp))
+
+        if (profiles.isEmpty()) {
+            Text(
+                "Подключений пока нет. Импортируйте готовое подключение с помощью кнопки выше.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                profiles.forEach { profile ->
+                    val selected = profile.id == currentProfileId
+                    SLCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    inspectingProfileId = profile.id
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(width = 42.dp, height = 48.dp)
+                                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .10f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Storage,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                Text(profile.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (selected) Text("Выбран", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                                    if (selected && running) Text("VPN работает", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            Text(
+                "Откройте подключение для выбора и запуска. Изменение работающего VPN выполняется после переподключения.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+
+        SLSectionTitle("Инструменты", modifier = Modifier.padding(top = 4.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            border = androidx.compose.foundation.BorderStroke(.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                ShadowSettingsRow("Подписки", "Сохранённые источники подключений", Icons.Outlined.Refresh) { showSubscriptions = true }
+                ShadowSettingsDivider()
+                ShadowSettingsRow("Сравнение задержек", "Проверка доступности профилей", Icons.Outlined.Speed) { showLatency = true }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ShadowLinkConnectionDetail(
+    profile: ConnectionProfile,
+    selected: Boolean,
+    running: Boolean,
+    settingsStore: SettingsStore,
+    profilesStore: ProfilesStore,
+    onBack: () -> Unit,
+    onOpenVps: () -> Unit,
+    onProfileApplied: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val manualPorts by settingsStore.manualPortsEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val dtlsPort by settingsStore.serverDtlsPort.collectAsStateWithLifecycle(initialValue = 56000)
+    var shareProfile by remember { androidx.compose.runtime.mutableStateOf<ConnectionProfile?>(null) }
+    var confirmDelete by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var copyInProgress by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var editIdentity by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var configureVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var editTechnical by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val advancedMode by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
+    val managedServers by remember { ServersStore(context) }.servers.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Ownership is an explicit id association created by the VPS wizard.
+    // Never infer it from endpoint, name, diagnostic key or imported metadata.
+    val managedVpsAccess = remember(managedServers) {
+        ManagedVpsAccess.fromServerIds(managedServers.map { it.id })
+    }
+    val connectionRole = managedVpsAccess.roleFor(
+        profileId = profile.id,
+        invitationId = profile.invitationId,
+        guestStatsToken = profile.guestStatsToken,
+    )
+    val isManagedByThisApp = connectionRole == ConnectionRole.OWNER
+    val isGuestAccess = connectionRole == ConnectionRole.GUEST
+    val sourceLabel = when {
+        isManagedByThisApp -> "Ваш VPS · установлен из приложения"
+        isGuestAccess -> "Гостевой доступ"
+        profile.managedSubId.isNotBlank() -> "Из подписки"
+        else -> "Локальное подключение"
+    }
+
+    if (editIdentity) {
+        ShadowLinkIdentityEditor(
+            profile = profile,
+            profilesStore = profilesStore,
+            isManagedByThisApp = isManagedByThisApp,
+            onBack = { editIdentity = false },
+        )
+        return
+    }
+    if (configureVk) {
+        ShadowPersonalVkScreen(settingsStore, profile, profilesStore, onBack = { configureVk = false })
+        return
+    }
+    if (editTechnical) {
+        ShadowTechnicalProfileScreen(
+            profile = profile,
+            selected = selected,
+            profilesStore = profilesStore,
+            onBack = { editTechnical = false },
+        )
+        return
+    }
+
+    ShadowLinkDetailFrame("Подключение", onBack) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLCard {
+                Text(profile.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
+                Text("WG через VK TURN", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Text(sourceLabel, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+
+            if (connectionRole.showsServerAdministration) {
+                SLSectionTitle("Управление VPS", modifier = Modifier.padding(start = 0.dp))
+                SLCard {
+                    SLMenuRow("Пользователи и приглашения", "Отдельные доступы к этому VPS", Icons.Outlined.AccountCircle, showChevron = true, onClick = onOpenVps)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLMenuRow("Управление сервером", "Обновления, доступ и диагностика", Icons.Outlined.Storage, showChevron = true, onClick = onOpenVps)
+                }
+            }
+
+            SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLMenuRow(
+                    title = if (selected) "Выбран для следующего запуска" else "Выбрать для следующего запуска",
+                    subtitle = if (selected) "Текущий профиль" else "Не запускает VPN",
+                    icon = Icons.Outlined.CheckCircle,
+                    showChevron = false,
+                    onClick = if (selected) null else ({
+                        scope.launch {
+                            profilesStore.applyProfile(context, profile.id)
+                            onProfileApplied()
+                        }
+                    }),
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLPrimaryButton(if (running && selected) "VPN уже подключён" else if (running) "Переключиться сейчас" else "Подключиться", enabled = !(running && selected), onClick = {
+                    scope.launch {
+                        profilesStore.applyProfile(context, profile.id)
+                        (context as? MainActivity)?.prepareVpnThen { TunnelControl.startFromSavedSettings(context) }
+                        onProfileApplied()
+                    }
+                })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow("Настройка и проверка VK", "Автоматическая настройка и восстановление", Icons.Outlined.VpnKey, showChevron = true) { configureVk = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (!connectionRole.canShareConnection) {
+                    SLMenuRow(
+                        "Гостевой доступ нельзя передавать другим",
+                        "Новый доступ создаёт только владелец VPS",
+                        Icons.Outlined.AccountCircle,
+                        showChevron = false,
+                    )
+                } else {
+                    SLMenuRow("Поделиться", "Ссылка, QR-код или файл .qwdtt", Icons.Outlined.Share, showChevron = true) { shareProfile = profile }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow("Название и группа", "Изменить локальное подключение", Icons.Outlined.Edit, showChevron = true) { editIdentity = true }
+                if (advancedMode) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLMenuRow("Технические параметры", "Адрес, порты, VK-хеши и пароль", Icons.Outlined.Tune, showChevron = true) { editTechnical = true }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow(
+                    "Создать копию подключения",
+                    if (copyInProgress) "Сохраняем…" else "Независимая локальная копия",
+                    Icons.Outlined.DataObject,
+                    showChevron = false,
+                    onClick = if (copyInProgress) null else ({
+                        copyInProgress = true
+                        scope.launch {
+                            runCatching { profilesStore.duplicateProfile(profile) }
+                                .onSuccess { copy ->
+                                    Toast.makeText(context, "Создано: ${copy.name}", Toast.LENGTH_SHORT).show()
+                                    onBack()
+                                }
+                                .onFailure { error ->
+                                    Toast.makeText(
+                                        context,
+                                        "Не удалось создать копию: ${error.message ?: "ошибка сохранения"}",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            copyInProgress = false
+                        }
+                    }),
+                )
+            }
+
+            SLSectionTitle("Удаление", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLMenuRow(
+                    "Удалить подключение",
+                    if (running && selected) {
+                        "Сначала отключите работающий VPN"
+                    } else if (isManagedByThisApp) {
+                        "Сам VPS и его настройка останутся без изменений"
+                    } else {
+                        "Удалится только это подключение с устройства"
+                    },
+                    Icons.Outlined.Delete,
+                    tint = MaterialTheme.colorScheme.error,
+                    showChevron = false,
+                    onClick = if (running && selected) null else ({ confirmDelete = true }),
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    shareProfile?.let { item ->
+        ExportProfileSheet(
+            profile = item,
+            serverDtlsPort = if (manualPorts) dtlsPort else 56000,
+            onDismissRequest = { shareProfile = null },
+        )
+    }
+    if (confirmDelete) {
+        SLConfirmationDialog(
+            title = "Удалить подключение?",
+            message = if (isManagedByThisApp) {
+                "Сам VPS и его сохранённая настройка останутся. Подключение можно получить снова из управления VPS."
+            } else {
+                "Подключение будет удалено только с этого устройства. При необходимости его можно импортировать повторно."
+            },
+            confirmTitle = "Удалить",
+            destructive = true,
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                scope.launch { profilesStore.deleteProfile(profile.id); onBack() }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ShadowTechnicalProfileScreen(
+    profile: ConnectionProfile,
+    selected: Boolean,
+    profilesStore: ProfilesStore,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var peer by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.peer) }
+    var hashes by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.vkHashes) }
+    var workers by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.workersPerHash.toString()) }
+    var listenPort by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.listenPort.toString()) }
+    var password by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.password) }
+    var diagKey by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.diagKey) }
+    var wgPort by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.serverWgPort.takeIf { it > 0 }?.toString().orEmpty()) }
+    var rawPort by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.serverRawPort.takeIf { it > 0 }?.toString().orEmpty()) }
+    var directPort by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.serverDirectPort.takeIf { it > 0 }?.toString().orEmpty()) }
+    var useGlobalHashes by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.useGlobalHashes) }
+    var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var message by remember { androidx.compose.runtime.mutableStateOf("") }
+
+    val parsedWorkers = workers.toIntOrNull()
+    val parsedListenPort = listenPort.toIntOrNull()
+    val valid = peer.trim().isNotEmpty() && password.isNotEmpty() &&
+        parsedWorkers != null && parsedWorkers in 1..SettingsStore.MAX_TOTAL_WORKERS &&
+        parsedListenPort != null && parsedListenPort in 1..65535 &&
+        (useGlobalHashes || hashes.trim().isNotEmpty())
+
+    ShadowLinkDetailFrame("Технические параметры", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLSectionTitle("Сервер", modifier = Modifier.padding(start = 0.dp))
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                ShadowLabeledFormField("Адрес сервера", peer, { peer = it })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ShadowLabeledFormField(
+                    "Пароль",
+                    password,
+                    { password = it },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ShadowLabeledFormField(
+                    "Ключ диагностики",
+                    diagKey,
+                    { diagKey = it },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+            }
+
+            SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLMenuRow(
+                    if (useGlobalHashes) "Используется общий список" else "Используется список подключения",
+                    if (useGlobalHashes) "Настраивается в расширенном режиме" else "До четырёх ссылок или хешей",
+                    Icons.Outlined.VpnKey,
+                    showChevron = false,
+                ) { useGlobalHashes = !useGlobalHashes }
+                if (!useGlobalHashes) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ShadowLabeledFormField("VK-хеши через запятую", hashes, { hashes = it }, singleLine = false)
+                }
+            }
+
+            SLSectionTitle("Локальный туннель", modifier = Modifier.padding(start = 0.dp))
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                ShadowLabeledFormField("Потоков на хеш", workers, { workers = it.filter(Char::isDigit) })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ShadowLabeledFormField("Локальный порт", listenPort, { listenPort = it.filter(Char::isDigit) })
+            }
+
+            SLSectionTitle("Порты сервера", modifier = Modifier.padding(start = 0.dp))
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                ShadowLabeledFormField("WireGuard", wgPort, { wgPort = it.filter(Char::isDigit) }, emptyHint = "Автоматически")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ShadowLabeledFormField("Raw tunnel", rawPort, { rawPort = it.filter(Char::isDigit) }, emptyHint = "Автоматически")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ShadowLabeledFormField("Прямое подключение", directPort, { directPort = it.filter(Char::isDigit) }, emptyHint = "Автоматически")
+            }
+            Text(
+                if (message.isEmpty()) "Пустые серверные порты будут рассчитаны автоматически." else message,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            SLPrimaryButton(
+                title = if (saving) "Сохраняем…" else "Сохранить",
+                enabled = valid && !saving,
+                onClick = {
+                    scope.launch {
+                        saving = true
+                        val updated = profile.copy(
+                            peer = peer.trim(),
+                            vkHashes = hashes.split(Regex("[,\\s\\n]+"), limit = 4).map(String::trim).filter(String::isNotEmpty).joinToString(","),
+                            workersPerHash = parsedWorkers ?: profile.workersPerHash,
+                            listenPort = parsedListenPort ?: profile.listenPort,
+                            password = password,
+                            useGlobalHashes = useGlobalHashes,
+                            diagKey = diagKey.trim(),
+                            serverWgPort = wgPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                            serverRawPort = rawPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                            serverDirectPort = directPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                        )
+                        runCatching {
+                            profilesStore.saveProfile(updated)
+                            if (selected) profilesStore.applyProfile(context, updated.id)
+                        }.onSuccess {
+                            message = "Параметры сохранены"
+                            onBack()
+                        }.onFailure { message = it.message ?: "Не удалось сохранить параметры" }
+                        saving = false
+                    }
+                },
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShadowLabeledFormField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    emptyHint: String = "",
+    singleLine: Boolean = true,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        SLFormTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = emptyHint,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
+        )
+    }
+}
+
+@Composable
+private fun ShadowLinkIdentityEditor(
+    profile: ConnectionProfile,
+    profilesStore: ProfilesStore,
+    isManagedByThisApp: Boolean,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val groups by profilesStore.groups.collectAsStateWithLifecycle(initialValue = emptyList())
+    val initialGroupName = groups.firstOrNull { it.id == profile.groupId }?.name.orEmpty()
+    var name by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.name) }
+    var groupName by remember(profile.id, initialGroupName) { androidx.compose.runtime.mutableStateOf(initialGroupName) }
+    var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    ShadowLinkDetailFrame("Название и группа", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                SLFormTextField(name, { name = it }, "Название")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLFormTextField(groupName, { groupName = it }, "Группа")
+            }
+            Text(
+                if (isManagedByThisApp) {
+                    "Изменения сохраняются только в этом подключении. Настройка VPS не меняется."
+                } else {
+                    "Название и группа сохраняются только на этом устройстве."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            SLPrimaryButton(
+                title = if (saving) "Сохраняем…" else "Сохранить",
+                enabled = !saving && name.trim().isNotEmpty(),
+                onClick = {
+                    scope.launch {
+                        saving = true
+                        val trimmedGroup = groupName.trim()
+                        val groupId = if (trimmedGroup.isEmpty()) "" else {
+                            profilesStore.findGroupByName(trimmedGroup)?.id ?: UUID.randomUUID().toString().also {
+                                profilesStore.saveGroup(ProfileGroup(it, trimmedGroup))
+                            }
+                        }
+                        profilesStore.saveProfile(profile.copy(name = name.trim(), groupId = groupId))
+                        saving = false
+                        onBack()
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShadowPersonalVkScreen(
+    settingsStore: SettingsStore,
+    profile: ConnectionProfile,
+    profilesStore: ProfilesStore,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val global by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
+    val vkPath by settingsStore.vkAnonPath.collectAsStateWithLifecycle(initialValue = "vkcalls")
+    val source = if (profile.useGlobalHashes) global.ifBlank { profile.vkHashes } else profile.vkHashes
+    val hashes = source.split(Regex("[,\\s\\n]+"), limit = 4).map { it.trim() }.filter { it.isNotEmpty() }
+    var results by remember(profile.id) { androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap()) }
+    var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var message by remember { androidx.compose.runtime.mutableStateOf("") }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+
+    ShadowLinkDetailFrame("Настройка и проверка VK", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLCard {
+                Text(profile.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
+            }
+
+            SLSectionTitle("Подключение через VK", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.VpnKey, null, tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(if (hashes.isEmpty()) "Ссылок пока нет" else "Сохранено ссылок: ${hashes.size} из 4", fontWeight = FontWeight.Medium)
+                        Text(if (profile.useGlobalHashes) "Используется общий список" else "Список этого подключения", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                hashes.forEachIndexed { index, hash ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val result = results[index + 1]
+                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Ссылка ${index + 1}", fontWeight = FontWeight.Medium)
+                        Text(hash.take(12) + if (hash.length > 12) "…" else "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        result?.let {
+                            Text(
+                                it.message,
+                                color = when (it.status) {
+                                    "ok" -> MaterialTheme.colorScheme.tertiary
+                                    "checking", "solving_captcha" -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.error
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+
+            SLPrimaryButton(
+                title = when {
+                    busy -> "Выполняется…"
+                    !loggedIn -> "Войти в VK"
+                    hashes.size < 4 -> "Создать недостающие ссылки"
+                    else -> "Создать новые ссылки"
+                },
+                enabled = !busy,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        message = ""
+                        runCatching {
+                            if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                                VkAuthWebViewManager.loginOnly(context).getOrThrow()
+                            }
+                            val count = (4 - hashes.size).coerceAtLeast(1)
+                            val created = VkCallHashGenerator.generateHashes(context, count).getOrThrow()
+                            val updated = (hashes + created).distinct().take(4)
+                            profilesStore.saveProfile(profile.copy(vkHashes = updated.joinToString(","), useGlobalHashes = false))
+                            message = "Ссылки VK сохранены"
+                        }.onFailure { message = it.message ?: "Не удалось настроить VK" }
+                        busy = false
+                    }
+                },
+            )
+            androidx.compose.material3.OutlinedButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        results = HashCheckHelper.checkHashes(
+                            context,
+                            hashes.mapIndexed { index, hash -> index + 1 to hash },
+                            vkAnonPath = vkPath,
+                        ) { slot, result ->
+                            scope.launch(Dispatchers.Main) { results = results + (slot to result) }
+                        }
+                        busy = false
+                    }
+                },
+                enabled = hashes.isNotEmpty() && !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) { Text("Проверить все ссылки") }
+            if (message.isNotBlank()) {
+                Text(message, color = if (message.contains("сохранены")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
+            }
+            Text(
+                "Проверка не запускает VPN. VK может запросить капчу или временно ограничить слишком частые проверки.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShadowLatencyComparisonScreen(
+    settingsStore: SettingsStore,
+    profiles: List<ConnectionProfile>,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val globalHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
+    val running by TunnelManager.running.collectAsStateWithLifecycle()
+    var checkingAll by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    fun check(profile: ConnectionProfile, finished: (() -> Unit)? = null) {
+        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
+        val hashes = if (profile.useGlobalHashes) globalHashes.ifBlank { profile.vkHashes } else profile.vkHashes
+        TunnelManager.scope.launch {
+            com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
+            withContext(Dispatchers.Main) { finished?.invoke() }
+        }
+    }
+
+    ShadowLinkDetailFrame("Сравнение задержек", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (profiles.isEmpty()) {
+                SLCard { Text("Нет подключений для проверки", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            } else {
+                profiles.forEach { profile ->
+                    val state = com.wdtt.client.ProfileDiagnostics.states[profile.id]
+                    val checking = state?.let { it.running || it.requested } == true
+                    val rtt = state?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
+                    val failed = state?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR
+                    SLCard {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(profile.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                                Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                when {
+                                    checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                                    rtt != null -> Text("$rtt мс", color = latencyColor(rtt), fontWeight = FontWeight.SemiBold)
+                                    failed -> Text(state?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                    state?.finishedAtMs != null -> Text("Нет ответа", color = shadowWarningColor(), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = { check(profile) },
+                                enabled = !checking && !running && !checkingAll,
+                            ) { Text(if (checking) "…" else "Проверить") }
+                        }
+                    }
+                }
+            }
+            SLPrimaryButton(
+                title = if (checkingAll) "Проверяем…" else "Проверить все",
+                enabled = profiles.isNotEmpty() && !running && !checkingAll,
+                onClick = {
+                    checkingAll = true
+                    TunnelManager.scope.launch {
+                        profiles.forEach { profile ->
+                            val hashes = if (profile.useGlobalHashes) globalHashes.ifBlank { profile.vkHashes } else profile.vkHashes
+                            com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
+                        }
+                        withContext(Dispatchers.Main) { checkingAll = false }
+                    }
+                },
+            )
+            Text(
+                if (running) "Остановите VPN, чтобы сравнить подключения." else "Проверка запускает реальное получение TURN-доступа и рукопожатие, не меняя выбранное подключение.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun latencyColor(milliseconds: Long): Color = when {
+    milliseconds < 1_000 -> MaterialTheme.colorScheme.tertiary
+    milliseconds < 3_000 -> shadowWarningColor()
+    else -> MaterialTheme.colorScheme.error
+}
+
+@Composable
+private fun shadowWarningColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() > .5f) Color(0xFF9B6500) else Color(0xFFF4BC67)
+
+private data class DMParticle(
+    val y: Float, val sphereRadius: Float,
+    val baseCos: Float, val baseSin: Float,
+    val yWaveCos: Float, val yWaveSin: Float,
+    val lightCos: Float, val lightSin: Float,
+    val scatter: Float, val scatterCos: Float, val scatterSin: Float, val scatterSin2: Float,
+)
+private data class DMSymbolParticle(
+    val x: Float, val y: Float, val delay: Float,
+    val driftCos: Float, val driftSin: Float, val shield: Boolean,
+)
+private data class DMVector(val x: Float, val y: Float, val z: Float)
+
+private data class DMCubic(
+    val x0: Float, val y0: Float, val x1: Float, val y1: Float,
+    val x2: Float, val y2: Float, val x3: Float, val y3: Float,
+) {
+    fun point(t: Float): Pair<Float, Float> {
+        val u = 1f - t
+        return Pair(
+            u * u * u * x0 + 3f * u * u * t * x1 + 3f * u * t * t * x2 + t * t * t * x3,
+            u * u * u * y0 + 3f * u * u * t * y1 + 3f * u * t * t * y2 + t * t * t * y3,
+        )
+    }
+}
+
+private val dmShieldCurves = listOf(
+    DMCubic(0f, -43f, 12f, -36f, 23f, -33f, 35f, -29f),
+    DMCubic(35f, -29f, 35f, -10f, 36f, 0f, 31f, 13f),
+    DMCubic(31f, 13f, 25f, 29f, 10f, 40f, 0f, 46f),
+    DMCubic(0f, 46f, -10f, 40f, -25f, 29f, -31f, 13f),
+    DMCubic(-31f, 13f, -36f, 0f, -35f, -10f, -35f, -29f),
+    DMCubic(-35f, -29f, -23f, -33f, -12f, -36f, 0f, -43f),
+)
+
+@Composable
+private fun DarkMatterOrb(
+    active: Boolean,
+    busy: Boolean,
+    failed: Boolean,
+    style: String,
+    colorMode: String,
+    motionMode: String,
+    quality: String,
+    routesEnabled: Boolean,
+    stats: String,
+    showShield: Boolean,
+) {
+    var clock by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(motionMode, quality, busy) {
+        var previous = 0L
+        var frameIndex = 0
+        while (true) {
+            withFrameNanos { now ->
+                frameIndex++
+                val renderFrame = quality != "economical" || frameIndex % 2 == 0
+                if (previous != 0L && motionMode != "disabled" && renderFrame) {
+                    val delta = ((now - previous) / 1_000_000_000f).coerceIn(0f, .04f)
+                    val motionScale = if (motionMode == "simplified") .12f else 1f
+                    clock += delta * (if (busy) 1.4f else .95f) * motionScale
+                }
+                if (renderFrame) previous = now
+            }
+        }
+    }
+    val targetEnergy = when { active -> 1f; busy -> .8f; failed -> .45f; else -> 0f }
+    val energy by animateFloatAsState(targetEnergy, tween(800, easing = CubicBezierEasing(.2f, 0f, .2f, 1f)), label = "dark_matter_energy")
+    val targetAssembly = if (active && showShield) 1f else 0f
+    val assembly by animateFloatAsState(targetAssembly, tween(if (targetAssembly > 0f) 1000 else 750, easing = LinearEasing), label = "dark_matter_shield")
+    val accent = when {
+        failed -> Color(0xFFF0AE5C)
+        colorMode == "emerald" -> Color(0xFF62EFC6)
+        colorMode == "violet" -> Color(0xFFB290FF)
+        colorMode == "silver" -> Color(0xFFD7E4F5)
+        colorMode == "blue" -> Color(0xFF82BEFF)
+        active -> Color(0xFFE1F3FF) // Ice Blue, matched to the approved iOS screen.
+        busy -> Color(0xFFB7DBFF)
+        else -> Color(0xFF707E95)
+    }
+    val routeActivity = remember { Animatable(0f) }
+    LaunchedEffect(stats, active, busy, routesEnabled) {
+        if (!routesEnabled || (!active && !busy)) {
+            routeActivity.snapTo(0f)
+        } else {
+            routeActivity.snapTo(if (busy) .5f else 1f)
+            routeActivity.animateTo(if (busy) .5f else .12f, tween(950, easing = LinearEasing))
+        }
+    }
+    val sphereParticles = remember {
+        val count = 3000
+        val golden = 2.39996323
+        List(count) { index ->
+            val y = (1.0 - 2.0 * (index + .5) / count).toFloat()
+            val angle = index * golden
+            val phase = index * 1.732
+            val lightPhase = angle * 2.0 + y * 7.0
+            DMParticle(
+                y = y,
+                sphereRadius = sqrt(max(0f, 1f - y * y)),
+                baseCos = cos(angle).toFloat(), baseSin = sin(angle).toFloat(),
+                yWaveCos = cos(y * 5.0).toFloat(), yWaveSin = sin(y * 5.0).toFloat(),
+                lightCos = cos(lightPhase).toFloat(), lightSin = sin(lightPhase).toFloat(),
+                scatter = sin(index * 78.233).pow(2.0).toFloat(),
+                scatterCos = cos(phase).toFloat(), scatterSin = sin(phase).toFloat(),
+                scatterSin2 = sin(phase * 2.0).toFloat(),
+            )
+        }
+    }
+    val symbolParticles = remember {
+        buildList {
+            repeat(420) { index ->
+                val normalized = index / 420f
+                val curvePosition = normalized * dmShieldCurves.size
+                val curveIndex = minOf(dmShieldCurves.lastIndex, curvePosition.toInt())
+                val point = dmShieldCurves[curveIndex].point(curvePosition - curveIndex)
+                val contour = if (index % 3 == 0) .91f else 1f
+                val angle = index * 2.399963
+                add(DMSymbolParticle(point.first * contour / 132f, point.second * contour / 132f,
+                    sin(index * 78.233).pow(2.0).toFloat(), cos(angle).toFloat(), sin(angle).toFloat(), true))
+            }
+            repeat(130) { index ->
+                val progress = index / 129f
+                val first = progress < .36f
+                val t = if (first) progress / .36f else (progress - .36f) / .64f
+                val sx = if (first) -18f else -5f; val sy = if (first) 0f else 13f
+                val ex = if (first) -5f else 21f; val ey = if (first) 13f else -17f
+                val jitter = (index % 5 - 2) * .75f
+                val angle = index * 2.39996
+                add(DMSymbolParticle((sx + (ex - sx) * t + jitter) / 132f,
+                    (sy + (ey - sy) * t - jitter * .7f) / 132f,
+                    sin(index * 19.33).pow(2.0).toFloat(), cos(angle).toFloat(), sin(angle).toFloat(), false))
+            }
+        }
+    }
+    // One native drawPoints call per visual bucket replaces thousands of
+    // individual Canvas drawCircle calls while preserving all 3,000 points.
+    val spherePointData = remember { Array(9 * 16) { FloatArray(6000) } }
+    val spherePointCounts = remember { IntArray(9 * 16) }
+    val spherePaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = AndroidPaint.Cap.ROUND
+        }
+    }
+    // shield, check and their dark halo; 12 opacity x 10 radius buckets each.
+    val symbolPointData = remember { Array(3 * 12 * 10) { FloatArray(1100) } }
+    val symbolPointCounts = remember { IntArray(3 * 12 * 10) }
+    val symbolPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = AndroidPaint.Cap.ROUND
+        }
+    }
+    val frontPower = remember { FloatArray(257) { (it / 256.0).pow(1.6).toFloat() } }
+    val routeArcs = remember {
+        fun vector(latitude: Double, longitude: Double): DMVector = DMVector(
+            (cos(latitude) * cos(longitude)).toFloat(),
+            sin(latitude).toFloat(),
+            (cos(latitude) * sin(longitude)).toFloat(),
+        )
+        List(30) { index ->
+            val i = index.toDouble()
+            val a = vector(sin(i * 3.18 + .8) * .95, i * 2.39996)
+            val b = vector(cos(i * 2.12) * 1.05, i * 2.39996 + 1.6 + .6 * sin(i))
+            val dot = (a.x * b.x + a.y * b.y + a.z * b.z).coerceIn(-.9999f, .9999f).toDouble()
+            val angle = kotlin.math.acos(dot)
+            val angleSine = sin(angle)
+            List(76) { segment ->
+                val progress = segment / 75.0
+                val first = sin((1.0 - progress) * angle) / angleSine
+                val second = sin(progress * angle) / angleSine
+                DMVector(
+                    (a.x * first + b.x * second).toFloat(),
+                    (a.y * first + b.y * second).toFloat(),
+                    (a.z * first + b.z * second).toFloat(),
+                )
+            }
+        }
+    }
+
+    Canvas(Modifier.fillMaxWidth().aspectRatio(1f)) {
+        val c = center
+        val referenceRadius = 132.dp.toPx()
+        val baseRadius = minOf(size.width * .36f, size.height * .39f, referenceRadius)
+        val classicStyle = style == "cloud" || style == "silentTransition"
+        val scatterEnvelope = if (classicStyle) 1f else 1f + (1f - energy) * .85f
+        val safeRadius = size.minDimension * .5f / (scatterEnvelope * 1.24f)
+        val radius = minOf(baseRadius, safeRadius)
+        val densityScale = density
+
+        if (energy > .001f) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(accent.copy(alpha = .09f * energy), accent.copy(alpha = .025f * energy), Color.Transparent),
+                    center = c,
+                    radius = radius * 1.6f,
+                ), radius = radius * 1.6f, center = c,
+            )
+        }
+
+        val rotation = clock * if (busy) .43f else .168f
+        val rotationCos = cos(rotation.toDouble()).toFloat(); val rotationSin = sin(rotation.toDouble()).toFloat()
+        val tilt = .34f + .12f * sin((clock * .27f).toDouble()).toFloat()
+        val tiltCos = cos(tilt.toDouble()).toFloat(); val tiltSin = sin(tilt.toDouble()).toFloat()
+        val waveCos = cos((clock * .8f).toDouble()).toFloat(); val waveSin = sin((clock * .8f).toDouble()).toFloat()
+        val lightClockCos = cos((clock * 3f).toDouble()).toFloat(); val lightClockSin = sin((clock * 3f).toDouble()).toFloat()
+        spherePointCounts.fill(0)
+        sphereParticles.forEach { particle ->
+            val y = particle.y
+            val delta = .18f * (particle.yWaveSin * waveCos + particle.yWaveCos * waveSin)
+            val delta2 = delta * delta
+            val deltaSin = delta * (1f - delta2 / 6f)
+            val deltaCos = 1f - delta2 * .5f
+            val angleCos = particle.baseCos * deltaCos - particle.baseSin * deltaSin
+            val angleSin = particle.baseSin * deltaCos + particle.baseCos * deltaSin
+            val scatter = if (classicStyle) 0f else (1f - energy) * (.2f + particle.scatter * .65f)
+            val x = angleCos * particle.sphereRadius + particle.scatterCos * scatter
+            val renderY = y + particle.scatterSin2 * scatter
+            val z = angleSin * particle.sphereRadius + particle.scatterSin * scatter
+            val xx = x * rotationCos - z * rotationSin
+            var zz = x * rotationSin + z * rotationCos
+            val yy = renderY * tiltCos - zz * tiltSin
+            zz = renderY * tiltSin + zz * tiltCos
+            val perspective = 1f / (1f - zz * .19f)
+            val front = ((zz + 1f) * .5f).coerceIn(0f, 1f)
+            val twoDeltaSin = 2f * deltaSin * deltaCos
+            val twoDeltaCos = deltaCos * deltaCos - deltaSin * deltaSin
+            val adjustCos = twoDeltaCos * lightClockCos + twoDeltaSin * lightClockSin
+            val adjustSin = twoDeltaSin * lightClockCos - twoDeltaCos * lightClockSin
+            val lightWave = (.5f + .5f * (particle.lightCos * adjustCos - particle.lightSin * adjustSin)).coerceIn(0f, 1f)
+            val light2 = lightWave * lightWave
+            val light4 = light2 * light2
+            val light = light4 * light4 * light4 * .65f * energy
+            val dotRadius = (.42f + .75f * front + .55f * light) * perspective * densityScale
+            val frontIndex = (front * 256f).roundToInt().coerceIn(0, 256)
+            val alpha = ((.07f + .65f * frontPower[frontIndex] + light * .65f) * (.25f + .75f * energy)).coerceIn(0f, 1f)
+            val radiusBucket = (((dotRadius.coerceAtLeast(.5f) - .5f) / .65f).roundToInt()).coerceIn(0, 8)
+            val alphaBucket = (alpha * 15f).roundToInt().coerceIn(0, 15)
+            val bucket = alphaBucket * 9 + radiusBucket
+            val offset = spherePointCounts[bucket]
+            spherePointData[bucket][offset] = c.x + xx * radius * perspective
+            spherePointData[bucket][offset + 1] = c.y + yy * radius * perspective
+            spherePointCounts[bucket] = offset + 2
+        }
+        drawIntoCanvas { canvas ->
+            spherePaint.color = accent.toArgb()
+            spherePointCounts.forEachIndexed { bucket, count ->
+                if (count == 0) return@forEachIndexed
+                val alphaBucket = bucket / 9
+                val radiusBucket = bucket % 9
+                spherePaint.alpha = (((alphaBucket + .5f) / 16f) * 255f).roundToInt()
+                spherePaint.strokeWidth = 2f * (.5f + radiusBucket * .65f)
+                canvas.nativeCanvas.drawPoints(spherePointData[bucket], 0, count, spherePaint)
+            }
+        }
+
+        val routeCount = when {
+            !routesEnabled -> 0
+            busy && routeActivity.value >= .015f -> 4
+            active && routeActivity.value >= .015f -> (1 + (routeActivity.value * 4f).toInt()).coerceAtMost(5)
+            else -> 0
+        }
+        if (routeCount > 0) {
+            fun projectRoute(value: DMVector): Triple<Offset, Float, Float> {
+                val xx = value.x * rotationCos - value.z * rotationSin
+                var zz = value.x * rotationSin + value.z * rotationCos
+                val yy = value.y * tiltCos - zz * tiltSin
+                zz = value.y * tiltSin + zz * tiltCos
+                val perspective = 1f / (1f - zz * .19f)
+                return Triple(
+                    Offset(c.x + xx * radius * perspective, c.y + yy * radius * perspective),
+                    zz,
+                    perspective,
+                )
+            }
+            repeat(routeCount) { routeIndex ->
+                val arc = routeArcs[(routeIndex + (clock * .07f).toInt()) % routeArcs.size]
+                val routePath = Path()
+                var drawing = false
+                arc.forEach { value ->
+                    val projected = projectRoute(value)
+                    if (projected.second >= -.05f) {
+                        if (drawing) routePath.lineTo(projected.first.x, projected.first.y)
+                        else routePath.moveTo(projected.first.x, projected.first.y)
+                        drawing = true
+                    } else {
+                        drawing = false
+                    }
+                }
+                drawPath(
+                    routePath,
+                    color = accent.copy(alpha = .16f * routeActivity.value),
+                    style = Stroke(width = .55f * densityScale, cap = StrokeCap.Round),
+                )
+                val forward = routeIndex % 2 == 0
+                val phase = (clock * .23f + routeIndex * .19f) % 1f
+                val head = ((if (forward) phase else 1f - phase) * 75f).toInt().coerceIn(0, 75)
+                repeat(7) { trail ->
+                    val pointIndex = (head + if (forward) -trail else trail).coerceIn(0, 75)
+                    val projected = projectRoute(arc[pointIndex])
+                    if (projected.second >= 0f) {
+                        val fade = 1f - trail / 7f
+                        drawCircle(
+                            color = (if (forward) accent else Color(0xFFE1F8FF))
+                                .copy(alpha = fade * fade * routeActivity.value),
+                            radius = (1.2f + fade * fade * 2.4f) * densityScale,
+                            center = projected.first,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (assembly > .001f) {
+            val symbolScale = radius / referenceRadius * .9f
+            symbolPointCounts.fill(0)
+            symbolParticles.forEach { particle ->
+                val progress = if (particle.shield) assembly else ((assembly - .65f) / .35f).coerceIn(0f, 1f)
+                val delayRange = if (particle.shield) .18f else .12f
+                val completionRange = if (particle.shield) .82f else .88f
+                val raw = ((progress - particle.delay * delayRange) / completionRange).coerceIn(0f, 1f)
+                val alpha = raw * raw * (3f - 2f * raw)
+                if (alpha <= .001f) return@forEach
+                val drift = (1f - alpha) * if (particle.shield) 2.8f else 1.8f
+                val px = particle.x * referenceRadius + particle.driftCos * drift
+                val py = particle.y * referenceRadius + particle.driftSin * drift
+                val inner = (if (particle.shield) .77f + .18f * alpha else .85f + .2f * alpha) * symbolScale * densityScale
+                val pos = Offset(c.x + px * symbolScale, c.y + py * symbolScale)
+                fun appendSymbol(category: Int, pointRadius: Float, pointAlpha: Float) {
+                    val radiusBucket = ((pointRadius.coerceAtLeast(.5f) - .5f) / 1.5f).roundToInt().coerceIn(0, 9)
+                    val alphaBucket = (pointAlpha.coerceIn(0f, 1f) * 11f).roundToInt().coerceIn(0, 11)
+                    val bucket = category * 120 + alphaBucket * 10 + radiusBucket
+                    val offset = symbolPointCounts[bucket]
+                    symbolPointData[bucket][offset] = pos.x
+                    symbolPointData[bucket][offset + 1] = pos.y
+                    symbolPointCounts[bucket] = offset + 2
+                }
+                // Halo must be painted first. Painting it last darkens the icon,
+                // which is the opposite of the iOS point-fragment result.
+                appendSymbol(0, inner + 3f * symbolScale * densityScale, alpha * .25f)
+                appendSymbol(if (particle.shield) 1 else 2, inner, alpha * if (particle.shield) .94f else .98f)
+            }
+            drawIntoCanvas { canvas ->
+                symbolPointCounts.forEachIndexed { bucket, count ->
+                    if (count == 0) return@forEachIndexed
+                    val category = bucket / 120
+                    val localBucket = bucket % 120
+                    val alphaBucket = localBucket / 10
+                    val radiusBucket = localBucket % 10
+                    symbolPaint.color = when (category) {
+                        0 -> Color(0xFF080B11).toArgb()
+                        1 -> accent.toArgb()
+                        else -> lerp(accent, Color.White, .35f).toArgb()
+                    }
+                    symbolPaint.alpha = (((alphaBucket + .5f) / 12f) * 255f).roundToInt()
+                    symbolPaint.strokeWidth = 2f * (.5f + radiusBucket * 1.5f)
+                    canvas.nativeCanvas.drawPoints(symbolPointData[bucket], 0, count, symbolPaint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShadowSessionSummary(connectedSince: Long, stats: String, showTimer: Boolean, showStats: Boolean) {
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(connectedSince) {
+        while (true) {
+            tick = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    tick // keep the session clock recomposing once per second
+    val elapsedSeconds = if (connectedSince > 0L) ((System.currentTimeMillis() - connectedSince) / 1000).coerceAtLeast(0) else 0
+    val hours = elapsedSeconds / 3600
+    val time = if (hours > 0) {
+        "%02d:%02d:%02d".format(hours, (elapsedSeconds / 60) % 60, elapsedSeconds % 60)
+    } else {
+        "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
+    }
+    fun traffic(symbol: String): String {
+        return Regex("""${Regex.escape(symbol)}\s*([\d.,]+\s*(?:[КМГ]?Б|B|KB|MB|GB)?)""")
+            .find(stats)?.groupValues?.getOrNull(1)?.trim()?.ifBlank { "—" } ?: "—"
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 22.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showStats) {
+            ShadowSessionMetric("↓  Получено", traffic("↓"), Alignment.Start, Modifier.weight(1f))
+        }
+        if (showStats && showTimer) {
+            Box(Modifier.width(1.dp).height(42.dp).background(ShadowLinkColors.Stroke))
+        }
+        if (showTimer) {
+            ShadowSessionMetric("Сеанс", time, Alignment.CenterHorizontally, Modifier.weight(1f))
+        }
+        if (showStats && showTimer) {
+            Box(Modifier.width(1.dp).height(42.dp).background(ShadowLinkColors.Stroke))
+        }
+        if (showStats) {
+            ShadowSessionMetric("↑  Отправлено", traffic("↑"), Alignment.End, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun ShadowSessionMetric(title: String, value: String, alignment: Alignment.Horizontal, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = alignment) {
+        Text(title, color = ShadowLinkColors.Secondary, fontSize = 12.sp, maxLines = 1)
+        Text(
+            value,
+            color = ShadowLinkColors.Primary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 17.sp,
+            maxLines = 1,
+            modifier = Modifier.padding(top = 5.dp),
+        )
+    }
+}
+
+@Composable
+fun ShadowLinkSettingsMenu(
+    onOpenPage: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp),
+    ) {
+        Text(
+            "Настройки",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 30.sp,
+            lineHeight = 36.sp,
+            letterSpacing = (-0.4).sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 1.dp, top = 60.dp, bottom = 11.dp),
+        )
+        ShadowSettingsSection("Аккаунт") {
+            ShadowSettingsRow(
+                "Аккаунт VK",
+                if (VkAuthWebViewManager.hasVkSessionCookie()) "Вход сохранён на Android" else "Вход не выполнен",
+                Icons.Outlined.AccountCircle,
+            ) { onOpenPage(5) }
+        }
+        ShadowSettingsSection("Сеть и VPN") {
+            ShadowSettingsRow("Маршрутизация", "Общие правила обхода VPN", Icons.Outlined.AltRoute) { onOpenPage(3) }
+            ShadowSettingsDivider()
+            ShadowSettingsRow("Тест скорости", "Измерение текущего соединения", Icons.Outlined.Speed) { onOpenPage(6) }
+            ShadowSettingsDivider()
+            ShadowSettingsRow("Диагностика VPN", "Состояние VPN на этом Android", Icons.Outlined.HealthAndSafety) { onOpenPage(7) }
+            ShadowSettingsRow("Статистика VPN", "Сеанс, трафик и задержка", Icons.Outlined.BarChart) { onOpenPage(8) }
+        }
+        ShadowSettingsSection("Интерфейс") {
+            ShadowSettingsRow("Визуализация VPN", "Стиль, цвет и движение Dark Matter", Icons.Outlined.Pattern) { onOpenPage(9) }
+            ShadowSettingsDivider()
+            ShadowSettingsRow("Карточка VPN и уведомление", "Отображение и таймер", Icons.Outlined.PhoneIphone) { onOpenPage(10) }
+        }
+        ShadowSettingsSection("Данные") {
+            ShadowSettingsRow("Данные приложения", "Резервная копия, восстановление и кэш", Icons.Outlined.Storage) { onOpenPage(11) }
+        }
+        ShadowSettingsSection("Дополнительно") {
+            ShadowSettingsRow("Расширенный режим", "Технические инструменты", Icons.Outlined.Tune) { onOpenPage(12) }
+        }
+        ShadowSettingsSection("О приложении") {
+            ShadowSettingsRow("Shadow Link", "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}", Icons.Outlined.Info) { onOpenPage(13) }
+        }
+        Spacer(Modifier.height(32.dp))
+    }
+}
+
+@Composable
+private fun ShadowSettingsSection(title: String, content: @Composable () -> Unit) {
+    Text(
+        title,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
+        letterSpacing = .1.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 6.dp),
+    )
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column { content() }
+    }
+    Spacer(Modifier.height(10.dp))
+}
+
+@Composable
+private fun ShadowSettingsRow(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 58.dp)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 18.sp)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .75f), modifier = Modifier.size(19.dp))
+    }
+}
+
+@Composable
+private fun ShadowSettingsDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .72f),
+        thickness = .5.dp,
+        modifier = Modifier.padding(start = 63.dp),
+    )
+}

@@ -23,9 +23,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
+import java.net.InetSocketAddress
+import java.net.Socket
 
 private const val TUNNEL_NOTIFICATION_CHANNEL_ID = NotificationHelper.TUNNEL_CHANNEL_ID
 private const val TUNNEL_NOTIFICATION_ID = 1
@@ -34,7 +38,9 @@ class TunnelService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var updateJob: Job? = null
+    private var cardObserverJob: Job? = null
     private var lastNotificationText: String? = null
+    @Volatile private var cardRuntime = VpnCardRuntime()
     
     // Network Monitoring
     private var connectivityManager: ConnectivityManager? = null
@@ -62,6 +68,28 @@ class TunnelService : Service() {
         acquireWakeLock()
         setupNetworkCallback()
         setupScreenStateReceiver()
+        observeCardAppearance()
+    }
+
+    private fun observeCardAppearance() {
+        val store = SettingsStore(applicationContext)
+        cardObserverJob?.cancel()
+        cardObserverJob = TunnelManager.scope.launch {
+            combine(
+                store.vpnCardAppearance,
+                store.darkMatterColor,
+                store.currentProfileName,
+                store.connectionMode,
+            ) { appearance, darkMatterPalette, profileName, connectionMode ->
+                VpnCardRuntime(appearance, darkMatterPalette, profileName, connectionMode)
+            }.collectLatest { next ->
+                cardRuntime = next
+                lastNotificationText = null
+                if (TunnelManager.running.value || TunnelManager.isConnecting.value) {
+                    updateNotification(buildTunnelNotificationText())
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -80,21 +108,53 @@ class TunnelService : Service() {
                     try {
                         val store = SettingsStore(appContext)
                         SettingsStore.awaitMigrations(appContext)
-                        val basePeer = intent.getStringExtra("peer")?.takeIf { it.isNotEmpty() } ?: store.peer.first()
-                        val manualPortsEnabled = store.manualPortsEnabled.first()
+                        // An imported profile is the source of truth for a connection.  Older
+                        // builds copied profile values into SettingsStore one field at a time;
+                        // a start between those writes (or a stale encrypted password) could
+                        // combine credentials from one profile with the address of another.
+                        // Keep SettingsStore only as a fallback for the manual, profile-less UI.
+                        val activeProfile = store.currentProfileId.first()
+                            .takeIf { it.isNotBlank() }
+                            ?.let { ProfilesStore(appContext).getProfileOnce(it) }
+                        val profileHashes = activeProfile?.let { profile ->
+                            if (profile.useGlobalHashes) {
+                                store.globalVkHashes.first().ifEmpty { profile.vkHashes }
+                            } else {
+                                profile.vkHashes
+                            }
+                        }
+                        val basePeer = intent.getStringExtra("peer")?.takeIf { it.isNotEmpty() }
+                            ?: activeProfile?.peer
+                            ?: store.peer.first()
+                        val hasManagedProfilePorts = activeProfile?.let {
+                            it.serverWgPort > 0 || it.serverRawPort > 0 || it.serverDirectPort > 0
+                        } == true
+                        val manualPortsEnabled = hasManagedProfilePorts || store.manualPortsEnabled.first()
                         val connectionMode = SettingsStore.normalizeConnectionMode(
                             intent.getStringExtra("connection_mode")?.takeIf { it.isNotEmpty() }
                                 ?: store.connectionMode.first()
                         )
                         val isRawTun = connectionMode == SettingsStore.CONNECTION_MODE_RAWTUN
-                        val serverDtlsPort = if (manualPortsEnabled) store.serverDtlsPort.first() else 56000
+                        val serverDtlsPort = when {
+                            hasManagedProfilePorts -> PeerAddress.port(activeProfile!!.peer) ?: 56000
+                            manualPortsEnabled -> store.serverDtlsPort.first()
+                            else -> 56000
+                        }
                         // Raw и так всегда без DTLS (инвариант архитектуры, не опция) — если этот
                         // переключатель читать безусловно, сохранённое значение от классического
                         // VPN-режима "утекает" в rawtun: лишний -notls в cmd и лишняя плашка
                         // "[СЕТЬ] Транспорт: без DTLS" на экране логов при активном Raw.
                         val noDtlsEnabled = !isRawTun && store.noDtlsEnabled.first()
-                        val serverDirectPort = if (manualPortsEnabled) store.serverDirectPort.first() else 56002
-                        val serverRawPort = if (manualPortsEnabled) store.serverRawPort.first() else 56003
+                        val serverDirectPort = when {
+                            activeProfile?.serverDirectPort?.let { it > 0 } == true -> activeProfile.serverDirectPort
+                            manualPortsEnabled -> store.serverDirectPort.first()
+                            else -> 56002
+                        }
+                        val serverRawPort = when {
+                            activeProfile?.serverRawPort?.let { it > 0 } == true -> activeProfile.serverRawPort
+                            manualPortsEnabled -> store.serverRawPort.first()
+                            else -> 56003
+                        }
                         val effectiveServerPort = when {
                             isRawTun -> serverRawPort
                             noDtlsEnabled -> serverDirectPort
@@ -129,12 +189,20 @@ class TunnelService : Service() {
                         
                         val params = TunnelParams(
                             peer = peerWithPort,
-                            vkHashes = intent.getStringExtra("vk_hashes")?.takeIf { it.isNotEmpty() } ?: store.vkHashes.first(),
+                            vkHashes = intent.getStringExtra("vk_hashes")?.takeIf { it.isNotEmpty() }
+                                ?: profileHashes
+                                ?: store.vkHashes.first(),
                             secondaryVkHash = intent.getStringExtra("secondary_vk_hash")?.takeIf { it.isNotEmpty() } ?: store.secondaryVkHash.first(),
-                            workersPerHash = intent.getIntExtra("workers_per_hash", 0).takeIf { it > 0 } ?: store.workersPerHash.first(),
-                            port = intent.getIntExtra("port", 0).takeIf { it > 0 } ?: store.listenPort.first(),
+                            workersPerHash = intent.getIntExtra("workers_per_hash", 0).takeIf { it > 0 }
+                                ?: activeProfile?.workersPerHash
+                                ?: store.workersPerHash.first(),
+                            port = intent.getIntExtra("port", 0).takeIf { it > 0 }
+                                ?: activeProfile?.listenPort
+                                ?: store.listenPort.first(),
                             sni = intent.getStringExtra("sni")?.takeIf { it.isNotEmpty() } ?: store.sni.first(),
-                            connectionPassword = intent.getStringExtra("connection_password")?.takeIf { it.isNotEmpty() } ?: store.connectionPassword.first(),
+                            connectionPassword = intent.getStringExtra("connection_password")?.takeIf { it.isNotEmpty() }
+                                ?: activeProfile?.password
+                                ?: store.connectionPassword.first(),
                             protocol = intent.getStringExtra("protocol")?.takeIf { it.isNotEmpty() } ?: store.protocol.first(),
                             captchaMode = sanitizeCaptchaMode(intent.getStringExtra("captcha_mode")?.takeIf { it.isNotEmpty() } ?: store.captchaMode.first()),
                             captchaSolveMethod = intent.getStringExtra("captcha_solve_method")?.takeIf { it.isNotEmpty() } ?: store.captchaSolveMethod.first(),
@@ -151,7 +219,8 @@ class TunnelService : Service() {
                             turnTransport = store.turnTransport.first(),
                             turnHosts = store.turnHosts.first(),
                             detailedLogs = store.detailedLogs.first(),
-                            diagKey = store.diagKey.first(),
+                            diagKey = activeProfile?.diagKey?.takeIf { it.isNotBlank() }
+                                ?: store.diagKey.first(),
                             diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort)
                         )
                         launch(Dispatchers.Main) {
@@ -662,6 +731,7 @@ class TunnelService : Service() {
             // Сторож следит за пропажей уже поднятого VPN-интерфейса, а не за его
             // отсутствием во время подключения (капча, VK-креды и т.д.).
             var wasEverUp = false
+            var lastInternetProbeAt = 0L
             delay(1000)
 
             val reconnectObserver = launch {
@@ -712,6 +782,12 @@ class TunnelService : Service() {
                                 }
                             }
                         }
+                        val now = System.currentTimeMillis()
+                        if (now - lastInternetProbeAt >= 10_000L) {
+                            lastInternetProbeAt = now
+                            val measured = measureInternetRtt()
+                            TunnelManager.liveStats.value = TunnelManager.liveStats.value.copy(internetRttMs = measured)
+                        }
                     }
                     if (!isTunnelPaused && !TunnelManager.isReconnecting.value) {
                         updateNotification(buildTunnelNotificationText())
@@ -742,6 +818,16 @@ class TunnelService : Service() {
         }
     }
 
+    private suspend fun measureInternetRtt(): Double = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
+        runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("1.1.1.1", 443), 2_500)
+            }
+            (System.nanoTime() - started) / 1_000_000.0
+        }.getOrDefault(0.0)
+    }
+
     private fun createNotificationChannel() {
         NotificationHelper.ensureTunnelChannel(this)
     }
@@ -759,8 +845,16 @@ class TunnelService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val card = VpnCardNotification.create(
+            context = this,
+            runtime = cardRuntime,
+            statusText = text,
+            running = TunnelManager.running.value,
+            connectedSinceMs = TunnelManager.connectedSinceMs.value,
+            live = TunnelManager.liveStats.value,
+        )
         return NotificationCompat.Builder(this, TUNNEL_NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("qWDTT")
+            .setContentTitle("Shadow Link")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat_connected)
             .setOngoing(true)
@@ -778,6 +872,9 @@ class TunnelService : Service() {
             .setUsesChronometer(false)
             .setWhen(System.currentTimeMillis())
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCustomContentView(card)
+            .setCustomBigContentView(card)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .build()
     }
 
@@ -804,6 +901,7 @@ class TunnelService : Service() {
         super.onDestroy()
         networkRecoveryJob?.cancel()
         wakeRecoveryJob?.cancel()
+        cardObserverJob?.cancel()
         screenStateReceiver?.let { unregisterReceiver(it) }
         networkCallback?.let {
             connectivityManager?.unregisterNetworkCallback(it)

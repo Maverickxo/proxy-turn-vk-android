@@ -21,34 +21,53 @@ data class ParsedRemoteSubscription(
 object SubscriptionImport {
 
     suspend fun fetch(url: String): Result<ParsedRemoteSubscription> = withContext(Dispatchers.IO) {
-        try {
-            val trimmed = url.trim()
-            if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
-                return@withContext Result.failure(IllegalArgumentException("Адрес подписки должен начинаться с http:// или https://"))
-            }
-            val conn = (URL(trimmed).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 20_000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/json, text/plain, */*")
-                setRequestProperty("User-Agent", "qWDTT-Subscription/1.0")
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                conn.disconnect()
-                return@withContext Result.failure(IllegalStateException("HTTP $code"))
-            }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            conn.disconnect()
-            val parsed = parsePayload(body)
-                ?: return@withContext Result.failure(IllegalArgumentException("Неверный формат подписки"))
-            if (parsed.profiles.isEmpty()) {
-                return@withContext Result.failure(IllegalArgumentException("В подписке нет профилей"))
-            }
-            Result.success(parsed)
-        } catch (e: Exception) {
-            Result.failure(e)
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Адрес подписки должен начинаться с http:// или https://"))
         }
+
+        // Shadow Link keeps the public subscription URL compatible with legacy
+        // WDTT/iOS clients and exposes the Android JSON contract explicitly.
+        // Try that representation first, then retain compatibility with generic
+        // qWDTT subscription servers that already return JSON at the original URL.
+        val candidates = listOf(qwdttFormatUrl(trimmed), trimmed).distinct()
+        var lastError: Exception = IllegalArgumentException("Неверный формат подписки")
+        for (candidate in candidates) {
+            try {
+                val conn = (URL(candidate).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 20_000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/json, text/plain, */*")
+                    setRequestProperty("User-Agent", "qWDTT-Subscription/1.0")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw IllegalStateException("HTTP $code")
+                }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.disconnect()
+                val parsed = parsePayload(body)
+                    ?: throw IllegalArgumentException("Неверный формат подписки")
+                if (parsed.profiles.isEmpty()) {
+                    throw IllegalArgumentException("В подписке нет профилей")
+                }
+                return@withContext Result.success(parsed)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        Result.failure(lastError)
+    }
+
+    internal fun qwdttFormatUrl(url: String): String {
+        if (Regex("(?:^|[?&])format=", RegexOption.IGNORE_CASE).containsMatchIn(url)) return url
+        val fragmentAt = url.indexOf('#').let { if (it < 0) url.length else it }
+        val base = url.substring(0, fragmentAt)
+        val fragment = url.substring(fragmentAt)
+        val separator = if ('?' in base) '&' else '?'
+        return "$base${separator}format=qwdtt$fragment"
     }
 
     fun parsePayload(rawText: String): ParsedRemoteSubscription? {
@@ -68,6 +87,10 @@ object SubscriptionImport {
             val single = parseQwdttUri(jsonStr) ?: return null
             return ParsedRemoteSubscription(profiles = listOf(single), subscriptionName = single.name)
         }
+        if (jsonStr.startsWith("wdtt://")) {
+            val single = parseWdttJsonUri(jsonStr) ?: return null
+            return ParsedRemoteSubscription(profiles = listOf(single), subscriptionName = single.name)
+        }
 
         var description = ""
         var trafficUsed = 0.0
@@ -84,7 +107,7 @@ object SubscriptionImport {
                 trafficUsed = root.optDouble("trafficUsedMb", root.optDouble("trafficMb", 0.0))
                 trafficLimit = root.optDouble("trafficLimitMb", root.optDouble("trafficLimit", 0.0))
                 updatedAt = root.optString("updatedAt", root.optString("updated", ""))
-                version = root.optInt("version", 0)
+                version = root.optInt("version", root.optInt("schema", 0))
 
                 val array = root.optJSONArray("profiles") ?: root.optJSONArray("servers")
                 if (array != null) {
@@ -145,7 +168,15 @@ object SubscriptionImport {
         val name = jsonObj.optString("name", "Imported")
         val peer = jsonObj.optString("peer", "")
         if (peer.isBlank()) return null
-        val hashes = jsonObj.optString("hashes", jsonObj.optString("vkHashes", ""))
+        val hashesValue = if (jsonObj.has("hashes")) jsonObj.opt("hashes") else jsonObj.opt("vkHashes")
+        val hashes = when (hashesValue) {
+            is JSONArray -> (0 until hashesValue.length())
+                .map { hashesValue.optString(it).trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(",")
+            is String -> hashesValue
+            else -> ""
+        }
         val workers = jsonObj.optInt("workers", jsonObj.optInt("workersPerHash", 9))
         val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
         val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
@@ -161,19 +192,31 @@ object SubscriptionImport {
             trafficMb = traffic.coerceAtLeast(0.0),
             groupId = "",
             useGlobalHashes = hashes.isBlank(),
-            diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim()
+            diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim(),
+            serverWgPort = jsonObj.optInt("wgPort", 0).takeIf { it in 1..65535 } ?: 0,
+            serverRawPort = jsonObj.optInt("rawPort", 0).takeIf { it in 1..65535 } ?: 0,
+            serverDirectPort = jsonObj.optInt("directPort", 0).takeIf { it in 1..65535 } ?: 0,
         )
     }
 
     private fun parseQwdttUri(trimmed: String): ConnectionProfile? {
         return try {
-            val uri = android.net.Uri.parse(trimmed.replace("qwdtt:config", "qwdtt://config"))
-            val name = uri.getQueryParameter("name") ?: "QR Профиль"
-            val peer = uri.getQueryParameter("peer") ?: return null
-            val hashes = uri.getQueryParameter("hashes") ?: ""
-            val workers = uri.getQueryParameter("workers")?.toIntOrNull() ?: 9
-            val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 9000
-            val pass = uri.getQueryParameter("pass") ?: uri.getQueryParameter("password") ?: ""
+            val name = queryValue(trimmed, "name") ?: "QR Профиль"
+            val peer = queryValue(trimmed, "peer") ?: return null
+            val hashes = queryValue(trimmed, "hashes") ?: ""
+            val workers = queryValue(trimmed, "workers")?.toIntOrNull() ?: 9
+            val port = queryValue(trimmed, "port")?.toIntOrNull() ?: 9000
+            // Server-generated qWDTT links put an unescaped password last, so
+            // it may legitimately contain '&'. iOS invitation links use a
+            // percent-encoded password and append invitationID/statsToken.
+            // Prefer Android's bounded query value whenever fields follow the
+            // password; otherwise preserve the server's raw trailing value.
+            val passKey = when {
+                Regex("(?:[?&])pass=").containsMatchIn(trimmed) -> "pass"
+                Regex("(?:[?&])password=").containsMatchIn(trimmed) -> "password"
+                else -> null
+            }
+            val pass = passKey?.let { qwdttPassword(trimmed, it) }.orEmpty()
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -183,7 +226,81 @@ object SubscriptionImport {
                 listenPort = port,
                 password = pass,
                 useGlobalHashes = hashes.isBlank(),
-                diagKey = uri.getQueryParameter("dk").orEmpty().trim()
+                diagKey = queryValue(trimmed, "dk").orEmpty().trim(),
+                serverWgPort = queryValue(trimmed, "wg")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                serverRawPort = (queryValue(trimmed, "raw") ?: queryValue(trimmed, "rawPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                serverDirectPort = (queryValue(trimmed, "direct") ?: queryValue(trimmed, "directPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                invitationId = queryValue(trimmed, "invitationID").orEmpty().trim(),
+                guestStatsToken = queryValue(trimmed, "statsToken").orEmpty().trim(),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun queryValue(uri: String, key: String): String? {
+        val query = uri.substringAfter('?', "").substringBefore('#')
+        val raw = query.split('&').firstOrNull { it.substringBefore('=') == key }?.substringAfter('=', "") ?: return null
+        return java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+    }
+
+    internal fun trailingRawQueryValue(uri: String, key: String): String? {
+        val raw = rawQueryTail(uri, key) ?: return null
+        // URLDecoder normally turns '+' into a space; in the raw trailing
+        // password it is a literal character because the server did not use
+        // form encoding.  Protect it while decoding any percent escapes.
+        return java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+    }
+
+    internal fun qwdttPassword(uri: String, key: String = "pass"): String? {
+        val raw = rawQueryTail(uri, key) ?: return null
+        // These fields are appended by the iOS invitation exporter after its
+        // percent-encoded password. Server links omit them and intentionally
+        // leave pass last so literal ampersands remain part of the password.
+        val suffix = Regex(
+            "&(?:invitationID|statsToken|vkSource|mode|rawPort)=",
+            RegexOption.IGNORE_CASE
+        ).find(raw)
+        val bounded = if (suffix == null) raw else raw.substring(0, suffix.range.first)
+        return java.net.URLDecoder.decode(bounded.replace("+", "%2B"), Charsets.UTF_8.name())
+    }
+
+    private fun rawQueryTail(uri: String, key: String): String? {
+        val markers = listOf("&$key=", "?$key=")
+        val match = markers
+            .map { marker -> uri.lastIndexOf(marker) to marker }
+            .filter { it.first >= 0 }
+            .maxByOrNull { it.first }
+            ?: return null
+        return uri.substring(match.first + match.second.length)
+    }
+
+    /** Canonical Shadow Link/WDTT link: wdtt:// + base64(JSON). */
+    private fun parseWdttJsonUri(trimmed: String): ConnectionProfile? {
+        return try {
+            val encoded = trimmed.removePrefix("wdtt://").trim()
+            // Colon links are handled by the existing QR importer.
+            if (':' in encoded) return null
+            val decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+            val root = JSONObject(String(decoded, Charsets.UTF_8))
+            val host = root.optString("ip", root.optString("add", "")).trim()
+            val dtls = root.optInt("dtls", 56000).takeIf { it in 1..65535 } ?: 56000
+            val password = root.optString("pass", root.optString("id", ""))
+            if (host.isBlank() || password.isBlank()) return null
+            val peerHost = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+            val name = root.optString("name", root.optString("ps", "Shadow Link")).ifBlank { "Shadow Link" }
+            ConnectionProfile(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                peer = "$peerHost:$dtls",
+                vkHashes = root.optString("hash", ""),
+                workersPerHash = 30,
+                listenPort = 9000,
+                password = password,
+                useGlobalHashes = root.optString("hash", "").isBlank(),
+                serverWgPort = (dtls + 1).coerceAtMost(65535),
+                serverRawPort = root.optInt("raw", 0).takeIf { it in 1..65535 } ?: 0,
+                serverDirectPort = (dtls + 2).coerceAtMost(65535),
             )
         } catch (_: Exception) {
             null

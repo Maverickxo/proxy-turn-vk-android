@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class ConnectionProfile(
     val id: String,
@@ -27,7 +29,16 @@ data class ConnectionProfile(
     val groupId: String = "",
     val useGlobalHashes: Boolean = vkHashes.isBlank(),
     /** Ключ диагностики сервера (dk= из ссылки бота), пусто — нет. */
-    val diagKey: String = ""
+    val diagKey: String = "",
+    /** Optional server ports supplied by a managed Shadow Link subscription. */
+    val serverWgPort: Int = 0,
+    val serverRawPort: Int = 0,
+    val serverDirectPort: Int = 0,
+    /** Managed guest invitation metadata. The token is stored encrypted. */
+    val invitationId: String = "",
+    val guestStatsToken: String = "",
+    val managedSubId: String = "",
+    val managedConfigRevision: Int = 0,
 )
 
 data class ProfileGroup(
@@ -67,6 +78,13 @@ class ProfilesStore(context: Context) {
         private fun trafficKey(id: String) = androidx.datastore.preferences.core.doublePreferencesKey("profile_traffic_$id")
         private fun groupIdKey(id: String) = stringPreferencesKey("profile_group_id_$id")
         private fun diagKeyKey(id: String) = stringPreferencesKey("profile_diag_key_enc_$id")
+        private fun serverWgPortKey(id: String) = intPreferencesKey("profile_server_wg_port_$id")
+        private fun serverRawPortKey(id: String) = intPreferencesKey("profile_server_raw_port_$id")
+        private fun serverDirectPortKey(id: String) = intPreferencesKey("profile_server_direct_port_$id")
+        private fun invitationIdKey(id: String) = stringPreferencesKey("profile_invitation_id_$id")
+        private fun guestStatsTokenKey(id: String) = stringPreferencesKey("profile_guest_stats_token_enc_$id")
+        private fun managedSubIdKey(id: String) = stringPreferencesKey("profile_managed_sub_id_$id")
+        private fun managedConfigRevisionKey(id: String) = intPreferencesKey("profile_managed_config_revision_$id")
 
         private const val GROUPS_IDS_KEY = "groups_ids"
         private fun groupsIdsKey() = stringPreferencesKey(GROUPS_IDS_KEY)
@@ -107,7 +125,16 @@ class ProfilesStore(context: Context) {
                 val groupId = prefs[groupIdKey(id)] ?: ""
                 val useGlobal = prefs[useGlobalHashesKey(id)] ?: true
                 val diagKey = secureStore.decrypt(prefs[diagKeyKey(id)] ?: "") ?: ""
-                list.add(ConnectionProfile(id, name, peer, hashes, workers, port, pass, traffic, groupId, useGlobal, diagKey))
+                list.add(ConnectionProfile(
+                    id, name, peer, hashes, workers, port, pass, traffic, groupId, useGlobal, diagKey,
+                    prefs[serverWgPortKey(id)] ?: 0,
+                    prefs[serverRawPortKey(id)] ?: 0,
+                    prefs[serverDirectPortKey(id)] ?: 0,
+                    prefs[invitationIdKey(id)] ?: "",
+                    secureStore.decrypt(prefs[guestStatsTokenKey(id)] ?: "") ?: "",
+                    prefs[managedSubIdKey(id)] ?: "",
+                    prefs[managedConfigRevisionKey(id)] ?: 0,
+                ))
             }
             list
         }
@@ -347,7 +374,44 @@ class ProfilesStore(context: Context) {
             } else {
                 prefs[diagKeyKey(profile.id)] = secureStore.encrypt(profile.diagKey)
             }
+            prefs[serverWgPortKey(profile.id)] = profile.serverWgPort
+            prefs[serverRawPortKey(profile.id)] = profile.serverRawPort
+            prefs[serverDirectPortKey(profile.id)] = profile.serverDirectPort
+            if (profile.invitationId.isBlank()) prefs.remove(invitationIdKey(profile.id))
+            else prefs[invitationIdKey(profile.id)] = profile.invitationId
+            if (profile.guestStatsToken.isBlank()) prefs.remove(guestStatsTokenKey(profile.id))
+            else prefs[guestStatsTokenKey(profile.id)] = secureStore.encrypt(profile.guestStatsToken)
+            if (profile.managedSubId.isBlank()) prefs.remove(managedSubIdKey(profile.id))
+            else prefs[managedSubIdKey(profile.id)] = profile.managedSubId
+            prefs[managedConfigRevisionKey(profile.id)] = profile.managedConfigRevision
         }
+    }
+
+    /**
+     * Creates a genuinely local, independent duplicate. Subscription ownership
+     * metadata is deliberately removed: otherwise saveProfile rejects the new
+     * id inside a read-only subscription folder and the UI appears to do
+     * nothing. Access credentials remain so the duplicate can connect.
+     */
+    suspend fun duplicateProfile(source: ConnectionProfile): ConnectionProfile = withContext(Dispatchers.IO) {
+        val existingNames = profiles.first().map { it.name.trim() }.toSet()
+        val baseName = "${source.name.trim().ifBlank { "Подключение" }} — копия"
+        var copyName = baseName
+        var suffix = 2
+        while (copyName in existingNames) {
+            copyName = "$baseName $suffix"
+            suffix++
+        }
+        val copy = source.copy(
+            id = UUID.randomUUID().toString(),
+            name = copyName,
+            trafficMb = 0.0,
+            groupId = "",
+            managedSubId = "",
+            managedConfigRevision = 0,
+        )
+        saveProfile(copy)
+        copy
     }
 
     suspend fun saveGroup(group: ProfileGroup) = withContext(Dispatchers.IO) {
@@ -361,6 +425,7 @@ class ProfilesStore(context: Context) {
     }
 
     suspend fun deleteProfile(id: String) = withContext(Dispatchers.IO) {
+        val wasCurrent = settings.currentProfileId.first() == id
         dataStore.edit { prefs ->
             val idsRaw = prefs[idsKey()] ?: ""
             val ids = idsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
@@ -376,7 +441,15 @@ class ProfilesStore(context: Context) {
             prefs.remove(trafficKey(id))
             prefs.remove(groupIdKey(id))
             prefs.remove(diagKeyKey(id))
+            prefs.remove(serverWgPortKey(id))
+            prefs.remove(serverRawPortKey(id))
+            prefs.remove(serverDirectPortKey(id))
+            prefs.remove(invitationIdKey(id))
+            prefs.remove(guestStatsTokenKey(id))
+            prefs.remove(managedSubIdKey(id))
+            prefs.remove(managedConfigRevisionKey(id))
         }
+        if (wasCurrent) settings.saveCurrentProfile("", "")
     }
 
     suspend fun findGroupByName(name: String): ProfileGroup? {
@@ -452,7 +525,184 @@ class ProfilesStore(context: Context) {
         val groupId = prefs[groupIdKey(id)] ?: ""
         val useGlobal = prefs[useGlobalHashesKey(id)] ?: hashes.isBlank()
         val diagKey = secureStore.decrypt(prefs[diagKeyKey(id)] ?: "") ?: ""
-        return ConnectionProfile(id, name, peer, hashes, workers, port, pass, traffic, groupId, useGlobal, diagKey)
+        return ConnectionProfile(
+            id, name, peer, hashes, workers, port, pass, traffic, groupId, useGlobal, diagKey,
+            prefs[serverWgPortKey(id)] ?: 0,
+            prefs[serverRawPortKey(id)] ?: 0,
+            prefs[serverDirectPortKey(id)] ?: 0,
+            prefs[invitationIdKey(id)] ?: "",
+            secureStore.decrypt(prefs[guestStatsTokenKey(id)] ?: "") ?: "",
+            prefs[managedSubIdKey(id)] ?: "",
+            prefs[managedConfigRevisionKey(id)] ?: 0,
+        )
+    }
+
+    /** Переносимый бэкап пользовательских подключений. Содержит секреты и должен храниться как пароль. */
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        // Guest invitations are deliberately device-bound on iOS. Exporting
+        // their password without the invitation token would turn them into an
+        // ordinary shareable profile after restore, so omit them here too.
+        val profileList = profiles.first().filter { it.invitationId.isBlank() }
+        val groupList = groups.first()
+        val subscriptionList = subscriptions.first()
+        val portableSettings = settings.exportPortableSettings()
+        val currentId = settings.currentProfileId.first().takeIf { id -> profileList.any { it.id == id } }.orEmpty()
+        val globalHashes = settings.globalVkHashes.first().lineSequence().map(::stripVkUrlStatic).filter(String::isNotBlank).toList()
+        val iosServers = JSONArray().apply { profileList.forEach { p ->
+            put(JSONObject().apply {
+                put("serverName", p.name)
+                put("peerAddress", p.peer)
+                put("numConnections", p.workersPerHash)
+                put("useCsqtt", true)
+                put("csqttPassword", p.password)
+                put("csqttGeneration", "2.5")
+                if (p.serverRawPort > 0) put("rawPort", p.serverRawPort)
+            })
+        } }
+        val iosSettings = JSONObject().apply {
+            put("vkLink", globalHashes.joinToString("\n") { "https://vk.com/call/join/$it" })
+            put("servers", iosServers)
+            put("activeServer", profileList.firstOrNull { it.id == currentId }?.name ?: profileList.firstOrNull()?.name)
+            put("useWrap", JSONObject.NULL); put("wrapKeyHex", JSONObject.NULL); put("useSrtp", JSONObject.NULL)
+            put("useUDP", settings.turnTransport.first() == SettingsStore.TURN_TRANSPORT_UDP)
+            put("useWrapA", JSONObject.NULL); put("wrapAPassword", JSONObject.NULL); put("turnServerOverride", settings.turnHosts.first().ifBlank { null })
+            put("vkAuth", settings.vkAuthMode.first() == "account")
+            put("shadowLiveStyle", settings.vpnCardStyle.first())
+            put("shadowLivePalette", settings.vpnCardPalette.first())
+            put("shadowLiveSyncPalette", settings.vpnCardSyncPalette.first())
+            put("shadowLiveShowTimer", settings.vpnCardTimer.first())
+            put("shadowLiveShowName", settings.vpnCardName.first())
+            put("shadowLiveShowRoute", settings.vpnCardRoute.first())
+            put("bypassRoutes", settings.bypassRoutes.first())
+            put("russianSitesDirect", settings.russianSitesDirect.first())
+        }
+        val android = JSONObject().apply {
+            put("version", 2)
+            put("currentProfileId", currentId)
+            put("settings", portableSettings)
+            put("groups", JSONArray().apply { groupList.forEach { g -> put(JSONObject().put("id", g.id).put("name", g.name)) } })
+            put("profiles", JSONArray().apply { profileList.forEach { p ->
+                put(JSONObject().apply {
+                    put("id", p.id); put("name", p.name); put("peer", p.peer); put("vkHashes", p.vkHashes)
+                    put("workers", p.workersPerHash); put("listenPort", p.listenPort); put("password", p.password)
+                    put("trafficMb", p.trafficMb); put("groupId", p.groupId); put("useGlobalHashes", p.useGlobalHashes)
+                    put("diagKey", p.diagKey); put("serverWgPort", p.serverWgPort); put("serverRawPort", p.serverRawPort)
+                    put("serverDirectPort", p.serverDirectPort)
+                })
+            } })
+            put("subscriptions", JSONArray().apply { subscriptionList.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id); put("name", s.name); put("url", s.url); put("description", s.description)
+                    put("groupId", s.groupId); put("trafficLimitMb", s.trafficLimitMb); put("remoteTrafficUsedMb", s.remoteTrafficUsedMb)
+                    put("remoteUpdatedAt", s.remoteUpdatedAt); put("lastSyncAt", s.lastSyncAt); put("lastSyncError", s.lastSyncError)
+                })
+            } })
+        }
+        JSONObject().apply {
+            // The outer shape is a valid iOS AppConfig; iOS ignores the Android
+            // extension, Android uses it for groups/subscriptions/VPS/settings.
+            put("format", "shadow-link-universal-backup")
+            put("version", 1)
+            put("type", "full")
+            put("exported_at", System.currentTimeMillis() / 1000L)
+            put("settings", iosSettings)
+            put("turn_pool", JSONObject.NULL)
+            put("vk_profile", JSONObject.NULL)
+            put("android", android)
+        }.toString(2)
+    }
+
+    /** Полностью заменяет библиотеку подключений данными из проверенного бэкапа. */
+    suspend fun restoreBackupJson(raw: String): Int = withContext(Dispatchers.IO) {
+        val root = JSONObject(raw)
+        val legacyAndroid = root.optString("format") == "shadow-link-android-backup"
+        val android = root.optJSONObject("android") ?: if (legacyAndroid) root else null
+        val iosSettings = root.optJSONObject("settings")
+        require(android != null || (root.optString("type") == "full" && iosSettings != null)) { "Это не резервная копия Shadow Link" }
+        if (android != null) require(android.optInt("version", 1) in 1..2) { "Версия резервной копии не поддерживается" }
+
+        val source = android ?: JSONObject().apply {
+            put("currentProfileId", "")
+            put("groups", JSONArray())
+            put("subscriptions", JSONArray())
+            val vkLink = iosSettings?.optString("vkLink").orEmpty()
+            val hashes = vkLink.lineSequence().map(::stripVkUrlStatic).filter(String::isNotBlank).distinct().joinToString("\n")
+            val servers = iosSettings?.optJSONArray("servers") ?: JSONArray().apply {
+                iosSettings?.optString("peerAddress")?.takeIf(String::isNotBlank)?.let { peer ->
+                    put(JSONObject().put("serverName", "Server1").put("peerAddress", peer)
+                        .put("csqttPassword", iosSettings.optString("csqttPassword", iosSettings.optString("wrapAPassword")))
+                        .put("numConnections", iosSettings.optInt("numConnections", 9)))
+                }
+            }
+            put("profiles", JSONArray().apply {
+                for (i in 0 until servers.length()) {
+                    val server = servers.optJSONObject(i) ?: continue
+                    val peer = server.optString("peerAddress")
+                    val password = server.optString("csqttPassword", server.optString("wrapAPassword"))
+                    if (peer.isBlank() || password.isBlank()) continue
+                    put(JSONObject().apply {
+                        put("id", UUID.randomUUID().toString()); put("name", server.optString("serverName", "Server${i + 1}"))
+                        put("peer", peer); put("vkHashes", hashes); put("workers", server.optInt("numConnections", 9))
+                        put("listenPort", 9000); put("password", password); put("useGlobalHashes", true)
+                        put("serverRawPort", server.optInt("rawPort"))
+                    })
+                }
+            })
+        }
+
+        val restoredGroups = buildList {
+            val arr = source.optJSONArray("groups") ?: JSONArray()
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(ProfileGroup(it.optString("id"), it.optString("name"))) }
+        }.filter { it.id.isNotBlank() }
+        val restoredProfiles = buildList {
+            val arr = source.optJSONArray("profiles") ?: JSONArray()
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                add(ConnectionProfile(
+                    id = o.optString("id").ifBlank { UUID.randomUUID().toString() }, name = o.optString("name"), peer = o.optString("peer"),
+                    vkHashes = o.optString("vkHashes"), workersPerHash = o.optInt("workers", 9), listenPort = o.optInt("listenPort", 9000),
+                    password = o.optString("password"), trafficMb = o.optDouble("trafficMb", 0.0), groupId = o.optString("groupId"),
+                    useGlobalHashes = o.optBoolean("useGlobalHashes", false), diagKey = o.optString("diagKey"),
+                    serverWgPort = o.optInt("serverWgPort"), serverRawPort = o.optInt("serverRawPort"), serverDirectPort = o.optInt("serverDirectPort"),
+                ))
+            }
+        }
+        val restoredSubscriptions = buildList {
+            val arr = source.optJSONArray("subscriptions") ?: JSONArray()
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o ->
+                add(ProfileSubscription(
+                    id = o.optString("id").ifBlank { UUID.randomUUID().toString() }, name = o.optString("name"), url = o.optString("url"),
+                    description = o.optString("description"), groupId = o.optString("groupId"), trafficLimitMb = o.optDouble("trafficLimitMb"),
+                    remoteTrafficUsedMb = o.optDouble("remoteTrafficUsedMb"), remoteUpdatedAt = o.optString("remoteUpdatedAt"),
+                    lastSyncAt = o.optLong("lastSyncAt"), lastSyncError = o.optString("lastSyncError"),
+                ))
+            }
+        }
+
+        subscriptions.first().forEach { deleteSubscription(it.id) }
+        groups.first().forEach { deleteGroup(it.id) }
+        profiles.first().forEach { deleteProfile(it.id) }
+        restoredGroups.forEach { saveGroup(it) }
+        restoredProfiles.forEach { saveProfile(it, fromSubscriptionSync = true) }
+        restoredSubscriptions.forEach { saveSubscription(it) }
+        android?.optJSONObject("settings")?.let { restoredSettings: JSONObject -> settings.importPortableSettings(restoredSettings) }
+        if (android == null && iosSettings != null) {
+            val hashes = iosSettings.optString("vkLink").lineSequence().map(::stripVkUrlStatic).filter(String::isNotBlank).distinct().joinToString("\n")
+            settings.saveGlobalVkHashes(hashes)
+            iosSettings.optString("bypassRoutes").takeIf(String::isNotBlank)?.let { settings.saveBypassRoutes(it) }
+            if (iosSettings.has("russianSitesDirect")) settings.saveRussianSitesDirect(iosSettings.optBoolean("russianSitesDirect"))
+            if (iosSettings.has("useUDP")) settings.saveTurnTransport(if (iosSettings.optBoolean("useUDP")) SettingsStore.TURN_TRANSPORT_UDP else SettingsStore.TURN_TRANSPORT_TCP)
+            iosSettings.optString("turnServerOverride").takeIf(String::isNotBlank)?.let { settings.saveTurnHosts(it) }
+            iosSettings.optString("shadowLiveStyle").takeIf(String::isNotBlank)?.let { settings.saveVpnCardStyle(it) }
+            iosSettings.optString("shadowLivePalette").takeIf(String::isNotBlank)?.let { settings.saveVpnCardPalette(it) }
+            if (iosSettings.has("shadowLiveSyncPalette")) settings.saveVpnCardSyncPalette(iosSettings.optBoolean("shadowLiveSyncPalette"))
+            if (iosSettings.has("shadowLiveShowTimer")) settings.saveVpnCardTimer(iosSettings.optBoolean("shadowLiveShowTimer"))
+            if (iosSettings.has("shadowLiveShowName")) settings.saveVpnCardName(iosSettings.optBoolean("shadowLiveShowName"))
+            if (iosSettings.has("shadowLiveShowRoute")) settings.saveVpnCardRoute(iosSettings.optBoolean("shadowLiveShowRoute"))
+        }
+        val selected = source.optString("currentProfileId")
+        val selectedProfile = restoredProfiles.firstOrNull { it.id == selected } ?: restoredProfiles.firstOrNull()
+        if (selectedProfile != null) applyProfile(appContext, selectedProfile.id) else settings.saveCurrentProfile("", "")
+        restoredProfiles.size
     }
 
     suspend fun incrementProfileTraffic(id: String, additionalTrafficMb: Double) = withContext(Dispatchers.IO) {
@@ -495,6 +745,19 @@ class ProfilesStore(context: Context) {
         val serverDtlsPort = if (manualPorts) settings.serverDtlsPort.first() else 56000
         val peerWithPort = PeerAddress.ensurePort(p.peer, serverDtlsPort)
         settings.save(peerWithPort, finalHashes, "", p.workersPerHash, "udp", p.listenPort)
+        val profileDtlsPort = PeerAddress.port(peerWithPort) ?: serverDtlsPort
+        if (p.serverWgPort > 0 || p.serverRawPort > 0 || p.serverDirectPort > 0) {
+            settings.saveManualPortsEnabled(true)
+            settings.savePorts(
+                profileDtlsPort,
+                p.serverWgPort.takeIf { it > 0 } ?: (profileDtlsPort + 1).coerceAtMost(65535),
+                p.listenPort,
+            )
+            if (p.serverRawPort > 0) settings.saveServerRawPort(p.serverRawPort)
+            settings.saveServerDirectPort(
+                p.serverDirectPort.takeIf { it > 0 } ?: (profileDtlsPort + 2).coerceAtMost(65535)
+            )
+        }
         settings.saveConnectionPassword(p.password)
         settings.saveDiagKey(p.diagKey)
         settings.saveCurrentProfile(p.id, p.name)

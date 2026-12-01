@@ -86,6 +86,11 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccessListScreen(server: ManagedServer, onBack: () -> Unit) {
+    val hasSavedSsh = if (server.sshUseKey) server.sshPrivateKey.isNotBlank() else server.sshPassword.isNotBlank()
+    if (hasSavedSsh && server.sshFingerprint.isNotBlank()) {
+        ManagedGuestAccessScreen(server = server, onBack = onBack)
+        return
+    }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 

@@ -14,12 +14,17 @@ import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +33,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -36,18 +42,27 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -61,15 +76,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import com.wdtt.client.ui.AppUpdateDialog
-import com.wdtt.client.ui.SupportNoticeDialog
 import com.wdtt.client.ui.ProfilesTab
 import com.wdtt.client.ui.LogsTab
-import com.wdtt.client.ui.SettingsTab
 import com.wdtt.client.ui.ServersTab
+import com.wdtt.client.ui.DeployScreen
 import com.wdtt.client.ui.ExceptionsTab
+import com.wdtt.client.ui.ShadowLinkHome
+import com.wdtt.client.ui.ShadowLinkSettingsMenu
+import com.wdtt.client.ui.ShadowLinkColors
+import com.wdtt.client.ui.ShadowLinkDetailFrame
+import com.wdtt.client.ui.ShadowLinkConnections
+import com.wdtt.client.ui.ShadowAccountScreen
+import com.wdtt.client.ui.ShadowSpeedScreen
+import com.wdtt.client.ui.ShadowDiagnosticsScreen
+import com.wdtt.client.ui.ShadowStatsScreen
+import com.wdtt.client.ui.ShadowNetworkActivityScreen
+import com.wdtt.client.ui.ShadowVisualizationScreen
+import com.wdtt.client.ui.ShadowCardScreen
+import com.wdtt.client.ui.ShadowVpnParametersScreen
+import com.wdtt.client.ui.ShadowDataScreen
+import com.wdtt.client.ui.ShadowAdvancedScreen
+import com.wdtt.client.ui.ShadowAboutScreen
+import com.wdtt.client.ui.ShadowBackgroundScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
@@ -144,6 +176,7 @@ class MainActivity : ComponentActivity() {
         when (intent?.action) {
             AppShortcuts.ACTION_START_TUNNEL -> startTunnelFromShortcut()
             AppShortcuts.ACTION_STOP_TUNNEL -> TunnelControl.stop(applicationContext)
+            AppShortcuts.ACTION_START_TRAFFIC_CAPTURE -> TunnelManager.requestTrafficCapture("start")
             Intent.ACTION_VIEW -> {
                 val uri = intent.data
                 if (uri != null) {
@@ -166,6 +199,12 @@ class MainActivity : ComponentActivity() {
         VkAuthWebViewManager.checkAndShowPendingAuth(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Continue automatically after the user grants "install unknown apps".
+        UpdateInstaller.resumePendingInstall(this)
+    }
+
     override fun onStop() {
         super.onStop()
         activeActivities--
@@ -178,7 +217,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        checkAndRequestNotifications()
+        // Do not ask for notifications or battery exemptions on first launch.
+        // Android permissions are requested from the connection/settings flow,
+        // where the user has enough context for the system dialog.
+        NotificationHelper.ensureTunnelChannel(this)
 
         handleIncomingIntent(intent)
 
@@ -229,6 +271,27 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            checkAndRequestBattery()
+        }
+    }
+
+    fun isBatteryOptimizationDisabled(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    fun requestBatteryOptimizationExemption() {
+        checkAndRequestBattery()
+    }
+
+    fun openBatteryOptimizationSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }.recoverCatching {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            })
         }
     }
 
@@ -261,11 +324,10 @@ private data class NavItem(
 )
 
 private val navItems = listOf(
-    NavItem(0, "Туннель", Icons.Filled.VpnKey, Icons.Outlined.VpnKey),
-    NavItem(1, "Серверы", Icons.Filled.Cloud, Icons.Outlined.Cloud),
-    NavItem(2, "Профили", Icons.Filled.FolderOpen, Icons.Outlined.Folder),
-    NavItem(3, "Обход", Icons.Filled.FilterList, Icons.Outlined.FilterList),
-    NavItem(4, "Логи", Icons.Filled.Terminal, Icons.Outlined.Terminal),
+    NavItem(0, "Главная", Icons.Filled.Security, Icons.Outlined.Security),
+    NavItem(1, "Подключения", Icons.Filled.Link, Icons.Outlined.Link),
+    NavItem(2, "Мои VPS", Icons.Filled.Storage, Icons.Outlined.Storage),
+    NavItem(3, "Настройки", Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -282,45 +344,76 @@ fun MainScreen(
     val unreadErrors by TunnelManager.unreadErrorCount.collectAsStateWithLifecycle()
     val tunnelRunning by TunnelManager.running.collectAsStateWithLifecycle()
     val openAppSettingsRequest by TunnelManager.openAppSettingsRequest.collectAsStateWithLifecycle()
-    val hasSeenWelcomeDialog by settingsStore.hasSeenWelcomeDialog.collectAsStateWithLifecycle(initialValue = true)
     val view = LocalView.current
     val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var settingsPage by rememberSaveable { mutableIntStateOf(0) }
+    var connectionsManager by rememberSaveable { mutableStateOf(false) }
+    var showNewVpsWizard by rememberSaveable { mutableStateOf(false) }
+    var requestCreateProfile by remember { mutableStateOf(false) }
     var dragTargetIndex by remember { mutableIntStateOf(-1) }
     var dragProgress by remember { mutableFloatStateOf(0f) }
     val updateCheckIntervalHours by settingsStore.updateCheckIntervalHours.collectAsStateWithLifecycle(
         initialValue = DEFAULT_UPDATE_CHECK_INTERVAL_HOURS
     )
     val includeBetaUpdates by settingsStore.includeBetaUpdates.collectAsStateWithLifecycle(initialValue = false)
-    val interfaceRole by settingsStore.interfaceRole.collectAsStateWithLifecycle(initialValue = "admin")
-    val isAdminInterface = interfaceRole == "admin"
     val autoSwitchToLogs by settingsStore.autoSwitchToLogs.collectAsStateWithLifecycle(initialValue = true)
+    val dockPulse by settingsStore.dockPulse.collectAsStateWithLifecycle(initialValue = true)
+    val dockAccentMode by settingsStore.dockAccentMode.collectAsStateWithLifecycle(initialValue = "ice")
+    val darkMatterColor by settingsStore.darkMatterColor.collectAsStateWithLifecycle(initialValue = "iceBlue")
     var pendingSwitchToLogs by remember { mutableStateOf(false) }
-    val activeNavItems = remember(isAdminInterface) {
-        navItems.filter { isAdminInterface || it.id != 1 }
+    val serversStore = remember { ServersStore(context) }
+    val managedServers by serversStore.servers.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Only the private VPS setup library grants owner/admin UI. Imported
+    // connection profiles live in ProfilesStore and must never expose it.
+    val managedVpsAccess = remember(managedServers) {
+        ManagedVpsAccess.fromServerIds(managedServers.map { it.id })
+    }
+    val hasManagedVps = managedVpsAccess.hasAdminFeatures
+
+    // Preserve genuine owner setups from pre-multiserver builds. This is the
+    // only automatic migration into the private VPS library; profile imports
+    // and ordinary app backups never write to it.
+    LaunchedEffect(serversStore) {
+        serversStore.migrateLegacyServerIfNeeded()
+    }
+    val activeNavItems = remember(hasManagedVps) {
+        if (hasManagedVps) navItems else navItems.filterNot { it.id == 2 }
     }
     var pendingRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
-    var showSupportNotice by remember { mutableStateOf(false) }
     val currentVersion = remember { "v${BuildConfig.VERSION_NAME.removePrefix("v")}" }
     val safeBottomInset = with(density) { WindowInsets.safeDrawing.getBottom(density).toDp() }
     val navOverlayReserve = safeBottomInset + 96.dp
 
+    val darkSystemBars = selectedTab == 0 || themeMode == "dark" ||
+        (themeMode == "system" && systemDark)
+    SideEffect {
+        val activity = context as? android.app.Activity ?: return@SideEffect
+        WindowCompat.getInsetsController(activity.window, view).apply {
+            isAppearanceLightStatusBars = !darkSystemBars
+            isAppearanceLightNavigationBars = !darkSystemBars
+        }
+    }
+
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 4) TunnelManager.clearUnreadErrors()
+        if (selectedTab == 3 && settingsPage == 4) TunnelManager.clearUnreadErrors()
     }
 
     LaunchedEffect(pendingSwitchToLogs, autoSwitchToLogs) {
         if (pendingSwitchToLogs && autoSwitchToLogs) {
             pendingSwitchToLogs = false
-            selectedTab = 4
+            settingsPage = 4
+            selectedTab = 3
         }
     }
 
-    LaunchedEffect(activeNavItems, selectedTab) {
+    LaunchedEffect(activeNavItems, selectedTab, settingsPage, hasManagedVps) {
+        if (!hasManagedVps && settingsPage == 2) settingsPage = 0
         if (activeNavItems.none { it.id == selectedTab }) {
-            selectedTab = activeNavItems.firstOrNull()?.id ?: 0
+            selectedTab = if (selectedTab == 2) 1 else activeNavItems.firstOrNull()?.id ?: 0
         }
     }
 
@@ -333,19 +426,9 @@ fun MainScreen(
     val pendingFileUri = MainActivity.pendingFileUri.value
     LaunchedEffect(pendingFileUri) {
         if (pendingFileUri != null) {
-            selectedTab = 2
-        }
-    }
-
-    var requestCreateProfile by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        val supportShownFor = settingsStore.supportNoticeShownVersionCode.first()
-        val currentCode = BuildConfig.VERSION_CODE
-        if (currentCode >= SettingsStore.SUPPORT_NOTICE_VERSION_CODE &&
-            supportShownFor < SettingsStore.SUPPORT_NOTICE_VERSION_CODE
-        ) {
-            showSupportNotice = true
+            requestCreateProfile = true
+            connectionsManager = true
+            selectedTab = 1
         }
     }
 
@@ -391,13 +474,6 @@ fun MainScreen(
                     Toast.LENGTH_SHORT
                 ).show()
             }
-        }
-    }
-
-    fun dismissSupportNotice() {
-        showSupportNotice = false
-        scope.launch {
-            settingsStore.saveSupportNoticeShownVersionCode(BuildConfig.VERSION_CODE)
         }
     }
 
@@ -451,8 +527,21 @@ fun MainScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AppBackdrop(modifier = Modifier.matchParentSize())
+    BackHandler(enabled = selectedTab == 3 && settingsPage != 0) {
+        settingsPage = 0
+    }
+    BackHandler(enabled = selectedTab == 1 && connectionsManager) {
+        connectionsManager = false
+    }
+    BackHandler(enabled = showNewVpsWizard) {
+        showNewVpsWizard = false
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (selectedTab == 0) ShadowLinkColors.Base else MaterialTheme.colorScheme.background)
+    ) {
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
@@ -478,7 +567,7 @@ fun MainScreen(
                             onDragEnd = {
                                 if (dragTargetIndex in activeNavItems.indices && dragProgress >= 0.5f) {
                                     selectedTab = activeNavItems[dragTargetIndex].id
-                                    if (selectedTab == 4) TunnelManager.clearUnreadErrors()
+                                    if (selectedTab == 3 && settingsPage == 4) TunnelManager.clearUnreadErrors()
                                 }
                                 dragTargetIndex = -1
                                 dragProgress = 0f
@@ -513,26 +602,84 @@ fun MainScreen(
                     label = "tab_content"
                 ) { tab ->
                     when (tab) {
-                        0 -> SettingsTab(
-                            themeMode = themeMode,
-                            onThemeChange = onThemeChange,
-                            isDynamicColor = isDynamicColor,
-                            onDynamicColorChange = onDynamicColorChange,
-                            currentPalette = currentPalette,
-                            onPaletteChange = onPaletteChange,
-                            onConnectRequested = { pendingSwitchToLogs = true },
-                            onOpenProfiles = { selectedTab = 2 },
+                        0 -> ShadowLinkHome(
+                            settingsStore = settingsStore,
+                            onConnect = {
+                                (context as? MainActivity)?.prepareVpnThen {
+                                    TunnelControl.startFromSavedSettings(context)
+                                }
+                            },
+                            onDisconnect = { TunnelControl.stop(context) },
+                            onOpenConnections = {
+                                requestCreateProfile = true
+                                connectionsManager = true
+                                selectedTab = 1
+                            },
                         )
-                        1 -> ServersTab()
-                        2 -> ProfilesTab(
-                            onProfileApplied = { selectedTab = 0 },
-                            importFileUri = MainActivity.pendingFileUri.value,
-                            onImportHandled = { MainActivity.pendingFileUri.value = null },
-                            requestCreateProfile = requestCreateProfile,
-                            onCreateProfileHandled = { requestCreateProfile = false }
-                        )
-                        3 -> ExceptionsTab()
-                        4 -> LogsTab()
+                        1 -> if (connectionsManager) {
+                            ShadowLinkDetailFrame("Управление подключениями", { connectionsManager = false }) {
+                                ProfilesTab(
+                                    onProfileApplied = { connectionsManager = false; selectedTab = 0 },
+                                    importFileUri = MainActivity.pendingFileUri.value,
+                                    onImportHandled = { MainActivity.pendingFileUri.value = null },
+                                    requestCreateProfile = requestCreateProfile,
+                                    onCreateProfileHandled = { requestCreateProfile = false },
+                                    onCreateFlowFinished = { connectionsManager = false },
+                                    onCreateVps = {
+                                        connectionsManager = false
+                                        showNewVpsWizard = true
+                                    },
+                                )
+                            }
+                        } else {
+                            ShadowLinkConnections(
+                                settingsStore = settingsStore,
+                                onAdd = { requestCreateProfile = true; connectionsManager = true },
+                                onOpenVps = { if (hasManagedVps) selectedTab = 2 },
+                                onProfileApplied = { selectedTab = 0 },
+                            )
+                        }
+                        2 -> if (hasManagedVps) {
+                            ServersTab(onAddServerRequested = { showNewVpsWizard = true })
+                        } else {
+                            // Defensive fallback for restored/deep navigation state.
+                            // The effect above immediately returns the user to Connections.
+                            Box(Modifier.fillMaxSize())
+                        }
+                        3 -> when (settingsPage) {
+                            1 -> ShadowLinkDetailFrame("Параметры VPN", { settingsPage = 0 }) { ShadowVpnParametersScreen(settingsStore) }
+                            3 -> ShadowLinkDetailFrame("Маршрут", { settingsPage = 0 }) {
+                                ExceptionsTab(showTitle = false, onOpenNetworkActivity = { settingsPage = 14 })
+                            }
+                            4 -> ShadowLinkDetailFrame("Технический журнал", { settingsPage = 0 }) { LogsTab(showTitle = false) }
+                            5 -> ShadowLinkDetailFrame("Аккаунт VK", { settingsPage = 0 }) { ShadowAccountScreen(settingsStore) }
+                            6 -> ShadowLinkDetailFrame("Тест скорости", { settingsPage = 0 }) { ShadowSpeedScreen(settingsStore) }
+                            7 -> ShadowLinkDetailFrame("Диагностика VPN", { settingsPage = 0 }) { ShadowDiagnosticsScreen() }
+                            8 -> ShadowLinkDetailFrame("Статистика VPN", { settingsPage = 0 }) { ShadowStatsScreen() }
+                            9 -> ShadowLinkDetailFrame("Визуализация VPN", { settingsPage = 0 }) { ShadowVisualizationScreen(settingsStore) }
+                            10 -> ShadowLinkDetailFrame("Карточка VPN", { settingsPage = 0 }) { ShadowCardScreen(settingsStore) }
+                            11 -> ShadowLinkDetailFrame("Данные приложения", { settingsPage = 0 }) {
+                                ShadowDataScreen(settingsStore) { settingsPage = 0; selectedTab = 1; connectionsManager = false }
+                            }
+                            12 -> ShadowAdvancedScreen(
+                                    settingsStore,
+                                    onBack = { settingsPage = 0 },
+                                    onOpenDetailed = { settingsPage = 1 },
+                                    onOpenLogs = { settingsPage = 4; TunnelManager.clearUnreadErrors() },
+                                    onOpenBackground = { settingsPage = 15 },
+                                )
+                            13 -> ShadowLinkDetailFrame("О приложении", { settingsPage = 0 }) {
+                                ShadowAboutScreen(settingsStore, onUpdateFound = { pendingRelease = it })
+                            }
+                            14 -> ShadowLinkDetailFrame("Сетевые обращения", { settingsPage = 0 }) { ShadowNetworkActivityScreen(settingsStore) }
+                            15 -> ShadowBackgroundScreen { settingsPage = 0 }
+                            else -> ShadowLinkSettingsMenu(
+                                onOpenPage = { page ->
+                                    settingsPage = page
+                                    if (page == 4) TunnelManager.clearUnreadErrors()
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -543,125 +690,43 @@ fun MainScreen(
                     dragProgress = dragProgress,
                     unreadErrors = unreadErrors,
                     tunnelRunning = tunnelRunning,
+                    pulseEnabled = dockPulse,
+                    syncAccent = dockAccentMode == "sync",
+                    darkMatterColor = darkMatterColor,
+                    darkScene = selectedTab == 0,
                     onTabSelected = { visualIndex ->
                         val tabId = activeNavItems.getOrNull(visualIndex)?.id ?: return@ProxyNavigationBar
                         if (selectedTab != tabId) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             selectedTab = tabId
-                            if (tabId == 4) TunnelManager.clearUnreadErrors()
+                            if (tabId == 3 && settingsPage == 4) TunnelManager.clearUnreadErrors()
                         }
                         dragTargetIndex = -1
                         dragProgress = 0f
                     },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
+
+                if (showNewVpsWizard) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        DeployScreen(
+                            initialServerId = null,
+                            onBack = { showNewVpsWizard = false },
+                            onFinished = {
+                                showNewVpsWizard = false
+                                selectedTab = 2
+                            },
+                        )
+                    }
+                }
             }
         }
 
-    }
-
-    if (!hasSeenWelcomeDialog) {
-        AlertDialog(
-            onDismissRequest = { 
-                scope.launch { settingsStore.saveHasSeenWelcomeDialog(true) }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Готовые профили",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        "Вы можете получить готовые конфиги напрямую в этих Telegram-ботах:",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/darkbit_vpnbot"))
-                                context.startActivity(intent)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(vertical = 10.dp)
-                        ) {
-                            Text(
-                                "🤖 @darkbit_vpnbot",
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/sidylinkbot"))
-                                context.startActivity(intent)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(vertical = 10.dp)
-                        ) {
-                            Text(
-                                "🤖 @sidylinkbot",
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Следите за обновлениями",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        "Все дальнейшие обновления и новости мы будем публиковать в нашем канале:",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Button(
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AppLinks.TELEGRAM_CHANNEL))
-                            context.startActivity(intent)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(vertical = 10.dp)
-                    ) {
-                        Text("📢 @darkbitVPN", style = MaterialTheme.typography.labelLarge)
-                    }
-                    Text(
-                        "Просто скопируйте текст профиля или конфигурационный файл и импортируйте его на вкладке «Профили». Эта памятка также доступна в настройках.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { scope.launch { settingsStore.saveHasSeenWelcomeDialog(true) } }
-                ) {
-                    Text("Понятно")
-                }
-            }
-        )
     }
 
     pendingRelease?.let { release ->
@@ -678,21 +743,24 @@ fun MainScreen(
                     )
                 }
             },
-            onUpdate = {
+            onOpenRelease = {
                 pendingRelease = null
                 scope.launch {
                     openReleaseUrl(context, release.releaseUrl)
                 }
-            }
+            },
+            onInstallStarted = { result ->
+                pendingRelease = null
+                val message = if (result == InstallRequestResult.PermissionRequested) {
+                    "Разрешите установку — затем установщик откроется автоматически"
+                } else {
+                    "APK проверен. Подтвердите обновление в системном установщике"
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            },
         )
     }
 
-    if (showSupportNotice) {
-        SupportNoticeDialog(
-            versionName = BuildConfig.VERSION_NAME,
-            onDismiss = { dismissSupportNotice() },
-        )
-    }
 }
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
@@ -704,31 +772,34 @@ private fun ProxyNavigationBar(
     dragProgress: Float,
     unreadErrors: Int,
     tunnelRunning: Boolean,
+    pulseEnabled: Boolean,
+    syncAccent: Boolean,
+    darkMatterColor: String,
+    darkScene: Boolean,
     onTabSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = MaterialTheme.colorScheme
-    val isDark = colors.background.luminance() < 0.22f
-    val selectedColor = colors.primary
-    val unselectedColor = colors.onSurfaceVariant.copy(alpha = 0.55f)
-    val shellColor = if (isDark) {
-        colors.surface.copy(alpha = 0.78f)
-    } else {
-        lerp(colors.surface, colors.surfaceVariant, 0.48f).copy(alpha = 0.95f)
-    }
-    val shellBorder = if (isDark) {
-        colors.outlineVariant.copy(alpha = 0.42f)
-    } else {
-        colors.outline.copy(alpha = 0.16f)
-    }
-    val indicatorColor = if (isDark) {
-        colors.primary.copy(alpha = 0.18f)
-    } else {
-        lerp(colors.primaryContainer, colors.surface, 0.18f).copy(alpha = 0.94f)
-    }
+    val selectedColor = if (syncAccent) {
+        when (darkMatterColor) {
+            "emerald" -> Color(0xFF62EFC6)
+            "violet" -> Color(0xFFB290FF)
+            "silver" -> Color(0xFFD7E4F5)
+            else -> Color(0xFF82BEFF)
+        }
+    } else Color(0xFF82BEFF)
+    val unselectedColor = if (darkScene) ShadowLinkColors.Secondary else MaterialTheme.colorScheme.onSurfaceVariant
+    val dockBackground = if (darkScene) ShadowLinkColors.Base else MaterialTheme.colorScheme.background
+    val dockLine = if (darkScene) Color(0xFF33495E) else MaterialTheme.colorScheme.outlineVariant
     val indicatorIndex = remember { Animatable(0f) }
     val selectedVisualIndex = navItems.indexOfFirst { it.id == selectedTab }.coerceAtLeast(0)
     val dragVisualIndex = indicatorIndex.value
+    val pulseTransition = rememberInfiniteTransition(label = "dock_pulse")
+    val pulse by pulseTransition.animateFloat(
+        initialValue = .55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
+        label = "dock_pulse_alpha",
+    )
 
     LaunchedEffect(selectedVisualIndex, navItems) {
         if (dragTargetIndex !in navItems.indices) {
@@ -752,40 +823,53 @@ private fun ProxyNavigationBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(dockBackground.copy(alpha = .90f), dockBackground)
+                )
+            )
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 18.dp, vertical = 4.dp)
     ) {
-        val trackPadding = 8.dp
-        val itemWidth = (maxWidth - trackPadding * 2) / navItems.size
-        val indicatorOffset = trackPadding + itemWidth * dragVisualIndex
-
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = shellColor,
-            border = BorderStroke(1.dp, shellBorder),
-            tonalElevation = 0.dp,
-            shadowElevation = if (isDark) 10.dp else 8.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        val dockWidth = maxWidth
+        val slotWidth = dockWidth / navItems.size.coerceAtLeast(1)
+        Box(modifier = Modifier.fillMaxWidth().height(68.dp)) {
+            Box(
+                modifier = Modifier
+                    .width((dockWidth - slotWidth).coerceAtLeast(0.dp))
+                    .offset(x = slotWidth / 2, y = 5.dp)
+                    .height(.65.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(dockLine, if (darkScene) Color(0xFF526B84) else MaterialTheme.colorScheme.outline, dockLine)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .width(54.dp)
+                    .offset(x = slotWidth * (selectedVisualIndex + .5f) - 27.dp, y = 4.5.dp)
+                    .height(1.5.dp)
+                    .background(
+                        Brush.horizontalGradient(listOf(Color.Transparent, selectedColor, Color.Transparent)),
+                        RoundedCornerShape(50),
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .offset(x = slotWidth * (selectedVisualIndex + .5f) - 2.5.dp, y = 3.dp)
+                    .background(Color(0xFFE1F3FF), androidx.compose.foundation.shape.CircleShape)
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(72.dp)
+                    .height(68.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = indicatorColor,
-                    modifier = Modifier
-                        .offset { androidx.compose.ui.unit.IntOffset(x = indicatorOffset.roundToPx(), y = 0) }
-                        .padding(vertical = 8.dp)
-                        .width(itemWidth)
-                        .fillMaxHeight()
-                ) {}
-
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = trackPadding, vertical = 6.dp)
+                        .padding(top = 21.dp)
                 ) {
                     navItems.forEachIndexed { index, item ->
                         val emphasis = (1f - abs(index - dragVisualIndex)).coerceIn(0f, 1f)
@@ -800,33 +884,23 @@ private fun ProxyNavigationBar(
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                Icon(
-                                    // Плоские outlined-иконки; активная вкладка — через цветной контейнер.
-                                    imageVector = item.unselectedIcon,
-                                    contentDescription = item.label,
-                                    modifier = Modifier.size(22.dp),
-                                    tint = iconColor
-                                )
-                                if (item.id == 4 && unreadErrors > 0) {
-                                    Badge(
-                                        containerColor = if (tunnelRunning) colors.primary else WDTTColors.warning,
-                                        contentColor = colors.onPrimary,
-                                        modifier = Modifier.offset(x = 12.dp, y = (-8).dp)
-                                    ) {
-                                        Text("$unreadErrors")
-                                    }
-                                }
-                            }
+                            Icon(
+                                imageVector = item.unselectedIcon,
+                                contentDescription = item.label,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .then(if (item.id == 1) Modifier.rotate(-45f) else Modifier),
+                                tint = iconColor
+                            )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = item.label,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.5.sp,
+                                    fontSize = 10.5.sp,
                                     letterSpacing = 0.1.sp
                                 ),
                                 fontWeight = if (emphasis > 0.55f) FontWeight.SemiBold else FontWeight.Normal,
-                                color = iconColor.copy(alpha = if (emphasis > 0.4f) 1f else 0.5f),
+                                color = iconColor,
                                 maxLines = 1
                             )
                         }

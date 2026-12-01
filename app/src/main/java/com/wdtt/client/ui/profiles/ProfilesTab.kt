@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -94,7 +95,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.SwipeToDismiss
@@ -110,6 +113,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,7 +126,9 @@ fun ProfilesTab(
     importFileUri: android.net.Uri? = null,
     onImportHandled: () -> Unit = {},
     requestCreateProfile: Boolean = false,
-    onCreateProfileHandled: () -> Unit = {}
+    onCreateProfileHandled: () -> Unit = {},
+    onCreateFlowFinished: () -> Unit = {},
+    onCreateVps: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -135,6 +141,7 @@ fun ProfilesTab(
 
     var showMoreMenu by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var rawImport by rememberSaveable { mutableStateOf("") }
     var showExportSheet by remember { mutableStateOf<ConnectionProfile?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -367,6 +374,18 @@ fun ProfilesTab(
     var unbindOnlyCurrent by remember { mutableStateOf(true) }
     val savedServerDtlsPort by settingsStore.serverDtlsPort.collectAsStateWithLifecycle(initialValue = 56000)
     val savedManualPortsEnabled by settingsStore.manualPortsEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val advancedMode by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
+
+    fun prepareImport(rawText: String) {
+        val parsed = parseMultipleConfigs(rawText)
+        if (parsed == null) {
+            Toast.makeText(context, "Ссылка или файл не распознаны", Toast.LENGTH_LONG).show()
+            return
+        }
+        showCreateSheet = false
+        if (parsed.profiles.size == 1) scannedProfile = parsed.profiles.first()
+        else scannedMultipleProfiles = parsed
+    }
 
     val subscriptionGroupIds = remember(subscriptions) {
         subscriptions.mapNotNull { it.groupId.takeIf { id -> id.isNotBlank() } }.toSet()
@@ -421,6 +440,8 @@ fun ProfilesTab(
             } catch (e: Exception) {
                 Toast.makeText(context, "Ошибка чтения файла: ${e.message}", Toast.LENGTH_SHORT).show()
             }
+        } else {
+            onCreateFlowFinished()
         }
     }
 
@@ -428,7 +449,11 @@ fun ProfilesTab(
     LaunchedEffect(importFileUri) {
         val uri = importFileUri ?: return@LaunchedEffect
         try {
-            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+            val text = if (uri.scheme.equals("qwdtt", ignoreCase = true)) {
+                uri.toString()
+            } else {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+            }
             val parsed = parseMultipleConfigs(text)
             if (parsed != null) {
                 if (parsed.profiles.size == 1) {
@@ -524,72 +549,73 @@ fun ProfilesTab(
                     )
                 )
             }
+            onCreateFlowFinished()
         }
     }
 
     if (editorVisible) {
-        AlertDialog(
-            onDismissRequest = { editorVisible = false },
-            properties = androidx.compose.ui.window.DialogProperties(decorFitsSystemWindows = false),
-            modifier = Modifier.imePadding(),
-            title = { Text(if (editingProfileId == null) "Новый профиль" else "Редактировать профиль") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                ) {
-                    OutlinedTextField(value = nameInput, onValueChange = { nameInput = it }, label = { Text("Название") }, singleLine = true)
-                    OutlinedTextField(value = peerInput, onValueChange = { peerInput = it }, label = { Text("Peer") }, singleLine = true)
-                    
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { useGlobalHashesInput = !useGlobalHashesInput }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { editorVisible = false; onCreateFlowFinished() },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { editorVisible = false; onCreateFlowFinished() }) { Icon(Icons.Filled.Close, "Закрыть") }
+                        Text(if (editingProfileId == null) "Новое подключение" else "Параметры подключения", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = "Использовать общие хеши",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium
+                        SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
+                        SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                            ProfileLabeledField("Название", nameInput, { nameInput = it })
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            ProfileLabeledField("Адрес сервера", peerInput, { peerInput = it })
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            ProfileLabeledField(
+                                "Пароль",
+                                passwordInput,
+                                { passwordInput = it },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            )
+                        }
+                        SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
+                        SLCard {
+                            SLMenuRow(
+                                if (useGlobalHashesInput) "Используется общий список" else "Используется список подключения",
+                                if (useGlobalHashesInput) "Настраивается в расширенном режиме" else "До четырёх ссылок или хешей",
+                                Icons.Filled.RssFeed,
+                                showChevron = false,
+                            ) { useGlobalHashesInput = !useGlobalHashesInput }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            ProfileLabeledField(
+                                "VK-хеши",
+                                if (useGlobalHashesInput) globalHashes else hashesInput,
+                                { hashesInput = it },
+                                emptyHint = if (useGlobalHashesInput) "Общий список не задан" else "Через запятую",
+                                enabled = !useGlobalHashesInput,
+                                singleLine = false,
+                            )
+                        }
+                        SLSectionTitle("Локальный туннель", modifier = Modifier.padding(start = 0.dp))
+                        SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                            ProfileLabeledField("Потоки", workersInput, { workersInput = it.filter(Char::isDigit) })
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            ProfileLabeledField("Локальный порт", portInput, { portInput = it.filter(Char::isDigit) })
+                        }
+                        SLPrimaryButton(
+                            "Сохранить",
+                            enabled = nameInput.trim().isNotEmpty() && peerInput.trim().isNotEmpty() && passwordInput.isNotEmpty() && (useGlobalHashesInput || hashesInput.trim().isNotEmpty()),
+                            onClick = ::saveEditor,
                         )
-                        androidx.compose.material3.Switch(
-                            checked = useGlobalHashesInput,
-                            onCheckedChange = { useGlobalHashesInput = it }
-                        )
+                        Text("Ручной ввод доступен в расширенном режиме. Для готового сервера удобнее использовать ссылку, QR-код или файл .qwdtt.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
+                        Spacer(Modifier.height(24.dp))
                     }
-
-                    if (!useGlobalHashesInput) {
-                        OutlinedTextField(value = hashesInput, onValueChange = { hashesInput = it }, label = { Text("VK-хеши") }, minLines = 2)
-                    } else {
-                        OutlinedTextField(
-                            value = globalHashes.ifEmpty { "Не заданы (настройте на главной)" },
-                            onValueChange = {},
-                            label = { Text("VK Хеши (из главной вкладки)") },
-                            minLines = 2,
-                            enabled = false,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    
-                    OutlinedTextField(
-                        value = workersInput,
-                        onValueChange = { workersInput = it.filter(Char::isDigit) },
-                        label = { Text("Потоки") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(value = passwordInput, onValueChange = { passwordInput = it }, label = { Text("Пароль") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { saveEditor() }) { Text("Сохранить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editorVisible = false }) { Text("Отмена") }
             }
-        )
+        }
     }
 
     if (showAddSubscriptionDialog) {
@@ -606,6 +632,7 @@ fun ProfilesTab(
                             Toast.makeText(context, "Подписка «${it.name}» добавлена", Toast.LENGTH_SHORT).show()
                             selectedFilterGroup = it.groupId.ifBlank { selectedFilterGroup }
                             showAddSubscriptionDialog = false
+                            onCreateFlowFinished()
                         },
                         onFailure = { e ->
                             Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
@@ -667,58 +694,29 @@ fun ProfilesTab(
 
     if (deleteTarget != null) {
         val target = deleteTarget!!
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = {
-                Text(
-                    text = "Удалить профиль?",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleLarge
-                )
+        SLConfirmationDialog(
+            title = "Удалить профиль?",
+            message = "Профиль «${target.name}» будет удалён с этого устройства. Это действие нельзя отменить.",
+            confirmTitle = "Удалить",
+            destructive = true,
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                scope.launch { profilesStore.deleteProfile(target.id) }
+                deleteTarget = null
             },
-            text = {
-                Text("Вы действительно хотите удалить профиль «${target.name}»?\n\nЭто действие нельзя будет отменить.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scope.launch { profilesStore.deleteProfile(target.id) }
-                        deleteTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Удалить", color = MaterialTheme.colorScheme.onError)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text("Отмена")
-                }
-            }
         )
     }
 
     if (unbindTarget != null) {
         val target = unbindTarget!!
-        AlertDialog(
-            onDismissRequest = { unbindTarget = null },
-            title = {
-                Text(
-                    text = "Отвязать устройство",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleLarge
-                )
-            },
-            text = {
-                Text(
-                    if (unbindOnlyCurrent) "Вы действительно хотите отвязать текущее устройство от этого профиля?"
-                    else "Вы действительно хотите сбросить ВСЕ привязанные устройства от этого профиля?\n\nЭто освободит все лимиты подключения."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
+        SLConfirmationDialog(
+            title = "Отвязать устройство",
+            message = if (unbindOnlyCurrent) "Текущее устройство будет отвязано от этого профиля."
+                else "Все привязанные устройства будут сброшены. Это освободит лимиты подключения.",
+            confirmTitle = if (unbindOnlyCurrent) "Отвязать" else "Сбросить",
+            destructive = true,
+            onDismiss = { unbindTarget = null },
+            onConfirm = {
                         val androidId = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unknown"
                         val deviceIdToSend = if (unbindOnlyCurrent) androidId else ""
                         val dtlsPort = if (savedManualPortsEnabled) savedServerDtlsPort else 56000
@@ -739,110 +737,34 @@ fun ProfilesTab(
                             }
                         }
                         unbindTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(if (unbindOnlyCurrent) "Отвязать" else "Сбросить", color = MaterialTheme.colorScheme.onError)
-                }
             },
-            dismissButton = {
-                TextButton(onClick = { unbindTarget = null }) {
-                    Text("Отмена")
-                }
-            }
         )
     }
 
     if (scannedProfile != null) {
         val profile = scannedProfile!!
-        AlertDialog(
-            onDismissRequest = { scannedProfile = null },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Download,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Импорт профиля", fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Найден новый профиль для импорта!",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text("📝 Название: ${profile.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("🌐 Сервер: ${profile.peer}", style = MaterialTheme.typography.bodyMedium)
-                            Text("⚡ Потоков: ${profile.workersPerHash}", style = MaterialTheme.typography.bodyMedium)
-                            val hashCount = if (profile.vkHashes.isBlank()) 0 else profile.vkHashes.trim().split(",").count { it.isNotBlank() }
-                            Text("🔑 Хешей: $hashCount", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-
-                    if (profile.vkHashes.isBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("⚠️", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = "Хеш звонка ВКонтакте не указан. После сохранения добавьте его вручную в настройках профиля.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
-                        }
-                    }
-                    
-                    Text(
-                        text = "Вы хотите сохранить его в список профилей?",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            profilesStore.saveProfile(profile)
-                            Toast.makeText(context, "Профиль «${profile.name}» сохранен!", Toast.LENGTH_SHORT).show()
-                            scannedProfile = null
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Сохранить")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { scannedProfile = null }) {
-                    Text("Отмена")
-                }
+        SLFullScreenSheet(title = "Импорт профиля", onDismiss = { scannedProfile = null }) {
+            SLCard {
+                SLMenuRow(profile.name, profile.peer, Icons.Filled.Download, tint = MaterialTheme.colorScheme.primary)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLValueRow("Потоков", profile.workersPerHash.toString())
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val hashCount = if (profile.vkHashes.isBlank()) 0 else profile.vkHashes.trim().split(",").count { it.isNotBlank() }
+                SLValueRow("VK-хешей", hashCount.toString())
             }
-        )
+            if (profile.vkHashes.isBlank()) {
+                Text("VK-хеш не указан. После сохранения добавьте его в настройках профиля.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            SLPrimaryButton("Сохранить подключение", onClick = {
+                scope.launch {
+                    profilesStore.saveProfile(profile)
+                    Toast.makeText(context, "Профиль «${profile.name}» сохранён", Toast.LENGTH_SHORT).show()
+                    scannedProfile = null
+                    onCreateFlowFinished()
+                }
+            })
+            SLSecondaryButton("Отмена", onClick = { scannedProfile = null })
+        }
     }
 
     if (scannedMultipleProfiles != null) {
@@ -851,81 +773,29 @@ fun ProfilesTab(
         var folderNameInput by remember { mutableStateOf(parsed.suggestedName ?: "Новая группа") }
         val importBlocked = groups.find { it.name.equals(folderNameInput.trim(), ignoreCase = true) }
             ?.let { subscriptionGroupIds.contains(it.id) } == true
-        AlertDialog(
-            onDismissRequest = { scannedMultipleProfiles = null },
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Импорт группы",
-                    fontWeight = FontWeight.Bold,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Найдено профилей: ${list.size}",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (parsed.description.isNotBlank()) {
-                        Text(
-                            text = parsed.description,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (parsed.trafficUsedMb > 0 || parsed.trafficLimitMb > 0) {
-                        val trafficLine = buildString {
-                            if (parsed.trafficUsedMb > 0) append("Трафик: ${parsed.trafficUsedMb} МБ")
-                            if (parsed.trafficLimitMb > 0) {
-                                if (isNotEmpty()) append(" / ")
-                                append("лимит ${parsed.trafficLimitMb} МБ")
-                            }
-                        }
-                        Text(
-                            text = trafficLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    val existingGroup = groups.find { it.name.equals(folderNameInput.trim(), ignoreCase = true) }
-                    val isSubscriptionFolder = existingGroup != null && subscriptionGroupIds.contains(existingGroup.id)
-                    if (isSubscriptionFolder) {
-                        Text(
-                            text = "«${existingGroup!!.name}» — папка подписки. Добавлять профили вручную нельзя.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    } else if (existingGroup != null) {
-                        Text(
-                            text = "Папка «${existingGroup.name}» уже есть — старые профили в ней будут заменены.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    OutlinedTextField(
-                        value = folderNameInput,
-                        onValueChange = { folderNameInput = it },
-                        label = { Text("Название папки") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+        SLFullScreenSheet(title = "Импорт группы", onDismiss = { scannedMultipleProfiles = null }) {
+            SLCard {
+                SLMenuRow("Найдено профилей: ${list.size}", parsed.description, Icons.Filled.Folder)
+                if (parsed.trafficUsedMb > 0 || parsed.trafficLimitMb > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLValueRow("Трафик", buildString {
+                        if (parsed.trafficUsedMb > 0) append("${parsed.trafficUsedMb} МБ")
+                        if (parsed.trafficLimitMb > 0) append(" / ${parsed.trafficLimitMb} МБ")
+                    })
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
+            }
+            SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)) {
+                SLLabeledField("Название папки", folderNameInput, { folderNameInput = it })
+            }
+            val existingGroup = groups.find { it.name.equals(folderNameInput.trim(), ignoreCase = true) }
+            if (existingGroup != null) Text(
+                if (subscriptionGroupIds.contains(existingGroup.id)) "«${existingGroup.name}» — папка подписки. Импорт недоступен."
+                else "Папка «${existingGroup.name}» уже есть — её профили будут заменены.",
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            SLPrimaryButton("Импортировать", onClick = {
                         scope.launch {
                             val finalName = folderNameInput.trim()
                             if (finalName.isEmpty()) {
@@ -951,51 +821,17 @@ fun ProfilesTab(
                                 Toast.LENGTH_SHORT
                             ).show()
                             scannedMultipleProfiles = null
+                            onCreateFlowFinished()
                         }
-                    },
-                    enabled = !importBlocked,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Импортировать")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { scannedMultipleProfiles = null }) {
-                    Text("Отмена")
-                }
-            }
-        )
+                    }, enabled = !importBlocked && folderNameInput.trim().isNotEmpty())
+            SLSecondaryButton("Отмена", onClick = { scannedMultipleProfiles = null })
+        }
     }
 
     if (showFormatsInfoDialog) {
-        AlertDialog(
-            onDismissRequest = { showFormatsInfoDialog = false },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
+        SLFullScreenSheet(title = "Поддерживаемые форматы", onDismiss = { showFormatsInfoDialog = false }) {
                     Text(
-                        "Поддерживаемые форматы",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(
-                        "qWDTT автоматически считывает и импортирует настройки из ссылок, файлов и QR-кодов.",
+                        "Shadow Link автоматически считывает и импортирует настройки из ссылок, файлов и QR-кодов.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1087,16 +923,8 @@ fun ProfilesTab(
                             )
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFormatsInfoDialog = false }) {
-                    Text("Понятно", fontWeight = FontWeight.Bold)
-                }
-            },
-            shape = RoundedCornerShape(28.dp),
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = true)
-        )
+            SLSecondaryButton("Готово", onClick = { showFormatsInfoDialog = false })
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1104,7 +932,7 @@ fun ProfilesTab(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 36.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
         Row(
@@ -1118,8 +946,10 @@ fun ProfilesTab(
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = "Профили",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    text = "Подключения",
+                    fontSize = 30.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 IconButton(
@@ -1212,45 +1042,43 @@ fun ProfilesTab(
             }
         }
 
+        if (!isSubscriptionFilter) {
+            SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                SLMenuRow(
+                    title = "Добавить подключение",
+                    subtitle = "QR-код, ссылка или файл",
+                    icon = Icons.Filled.Add,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    showChevron = true,
+                    onClick = { showCreateSheet = true },
+                )
+            }
+        }
+
         if (groups.isNotEmpty()) {
             androidx.compose.foundation.lazy.LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
             ) {
                 item {
-                    FilterChip(
+                    SLChoiceChip(
+                        title = "Все",
                         selected = selectedFilterGroup == null,
                         onClick = { selectedFilterGroup = null },
-                        label = { Text("Все") }
                     )
                 }
                 item {
-                    FilterChip(
+                    SLChoiceChip(
+                        title = "Без папки",
                         selected = selectedFilterGroup == "",
                         onClick = { selectedFilterGroup = "" },
-                        label = { Text("Без папки") }
                     )
                 }
                 items(groups) { group ->
-                    val isSub = subscriptionGroupIds.contains(group.id)
-                    FilterChip(
+                    SLChoiceChip(
+                        title = group.name,
                         selected = selectedFilterGroup == group.id,
                         onClick = { selectedFilterGroup = group.id },
-                        label = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (isSub) {
-                                    Icon(
-                                        Icons.Filled.RssFeed,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                Text(group.name)
-                            }
-                        }
                     )
                 }
             }
@@ -1309,97 +1137,12 @@ fun ProfilesTab(
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Text(
-                        text = "Нажмите + внизу экрана, чтобы добавить профиль",
+                        text = "Нажмите «Добавить подключение» выше",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     
-                    Spacer(modifier = Modifier.height(24.dp))
-                    
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
-                        modifier = Modifier.fillMaxWidth(0.95f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    "Где взять конфиги?",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                            
-                            Text(
-                                "Вы можете получить готовые профили напрямую в этих Telegram-ботах:",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/darkbit_vpnbot"))
-                                        context.startActivity(intent)
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        "🤖 @darkbit_vpnbot",
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-
-                                Button(
-                                    onClick = {
-                                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/sidylinkbot"))
-                                        context.startActivity(intent)
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        "🤖 @sidylinkbot",
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         } else if (visibleProfiles.isEmpty()) {
@@ -1454,7 +1197,7 @@ fun ProfilesTab(
                             this.scaleX = scale
                             this.scaleY = scale
                             this.shadowElevation = elevation.toPx()
-                            this.shape = RoundedCornerShape(28.dp)
+                            this.shape = RoundedCornerShape(18.dp)
                             this.clip = isCurrentDragged
                         }
                         .pointerInput(profile.id) {
@@ -1523,7 +1266,7 @@ fun ProfilesTab(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(28.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(MaterialTheme.colorScheme.errorContainer),
                                 contentAlignment = Alignment.CenterEnd
                             ) {
@@ -1804,27 +1547,16 @@ fun ProfilesTab(
         }
     }
 }
-        
+
     SnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp))
 
-    if (!isSubscriptionFilter) {
-        FloatingActionButton(
-            onClick = { showCreateSheet = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp),
-            containerColor = MaterialTheme.colorScheme.primary
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "Добавить")
-        }
-    }
     }
 
     val isPingingAny = pingingState.values.any { it }
     if (isPingingAny) {
         androidx.compose.ui.window.Dialog(onDismissRequest = { }) {
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 6.dp,
                 modifier = Modifier
@@ -1883,142 +1615,93 @@ fun ProfilesTab(
     }
 
     if (showCreateSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showCreateSheet = false },
-            sheetState = sheetState
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showCreateSheet = false; onCreateFlowFinished() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
         ) {
-            Column(modifier = Modifier.padding(bottom = 32.dp)) {
-                Text(
-                    text = "Добавить",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        showCreateSheet = false
-                        showAddSubscriptionDialog = true
-                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Icon(Icons.Filled.RssFeed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Подписка", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Профили по адресу JSON на сервере", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        showCreateSheet = false
-                        openEditor()
-                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Вручную", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Создать новый профиль с нуля", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        showCreateSheet = false
-                        filePickerLauncher.launch("*/*")
-                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Icon(Icons.Filled.FileOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Из файла", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Выбрать файл конфигурации на устройстве", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        showCreateSheet = false
-                        try {
-                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            val clipData = clipboard.primaryClip
-                            if (clipData != null && clipData.itemCount > 0) {
-                                val text = clipData.getItemAt(0).text?.toString() ?: ""
-                                val parsed = parseMultipleConfigs(text)
-                                if (parsed != null) {
-                                    if (parsed.profiles.size == 1) {
-                                        scannedProfile = parsed.profiles.first()
-                                    } else {
-                                        scannedMultipleProfiles = parsed
-                                    }
-                                    Toast.makeText(context, "Конфигурация успешно прочитана!", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "В буфере обмена нет подходящей конфигурации", Toast.LENGTH_LONG).show()
-                                }
-                            } else {
-                                Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                    SLNavigationBar(
+                        title = "Добавить подключение",
+                        onBack = { showCreateSheet = false; onCreateFlowFinished() },
+                        close = true,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                    Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        SLSectionTitle("Ссылка подключения или подписки", modifier = Modifier.padding(start = 0.dp))
+                        SLCard {
+                            SLFormTextField(
+                                value = rawImport,
+                                onValueChange = { rawImport = it },
+                                placeholder = "qwdtt://, ссылка, JSON или Base64",
+                                modifier = Modifier.height(116.dp),
+                                singleLine = false,
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SLMenuRow("Вставить из буфера", "", Icons.Filled.ContentCopy, showChevron = false) {
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                rawImport = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                if (rawImport.isNotBlank()) prepareImport(rawImport)
+                                else Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
                             }
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Не удалось прочитать буфер: ${e.message}", Toast.LENGTH_SHORT).show()
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SLMenuRow("Сканировать QR-код", "", Icons.Filled.QrCodeScanner, showChevron = false) {
+                                try {
+                                    val activity = com.wdtt.client.MainActivity.currentActivity ?: context
+                                    com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(activity).startScan()
+                                        .addOnSuccessListener { barcode -> prepareImport(barcode.rawValue.orEmpty()) }
+                                        .addOnFailureListener { e -> Toast.makeText(context, "Ошибка сканирования: ${e.message}", Toast.LENGTH_SHORT).show() }
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Не удалось запустить сканер: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SLMenuRow("Выбрать файл .qwdtt", "", Icons.Filled.FileOpen, showChevron = false) {
+                                showCreateSheet = false
+                                filePickerLauncher.launch("*/*")
+                            }
+                            SLPrimaryButton("Проверить и импортировать", onClick = { prepareImport(rawImport) }, enabled = rawImport.isNotBlank())
                         }
-                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Из буфера", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Вставить скопированную конфигурацию", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        showCreateSheet = false
-                        try {
-                            val activity = run {
-                                val currentAct = com.wdtt.client.MainActivity.currentActivity
-                                if (currentAct != null) return@run currentAct
-                                var c = context
-                                while (c is android.content.ContextWrapper) {
-                                    if (c is android.app.Activity) return@run c
-                                    c = c.baseContext
-                                }
-                                context
+                        Text(
+                            "Для уже настроенного сервера. Существующие подключения сохранятся; установка на VPS не запускается.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+
+                        SLSectionTitle("Другие способы", modifier = Modifier.padding(start = 0.dp))
+                        SLCard {
+                            SLMenuRow("Создать свой VPN", "Установка на ваш чистый VPS", Icons.Filled.Storage, tint = MaterialTheme.colorScheme.tertiary, showChevron = true) {
+                                showCreateSheet = false
+                                onCreateVps()
                             }
-                            val scanner = com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(activity)
-                            scanner.startScan()
-                                .addOnSuccessListener { barcode ->
-                                    val rawText = barcode.rawValue ?: ""
-                                    val parsed = parseMultipleConfigs(rawText)
-                                    if (parsed != null) {
-                                        if (parsed.profiles.size == 1) {
-                                            scannedProfile = parsed.profiles.first()
-                                        } else {
-                                            scannedMultipleProfiles = parsed
-                                        }
-                                    } else {
-                                        Toast.makeText(context, "Неверный формат QR-кода", Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                                .addOnFailureListener { e ->
-                                    Toast.makeText(context, "Ошибка сканирования: ${e.message}", Toast.LENGTH_SHORT).show()
-                                }
-                        } catch (e: Exception) {
-                            val msg = e.message ?: "неизвестная ошибка"
-                            if (msg.contains("null", ignoreCase = true) || msg.contains("NullPointerException", ignoreCase = true)) {
-                                Toast.makeText(context, "Не удалось запустить сканер: отсутствует или отключен Google Play Services", Toast.LENGTH_LONG).show()
-                            } else {
-                                Toast.makeText(context, "Не удалось запустить сканер: $msg", Toast.LENGTH_SHORT).show()
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SLMenuRow("Подписка", "Профили по адресу JSON на сервере", Icons.Filled.RssFeed, showChevron = true) {
+                                showCreateSheet = false
+                                showAddSubscriptionDialog = true
                             }
+                            if (advancedMode) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                SLMenuRow("Ввести параметры вручную", "Расширенный режим", Icons.Filled.Add, showChevron = true) {
+                                    showCreateSheet = false
+                                    openEditor()
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(
+                                "Поддерживаются qwdtt://, wdtt://, vkturnproxy://, freeturn://, csqtt://, JSON/Base64 qWDTT, файлы .qwdtt и HTTPS-подписки.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
                         }
-                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Icon(Icons.Filled.QrCodeScanner, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Сканировать QR-код", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Считать профиль с другого устройства", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
             }
@@ -2055,6 +1738,29 @@ fun ProfilesTab(
             profile = profile,
             serverDtlsPort = exportDtlsPort,
             onDismissRequest = { showExportSheet = null }
+        )
+    }
+}
+
+@Composable
+private fun ProfileLabeledField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    emptyHint: String = "",
+    enabled: Boolean = true,
+    singleLine: Boolean = true,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        SLFormTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = emptyHint,
+            enabled = enabled,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
         )
     }
 }

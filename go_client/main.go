@@ -80,6 +80,9 @@ func classifyHashCheckError(err error) (string, string) {
 	if err == nil {
 		return "ok", ""
 	}
+	if _, ok := asVKAuthRequiredError(err); ok {
+		return "auth_required", "Требуется вход в VK"
+	}
 	text := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(text, "captcha_required") || strings.Contains(text, "captcha_wait_required"):

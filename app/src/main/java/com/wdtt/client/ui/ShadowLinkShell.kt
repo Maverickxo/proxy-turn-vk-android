@@ -993,6 +993,7 @@ private fun ShadowPersonalVkScreen(
     var results by remember(profile.id) { androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap()) }
     var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
+    var messageIsError by remember { androidx.compose.runtime.mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
 
@@ -1048,16 +1049,37 @@ private fun ShadowPersonalVkScreen(
                     scope.launch {
                         busy = true
                         message = ""
+                        messageIsError = false
                         runCatching {
-                            if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                            val hadVkSession = VkAuthWebViewManager.hasVkSessionCookie()
+                            if (!hadVkSession) {
                                 VkAuthWebViewManager.loginOnly(context).getOrThrow()
                             }
-                            val count = (4 - hashes.size).coerceAtLeast(1)
+                            // A successful first login must not keep links created by
+                            // an anonymous flow or by another VK account. Replace the
+                            // whole profile-owned set. A later repair of an incomplete
+                            // set only creates the missing links.
+                            val replaceAll = !hadVkSession || hashes.size >= 4
+                            val count = if (replaceAll) 4 else 4 - hashes.size
                             val created = VkCallHashGenerator.generateHashes(context, count).getOrThrow()
-                            val updated = (hashes + created).distinct().take(4)
+                            val updated = if (replaceAll) {
+                                created.distinct().take(4)
+                            } else {
+                                (hashes + created).distinct().take(4)
+                            }
+                            check(updated.size == 4) { "VK создал не все четыре ссылки" }
                             profilesStore.saveProfile(profile.copy(vkHashes = updated.joinToString(","), useGlobalHashes = false))
-                            message = "Ссылки VK сохранены"
-                        }.onFailure { message = it.message ?: "Не удалось настроить VK" }
+                            val successMessage = when {
+                                replaceAll && hashes.isEmpty() -> "VK-хеши созданы"
+                                replaceAll -> "VK-хеши обновлены"
+                                else -> "Недостающие VK-хеши добавлены"
+                            }
+                            message = successMessage
+                            Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
+                        }.onFailure {
+                            messageIsError = true
+                            message = it.message ?: "Не удалось настроить VK"
+                        }
                         busy = false
                     }
                 },
@@ -1070,6 +1092,7 @@ private fun ShadowPersonalVkScreen(
                             context,
                             hashes.mapIndexed { index, hash -> index + 1 to hash },
                             vkAnonPath = vkPath,
+                            authorizationMode = profile.vkAuthorizationMode,
                         ) { slot, result ->
                             scope.launch(Dispatchers.Main) { results = results + (slot to result) }
                         }
@@ -1081,7 +1104,7 @@ private fun ShadowPersonalVkScreen(
                 shape = RoundedCornerShape(14.dp),
             ) { Text("Проверить все ссылки") }
             if (message.isNotBlank()) {
-                Text(message, color = if (message.contains("сохранены")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
+                Text(message, color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
             }
             Text(
                 "Проверка не запускает VPN. VK может запросить капчу или временно ограничить слишком частые проверки.",

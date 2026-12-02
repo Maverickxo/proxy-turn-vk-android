@@ -26,7 +26,169 @@ object HashCheckHelper {
         captchaMode: String = "auto",
         vkAnonPath: String = "vkcalls",
         goDnsArg: String = "yandex",
+        authorizationMode: VKAuthorizationMode = VKAuthorizationMode.AUTOMATIC,
         onUpdate: (Int, HashCheckResult) -> Unit = { _, _ -> },
+    ): Map<Int, HashCheckResult> {
+        if (hashes.isEmpty()) return emptyMap()
+
+        if (authorizationMode == VKAuthorizationMode.AUTHORIZED) {
+            return checkAuthorizedHashes(context, hashes, onUpdate)
+        }
+
+        val anonymous = checkAnonymousHashes(
+            context = context,
+            hashes = hashes,
+            captchaMode = captchaMode,
+            vkAnonPath = vkAnonPath,
+            goDnsArg = goDnsArg,
+            onUpdate = onUpdate,
+        )
+        if (authorizationMode != VKAuthorizationMode.AUTOMATIC) return anonymous
+
+        val authRequired = hashes.filter { (slot, _) ->
+            anonymous[slot]?.let { result ->
+                result.status == "auth_required" || isVkAuthRequiredHashCheck(result.message)
+            } == true
+        }
+        if (authRequired.isEmpty()) return anonymous
+
+        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+            return anonymous + authRequired.associate { (slot, hash) ->
+                slot to HashCheckResult(hash, "auth_required", "Требуется вход в VK")
+            }
+        }
+
+        return anonymous + checkAuthorizedHashes(context, authRequired, onUpdate)
+    }
+
+    private suspend fun checkAuthorizedHashes(
+        context: Context,
+        hashes: List<Pair<Int, String>>,
+        onUpdate: (Int, HashCheckResult) -> Unit,
+    ): Map<Int, HashCheckResult> = withContext(Dispatchers.IO) {
+        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+            return@withContext hashes.associate { (slot, hash) ->
+                val result = HashCheckResult(hash, "auth_required", "Сначала войдите в VK")
+                onUpdate(slot, result)
+                slot to result
+            }
+        }
+
+        val cookieHeader = VkAuthWebViewManager.buildVkCookieHeader()
+        if (!VkCookieHeader.isComplete(cookieHeader)) {
+            return@withContext hashes.associate { (slot, hash) ->
+                val result = HashCheckResult(hash, "auth_required", "Сессия VK завершена. Войдите в VK повторно")
+                onUpdate(slot, result)
+                slot to result
+            }
+        }
+
+        val binaryPath = context.applicationInfo.nativeLibraryDir + "/libshadowcore.so"
+        if (!java.io.File(binaryPath).exists()) {
+            return@withContext hashes.associate { (slot, hash) ->
+                val result = HashCheckResult(hash, "error", "Ядро Shadow Link не найдено")
+                onUpdate(slot, result)
+                slot to result
+            }
+        }
+
+        val command = listOf(
+            binaryPath,
+            "-check-hashes",
+            "-vk", hashes.joinToString(",") { it.second },
+            "-vk-auth", "authorized",
+        )
+        val processBuilder = ProcessBuilder(command)
+            .directory(context.filesDir)
+            .redirectErrorStream(true)
+        val environment = processBuilder.environment()
+        environment["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+        environment["SHADOW_VK_COOKIE_HEADER"] = cookieHeader
+
+        val process = try {
+            processBuilder.start()
+        } catch (_: Exception) {
+            return@withContext hashes.associate { (slot, hash) ->
+                val result = HashCheckResult(hash, "error", "Не удалось запустить проверку")
+                onUpdate(slot, result)
+                slot to result
+            }
+        } finally {
+            environment.remove("SHADOW_VK_COOKIE_HEADER")
+        }
+
+        val byOrder = hashes.mapIndexed { index, pair -> (index + 1) to pair }.toMap()
+        val parsed = mutableMapOf<Int, HashCheckResult>()
+        val timeoutMs = (hashes.size * 40_000L).coerceAtLeast(45_000L)
+        var timedOut = false
+        val killer = Thread {
+            try {
+                Thread.sleep(timeoutMs)
+                if (process.isAlive) {
+                    timedOut = true
+                    process.destroyForcibly()
+                }
+            } catch (_: InterruptedException) {
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                while (currentCoroutineContext().isActive) {
+                    val line = reader.readLine() ?: break
+                    when {
+                        line.startsWith("HASH_CHECK_START|") -> {
+                            val order = line.split("|", limit = 3).getOrNull(1)?.toIntOrNull() ?: continue
+                            val original = byOrder[order] ?: continue
+                            val result = HashCheckResult(original.second, "checking", "Проверяем через аккаунт VK…")
+                            parsed[original.first] = result
+                            onUpdate(original.first, result)
+                        }
+
+                        line.startsWith("HASH_CHECK|") -> {
+                            val parts = line.split("|", limit = 5)
+                            if (parts.size < 5) continue
+                            val order = parts[1].toIntOrNull() ?: continue
+                            val original = byOrder[order] ?: continue
+                            val result = HashCheckResult(
+                                hash = original.second,
+                                status = parts[3],
+                                message = parts[4].ifBlank { defaultMessage(parts[3]) },
+                            )
+                            parsed[original.first] = result
+                            onUpdate(original.first, result)
+                        }
+                    }
+                }
+            }
+            process.waitFor()
+        } catch (_: Exception) {
+            if (process.isAlive) process.destroyForcibly()
+        } finally {
+            killer.interrupt()
+            if (process.isAlive) process.destroyForcibly()
+        }
+
+        hashes.associate { (slot, hash) ->
+            val fallback = if (timedOut) {
+                HashCheckResult(hash, "network", "Проверка не завершилась за отведённое время")
+            } else {
+                HashCheckResult(hash, "error", "Нет ответа проверки")
+            }
+            slot to (parsed[slot] ?: fallback)
+        }
+    }
+
+    private suspend fun checkAnonymousHashes(
+        context: Context,
+        hashes: List<Pair<Int, String>>,
+        captchaMode: String,
+        vkAnonPath: String,
+        goDnsArg: String,
+        onUpdate: (Int, HashCheckResult) -> Unit,
     ): Map<Int, HashCheckResult> = withContext(Dispatchers.IO) {
         if (hashes.isEmpty()) return@withContext emptyMap()
 
@@ -208,6 +370,7 @@ object HashCheckHelper {
 
     private fun defaultMessage(status: String): String = when (status) {
         "ok" -> "TURN доступен"
+        "auth_required" -> "Требуется вход в VK"
         "dead" -> "Звонок закрыт или хеш недействителен"
         "captcha" -> "Нужна капча VK"
         "limited" -> "VK ограничил частоту запросов"
@@ -215,4 +378,13 @@ object HashCheckHelper {
         "cancelled" -> "Остановлено"
         else -> "Диагностика не удалась"
     }
+}
+
+internal fun isVkAuthRequiredHashCheck(message: String): Boolean {
+    val lower = message.lowercase()
+    val hasAuthMessage = lower.contains("anonymous calls are disabled") ||
+        lower.contains("call requires auth")
+    if (!hasAuthMessage) return false
+    return Regex("""(?:error_?code|code)\s*[=:]\s*(?:960|9005)\b""")
+        .containsMatchIn(lower)
 }

@@ -675,6 +675,8 @@ fun SettingsTabContent(
             captchaMode = captchaModeForCheck,
             vkAnonPath = vkAnonPath,
             goDnsArg = goDnsArgForCheck,
+            authorizationMode = profiles.firstOrNull { it.id == currentProfileId }?.vkAuthorizationMode
+                ?: if (vkAccountAuth) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.ANONYMOUS,
             onSave = { h1, h2, h3, h4, h5, h6 ->
                 val cleaned1 = stripVkUrlStatic(h1)
                 val cleaned2 = stripVkUrlStatic(h2)
@@ -2588,6 +2590,7 @@ fun HashesDialog(
     captchaMode: String = "auto",
     vkAnonPath: String = "vkcalls",
     goDnsArg: String = "yandex",
+    authorizationMode: VKAuthorizationMode = VKAuthorizationMode.AUTOMATIC,
     onSave: (String, String, String, String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2722,6 +2725,7 @@ fun HashesDialog(
                         captchaMode = captchaMode,
                         vkAnonPath = vkAnonPath,
                         goDnsArg = goDnsArg,
+                        authorizationMode = authorizationMode,
                         onUpdate = { slot, result ->
                             scope.launch(Dispatchers.Main) {
                                 checkResults = checkResults + (slot to result)

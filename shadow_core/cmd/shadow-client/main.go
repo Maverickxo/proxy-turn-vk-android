@@ -55,6 +55,7 @@ func main() {
 	_ = flag.String("mode", "vpn", "compatibility")
 	_ = flag.Bool("notls", false, "compatibility")
 	showVersion := flag.Bool("version", false, "print core version")
+	checkHashes := flag.Bool("check-hashes", false, "check VK hashes through the authorized VK session")
 	speedtestRun := flag.String("speedtest-run", "", "run the shared iOS/Android speed test from JSON config")
 	speedtestServers := flag.Bool("speedtest-servers", false, "list nearby speed-test servers")
 	speedtestFind := flag.String("speedtest-find", "", "find speed-test servers by id or keyword")
@@ -72,11 +73,15 @@ func main() {
 		runSpeedtest(*speedtestRun)
 		return
 	}
+	links := splitNonEmpty(*vkLinks)
+	if *checkHashes {
+		runAuthorizedHashChecks(links, *vkAuthMode)
+		return
+	}
 	if *peer == "" || *password == "" || *deviceID == "" || *tunSocket == "" {
 		log.Fatal("shadow core: -peer, -password, -device-id and -tun-fd-sock are required")
 	}
 
-	links := splitNonEmpty(*vkLinks)
 	if len(links) == 0 {
 		log.Fatal("shadow core: at least one VK call link/hash is required")
 	}
@@ -166,6 +171,81 @@ func main() {
 	fmt.Println("SHADOW_READY|vpn")
 
 	<-ctx.Done()
+}
+
+// runAuthorizedHashChecks is deliberately a short-lived diagnostic mode. The
+// VK cookie is read once, removed from the process environment immediately and
+// never printed. Output contains only the input hash and a fixed safe status.
+func runAuthorizedHashChecks(links []string, rawAuthMode string) {
+	cookieHeader := strings.TrimSpace(os.Getenv("SHADOW_VK_COOKIE_HEADER"))
+	_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+
+	authMode := strings.ToLower(strings.TrimSpace(rawAuthMode))
+	if authMode == "account" {
+		authMode = "authorized"
+	}
+	for i, link := range links {
+		order := i + 1
+		fmt.Printf("HASH_CHECK_START|%d|%s\n", order, sanitizeHashCheckField(link))
+
+		if authMode != "authorized" {
+			emitAuthorizedHashCheck(order, link, "error", "Для проверки выберите вход через аккаунт VK")
+			continue
+		}
+		if cookieHeader == "" {
+			emitAuthorizedHashCheck(order, link, "auth_required", "Сначала войдите в VK")
+			continue
+		}
+
+		creds, err := proxy.GetVKCredsViaCookies(link, cookieHeader)
+		if err != nil {
+			status, message := classifyAuthorizedHashCheckError(err)
+			emitAuthorizedHashCheck(order, link, status, message)
+			continue
+		}
+		if creds == nil || (strings.TrimSpace(creds.Address) == "" && len(creds.Addresses) == 0) {
+			emitAuthorizedHashCheck(order, link, "error", "VK вернул неполные данные TURN")
+			continue
+		}
+		emitAuthorizedHashCheck(order, link, "ok", "TURN доступен через аккаунт VK")
+	}
+}
+
+func classifyAuthorizedHashCheckError(err error) (string, string) {
+	if errors.Is(err, proxy.ErrCookieRejected) || strings.Contains(strings.ToLower(err.Error()), "re-login required") {
+		return "auth_required", "Сессия VK завершена. Войдите в VK повторно"
+	}
+	var unavailable *proxy.CallUnavailableError
+	if errors.As(err, &unavailable) {
+		return "dead", "Звонок закрыт или хеш недействителен"
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "call not found") || strings.Contains(lower, "invalid join link") {
+		return "dead", "Звонок закрыт или хеш недействителен"
+	}
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") ||
+		strings.Contains(lower, "no such host") || strings.Contains(lower, "network") ||
+		strings.Contains(lower, "connection refused") {
+		return "network", "Не достучались по сети/DNS"
+	}
+	return "error", "Не удалось получить TURN через аккаунт VK"
+}
+
+func emitAuthorizedHashCheck(order int, link, status, message string) {
+	fmt.Printf("HASH_CHECK|%d|%s|%s|%s\n",
+		order,
+		sanitizeHashCheckField(link),
+		sanitizeHashCheckField(status),
+		sanitizeHashCheckField(message),
+	)
+}
+
+func sanitizeHashCheckField(value string) string {
+	value = strings.NewReplacer("|", " ", "\r", " ", "\n", " ").Replace(strings.TrimSpace(value))
+	if len(value) > 512 {
+		return value[:512]
+	}
+	return value
 }
 
 func emitVKAuthError(err error) bool {

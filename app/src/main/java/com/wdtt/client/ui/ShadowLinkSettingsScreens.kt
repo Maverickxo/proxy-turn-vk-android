@@ -1344,7 +1344,12 @@ private fun ShadowHashHealthScreen(settingsStore: SettingsStore, profile: Connec
             PrimaryAction(if (checking) "Проверяем…" else "Проверить ссылки", enabled = hashes.isNotEmpty() && !checking) {
                 checking = true
                 scope.launch {
-                    results = HashCheckHelper.checkHashes(context, hashes.mapIndexed { index, hash -> index + 1 to hash }, vkAnonPath = vkPath) { slot, result ->
+                    results = HashCheckHelper.checkHashes(
+                        context,
+                        hashes.mapIndexed { index, hash -> index + 1 to hash },
+                        vkAnonPath = vkPath,
+                        authorizationMode = profile.vkAuthorizationMode,
+                    ) { slot, result ->
                         scope.launch(Dispatchers.Main) { results = results + (slot to result) }
                     }
                     checking = false

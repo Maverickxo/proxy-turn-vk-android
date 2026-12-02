@@ -353,6 +353,7 @@ object VkAuthWebViewManager {
         }
 
         if (hasVkSessionCookie()) {
+            restoreRequiredCookiesToWebView()
             logAuth("Тихий вход в звонок…")
             val silent = authMutex.withLock {
                 silentJoinWithHeadlessWebView(context.applicationContext, cleanHash)
@@ -580,7 +581,7 @@ object VkAuthWebViewManager {
                         fun onTurnServer(json: String) {
                             val creds = parseTurnJson(json)
                             if (creds == null) {
-                                logAuth("Неполный turn_server: $json", isError = true)
+                                logAuth("VK вернул неполные данные TURN", isError = true)
                                 return
                             }
                             logAuth("TURN получены")
@@ -690,6 +691,7 @@ object VkAuthWebViewManager {
             return Result.failure(e)
         } finally {
             destroyWebView()
+            clearWebViewCookies()
         }
     }
 
@@ -719,7 +721,10 @@ object VkAuthWebViewManager {
         }
         root.put("hashes", hashes)
         val file = File(context.filesDir, "vk_turn_creds.json")
+        runCatching { file.delete() }
         file.writeText(root.toString())
+        runCatching { file.setReadable(false, false); file.setReadable(true, true) }
+        runCatching { file.setWritable(false, false); file.setWritable(true, true) }
         return file
     }
 
@@ -772,7 +777,7 @@ object VkAuthWebViewManager {
         }
     }
 
-    fun hasVkSessionCookie(): Boolean = vkRemixSid().isNotBlank()
+    fun hasVkSessionCookie(): Boolean = VkSessionStore(WdttApplication.appContext).hasSession()
 
     /** Получить access_token для VK API (автогенерация хешей звонков). */
     suspend fun obtainAccessToken(context: Context): Result<String> {
@@ -817,33 +822,11 @@ object VkAuthWebViewManager {
     }
 
     internal fun buildVkCookieHeader(): String {
-        val cm = CookieManager.getInstance()
-        val domains = listOf(
-            "https://vk.com",
-            "https://vk.ru",
-            "https://m.vk.com",
-            "https://m.vk.ru",
-            "https://login.vk.com",
-            "https://oauth.vk.com",
-            "https://id.vk.com",
-            "https://id.vk.ru",
-        )
-        return domains.flatMap { domain ->
-            cm.getCookie(domain)?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-        }.distinct().joinToString("; ")
+        return VkSessionStore(WdttApplication.appContext).cookieHeader()
     }
 
     internal fun vkRemixSid(): String {
-        val cm = CookieManager.getInstance()
-        val raw = listOf(
-            cm.getCookie("https://vk.com"),
-            cm.getCookie("https://vk.ru"),
-            cm.getCookie("https://m.vk.com"),
-            cm.getCookie("https://m.vk.ru"),
-            cm.getCookie("https://id.vk.com"),
-            cm.getCookie("https://id.vk.ru"),
-        ).filterNotNull().joinToString(";")
-        return raw.split(";")
+        return buildVkCookieHeader().split(";")
             .map { it.trim() }
             .firstOrNull { it.startsWith("remixsid=") }
             ?.removePrefix("remixsid=")
@@ -852,8 +835,37 @@ object VkAuthWebViewManager {
     }
 
     fun clearVkAuthCookies() {
+        VkSessionStore(WdttApplication.appContext).clear()
+        clearWebViewCookies()
+    }
+
+    internal fun clearWebViewCookies() {
         val cm = CookieManager.getInstance()
         cm.removeAllCookies(null)
+        cm.flush()
+    }
+
+    internal fun captureRequiredCookies(): Boolean {
+        val cm = CookieManager.getInstance()
+        val header = VkCookieHeader.fromCookieStrings(
+            listOf(
+                cm.getCookie("https://vk.ru/"),
+                cm.getCookie("https://vk.com/"),
+                cm.getCookie("https://login.vk.ru/"),
+                cm.getCookie("https://login.vk.com/"),
+            )
+        ) ?: return false
+        return VkSessionStore(WdttApplication.appContext).saveCookieHeader(header)
+    }
+
+    internal fun restoreRequiredCookiesToWebView() {
+        val header = buildVkCookieHeader()
+        if (header.isBlank()) return
+        val cm = CookieManager.getInstance()
+        listOf("https://vk.ru/", "https://vk.com/", "https://login.vk.ru/", "https://login.vk.com/")
+            .forEach { url ->
+                header.split(';').map(String::trim).forEach { cookie -> cm.setCookie(url, cookie) }
+            }
         cm.flush()
     }
 
@@ -861,11 +873,11 @@ object VkAuthWebViewManager {
         "Accept-Language" to "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
     )
 
-    /** URL входа: сначала мобильный vk.ru, затем десктопный (обход ошибок VK ID в WebView). */
+    /** VK web session is required; OAuth/app-to-app tokens are insufficient. */
     fun loginStartUrl(attempt: Int): String = when (attempt) {
-        0 -> "https://m.vk.ru/login"
-        1 -> "https://m.vk.ru/"
-        else -> "https://vk.ru/login"
+        0 -> "https://vk.ru/"
+        1 -> "https://login.vk.ru/"
+        else -> "https://vk.com/"
     }
 
     fun oauthTokenStartUrl(): String {
@@ -889,6 +901,7 @@ object VkAuthWebViewManager {
     }
 
     fun applyAuthWebSettings(webView: WebView, context: Context, loginAttempt: Int) {
+        CookieManager.getInstance().setAcceptCookie(true)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -1001,6 +1014,23 @@ class VkAuthActivity : ComponentActivity() {
     private val autoJoinScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var autoJoinJob: Job? = null
     private var autoJoinRunId = 0
+    private val cookiePollHandler = Handler(Looper.getMainLooper())
+    private val cookiePoll = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            if (screenMode == VkAuthScreenMode.LOGIN || awaitingLoginBeforeJoin) {
+                if (VkAuthWebViewManager.captureRequiredCookies()) {
+                    if (screenMode == VkAuthScreenMode.LOGIN) {
+                        completeLogin()
+                        return
+                    }
+                    checkLoginThenOpenJoin(webViewRef, webViewRef?.url)
+                    return
+                }
+            }
+            cookiePollHandler.postDelayed(this, 1_250L)
+        }
+    }
 
     private fun joinUrlCandidates(): List<String> = VkAuthJoinScripts.joinUrlCandidates(joinHash)
 
@@ -1171,6 +1201,14 @@ class VkAuthActivity : ComponentActivity() {
 
         awaitingLoginBeforeJoin =
             screenMode == VkAuthScreenMode.JOIN_CALL && !VkAuthWebViewManager.hasVkSessionCookie()
+
+        if (screenMode == VkAuthScreenMode.LOGIN) {
+            // A re-login must not silently reuse plaintext WebView state.
+            VkAuthWebViewManager.clearWebViewCookies()
+        } else {
+            // The durable copy is encrypted; expose it to WebView only while this Activity lives.
+            VkAuthWebViewManager.restoreRequiredCookiesToWebView()
+        }
 
         val startUrl = when (screenMode) {
             VkAuthScreenMode.LOGIN -> VkAuthWebViewManager.loginStartUrl(0)
@@ -1391,6 +1429,9 @@ class VkAuthActivity : ComponentActivity() {
                 }
             }
         }
+        if (screenMode == VkAuthScreenMode.LOGIN || awaitingLoginBeforeJoin) {
+            cookiePollHandler.post(cookiePoll)
+        }
     }
 
     private fun checkTokenAndClose(pageUrl: String?) {
@@ -1460,8 +1501,7 @@ class VkAuthActivity : ComponentActivity() {
 
     private fun checkLoginThenOpenJoin(view: WebView?, pageUrl: String?) {
         if (!awaitingLoginBeforeJoin || screenMode != VkAuthScreenMode.JOIN_CALL) return
-        val sid = VkAuthWebViewManager.vkRemixSid()
-        if (sid.length < 8) return
+        if (!VkAuthWebViewManager.captureRequiredCookies()) return
 
         val url = pageUrl.orEmpty().lowercase()
         if (isOnVkLoginFlow(url)) return
@@ -1502,12 +1542,12 @@ class VkAuthActivity : ComponentActivity() {
 
     private fun checkLoginAndClose(pageUrl: String?) {
         if (loginHandled || screenMode != VkAuthScreenMode.LOGIN) return
-        val sid = VkAuthWebViewManager.vkRemixSid()
-        if (sid.length < 8) return
+        if (!VkAuthWebViewManager.captureRequiredCookies()) return
+        completeLogin()
+    }
 
-        val url = pageUrl.orEmpty().lowercase()
-        if (isOnVkLoginFlow(url)) return
-
+    private fun completeLogin() {
+        if (loginHandled || screenMode != VkAuthScreenMode.LOGIN) return
         loginHandled = true
         VkAuthWebViewManager.logAuth("Вход VK выполнен", verbose = true)
         VkAuthWebViewManager.notifyLoginSuccess()
@@ -1526,7 +1566,7 @@ class VkAuthActivity : ComponentActivity() {
                 if (url.isNotBlank()) urls.add(url)
             }
             if (user.isBlank() || pass.isBlank() || urls.isEmpty()) {
-                VkAuthWebViewManager.logAuth("Неполный turn_server: $json", isError = true)
+                VkAuthWebViewManager.logAuth("VK вернул неполные данные TURN", isError = true)
                 return
             }
             VkAuthWebViewManager.logAuth("TURN получены")
@@ -1538,7 +1578,17 @@ class VkAuthActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cookiePollHandler.removeCallbacksAndMessages(null)
         autoJoinJob?.cancel()
+        webViewRef?.let { webView ->
+            runCatching {
+                webView.stopLoading()
+                webView.removeAllViews()
+                webView.destroy()
+            }
+        }
+        webViewRef = null
+        VkAuthWebViewManager.clearWebViewCookies()
         super.onDestroy()
         if (VkAuthWebViewManager.activeActivity === this) {
             VkAuthWebViewManager.activeActivity = null

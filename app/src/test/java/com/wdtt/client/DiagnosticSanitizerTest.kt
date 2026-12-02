@@ -40,6 +40,17 @@ class DiagnosticSanitizerTest {
     }
 
     @Test
+    fun journalRedactionRemovesVkAndTurnSecretsBeforeStorage() {
+        val source = "Cookie: remixsid=session-secret; p=second-secret access_token=api-secret TURN_CREDS|hash|encoded-password"
+        val result = DiagnosticSanitizer.redactSecrets(source)
+
+        assertFalse(result.contains("session-secret"))
+        assertFalse(result.contains("second-secret"))
+        assertFalse(result.contains("api-secret"))
+        assertFalse(result.contains("encoded-password"))
+    }
+
+    @Test
     fun sectionLimitKeepsUtf8TailAndMarker() {
         val result = DiagnosticSanitizer.keepUtf8Tail(
             "начало-" + "я".repeat(100) + "-конец",

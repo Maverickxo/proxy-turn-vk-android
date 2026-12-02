@@ -206,7 +206,9 @@ class TunnelService : Service() {
                             protocol = intent.getStringExtra("protocol")?.takeIf { it.isNotEmpty() } ?: store.protocol.first(),
                             captchaMode = sanitizeCaptchaMode(intent.getStringExtra("captcha_mode")?.takeIf { it.isNotEmpty() } ?: store.captchaMode.first()),
                             captchaSolveMethod = intent.getStringExtra("captcha_solve_method")?.takeIf { it.isNotEmpty() } ?: store.captchaSolveMethod.first(),
-                            vkAuthMode = intent.getStringExtra("vk_auth_mode")?.takeIf { it.isNotEmpty() } ?: store.vkAuthMode.first(),
+                            vkAuthMode = intent.getStringExtra("vk_auth_mode")?.takeIf { it.isNotEmpty() }
+                                ?: activeProfile?.vkAuthorizationMode?.storedValue
+                                ?: VKAuthorizationMode.fromStored(store.vkAuthMode.first()).storedValue,
                             vkAnonPath = vkAnonPath,
                             goDnsArg = goDnsArg,
                             obfsMode = obfsMode,
@@ -294,7 +296,9 @@ class TunnelService : Service() {
                     connectionPassword = store.connectionPassword.first(),
                     captchaMode = sanitizeCaptchaMode(store.captchaMode.first()),
                     captchaSolveMethod = store.captchaSolveMethod.first(),
-                    vkAuthMode = store.vkAuthMode.first(),
+                    vkAuthMode = store.currentProfileId.first().takeIf { it.isNotBlank() }
+                        ?.let { ProfilesStore(appContext).getProfileOnce(it)?.vkAuthorizationMode?.storedValue }
+                        ?: VKAuthorizationMode.fromStored(store.vkAuthMode.first()).storedValue,
                     vkAnonPath = SettingsStore.normalizeVkAnonPath(store.vkAnonPath.first()),
                     goDnsArg = store.resolveGoDnsArg(),
                     obfsMode = SettingsStore.normalizeObfsMode(store.obfsMode.first()),

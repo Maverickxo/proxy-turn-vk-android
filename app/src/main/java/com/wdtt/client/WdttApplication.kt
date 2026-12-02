@@ -6,6 +6,10 @@ import com.wdtt.client.support.DiagnosticJournal
 import com.wireguard.android.backend.GoBackend
 
 class WdttApplication : Application() {
+    companion object {
+        lateinit var appContext: Context
+            private set
+    }
     @Volatile
     private var backendInstance: GoBackend? = null
 
@@ -14,6 +18,7 @@ class WdttApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        appContext = applicationContext
         DiagnosticJournal.init(this)
         NotificationHelper.ensureTunnelChannel(this)
         DeployManager.init(this)

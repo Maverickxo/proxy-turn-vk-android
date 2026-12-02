@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	neturl "net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -479,11 +478,9 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		}
 		var out map[string]interface{}
 		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, fmt.Errorf("json: %w body=%s", err, truncForLog(string(body), 200))
+			return nil, fmt.Errorf("json response decode: %w", err)
 		}
-		if os.Getenv("VK_COOKIE_DEBUG") == "1" {
-			log.Printf("vk-cookie: POST %s -> %s", endpoint, truncForLog(string(body), 400))
-		}
+		// Never log response bodies: they may contain access/call tokens.
 		return out, nil
 	}
 
@@ -500,7 +497,7 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		// cookie set is incomplete). Wrap ErrCookieRejected so GetVKCreds
 		// latches the fatal "re-login required" state (Stats.AuthError) rather
 		// than spinning. Raw response attached for diagnosis.
-		return nil, fmt.Errorf("%w: web_token empty access_token; resp=%s", ErrCookieRejected, truncRespMap(webResp))
+		return nil, fmt.Errorf("%w: web_token returned no access token", ErrCookieRejected)
 	}
 
 	// Step 2: calls.getSettings — OK.ru application public_key.
@@ -531,7 +528,7 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 	}
 	authToken, err := cookieRespStr(callTokResp, "response", "token")
 	if err != nil {
-		return nil, fmt.Errorf("messages.getCallToken: no token (resp=%v)", truncRespMap(callTokResp))
+		return nil, fmt.Errorf("messages.getCallToken: no token")
 	}
 	apiBaseURL, err := cookieRespStr(callTokResp, "response", "api_base_url")
 	if err != nil {
@@ -566,7 +563,7 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 	}
 	sessionKey, err := cookieRespStr(loginResp, "session_key")
 	if err != nil {
-		return nil, fmt.Errorf("auth.anonymLogin: no session_key (resp=%v)", truncRespMap(loginResp))
+		return nil, fmt.Errorf("auth.anonymLogin: no session_key")
 	}
 
 	// Step 5: join — TURN creds via session_key (NO anonymToken).
@@ -589,7 +586,7 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 	}
 	user, err := cookieRespStr(joinResp, "turn_server", "username")
 	if err != nil {
-		return nil, fmt.Errorf("join: no turn_server.username (resp=%v)", truncRespMap(joinResp))
+		return nil, fmt.Errorf("join: no turn_server.username")
 	}
 	pass, err := cookieRespStr(joinResp, "turn_server", "credential")
 	if err != nil {
@@ -600,7 +597,7 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		return nil, fmt.Errorf("join: turn_server.urls empty")
 	}
 
-	log.Printf("vk-cookie: SUCCESS user=%s addrs=%v", user, addrs)
+	log.Printf("vk-cookie: SUCCESS relays=%d", len(addrs))
 	return &TURNCreds{Username: user, Password: pass, Address: addrs[0], Addresses: addrs}, nil
 }
 
@@ -666,16 +663,4 @@ func parseTURNAddrsFromResp(resp map[string]interface{}) []string {
 		out = append(out, addr)
 	}
 	return out
-}
-
-func truncForLog(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
-}
-
-func truncRespMap(m map[string]interface{}) string {
-	b, _ := json.Marshal(m)
-	return truncForLog(string(b), 240)
 }

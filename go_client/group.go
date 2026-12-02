@@ -133,7 +133,7 @@ func WorkerGroup(
 		}
 
 		getStreamCache(credStreamID).invalidate(credStreamID)
-		if getVkAuthMode() == "account" {
+		if getVkAuthMode() == "authorized" {
 			invalidateInjectedTurnCreds(hash)
 		}
 		u, p, urls, refreshErr := GetCreds(ctx, hash, credStreamID)
@@ -267,7 +267,7 @@ func WorkerGroup(
 						// Повторный отказ: на этих кредах слотов нет — берём
 						// свежие (у них своя квота). В режиме аккаунта VK креды
 						// выдаёт приложение через авторизацию — его не дёргаем.
-						if quotaStreak >= 2 && getVkAuthMode() != "account" {
+						if quotaStreak >= 2 && getVkAuthMode() != "authorized" {
 							refreshCreds("TURN quota")
 						}
 					} else if turnAllocAttrMissing {

@@ -1065,6 +1065,12 @@ func (p *Proxy) startConnections() error {
 		if errors.As(err, &captchaErr) {
 			break
 		}
+		var authRequired *VKAuthRequiredError
+		if errors.As(err, &authRequired) || errors.Is(err, ErrCookieRejected) {
+			// These require user action. Retrying the same mode/session only
+			// repeats the request and delays the actionable UI message.
+			break
+		}
 
 		// Adaptive backoff: when NO slots are usable (either all in 486
 		// cooldown OR partly saturated + empty slots that grower can't

@@ -8,6 +8,9 @@ object DiagnosticSanitizer {
         """(?i)(\b(?:authorization|password|passwd|pass|passphrase|p12[_ -]?password|ssh[_ -]?password|token|access_token|refresh_token|cookie|set-cookie|private[_ -]?key|preshared[_ -]?key|api[_ -]?key|client[_ -]?secret|wrap[_ -]?password|stats[_ -]?token|admin[_ -]?token|vk[_ -]?hash|call[_ -]?hash)\b\s*[\"']?\s*[:=]\s*)(?:Bearer\s+)?(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"""
     )
     private val bearer = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/\-]+=*""")
+    private val vkSessionCookie = Regex("""(?i)\b(remixsid|p)=([^;\s]+)""")
+    private val accessTokenQuery = Regex("""(?i)(access_token=)[^&\s]+""")
+    private val turnCredsCommand = Regex("""(?i)TURN_CREDS\|[^\r\n\s]+""")
     private val vkLink = Regex("""(?i)https?://(?:m\.)?vk\.com/call/join/[^\s\"'<>]+|https?://vk\.cc/[A-Za-z0-9_-]+""")
     private val connectionLink = Regex("""(?i)(?:qwdtt|wdtt|csqtt|freeturn|vkturnproxy)://[^\s\"'<>]+""")
     private val privateKey = Regex(
@@ -28,12 +31,9 @@ object DiagnosticSanitizer {
     /** Same on-device privacy boundary and byte budget used by the iOS client. */
     fun redactForUpload(text: String, maximumBytes: Int = DEFAULT_MAXIMUM_BYTES): String {
         if (text.isEmpty()) return ""
-        var result = text.takeLast(SOURCE_TAIL_CHARS)
-        result = assignment.replace(result, "$1<redacted>")
-        result = bearer.replace(result, "Bearer <redacted>")
+        var result = redactSecrets(text.takeLast(SOURCE_TAIL_CHARS))
         result = vkLink.replace(result, "<redacted-vk-link>")
         result = connectionLink.replace(result, "<redacted-connection-link>")
-        result = privateKey.replace(result, "<redacted-private-key>")
 
         val bytes = result.toByteArray(Charsets.UTF_8)
         if (bytes.size <= maximumBytes) return result
@@ -42,5 +42,17 @@ object DiagnosticSanitizer {
             maximumBytes,
             "[Ранние строки журнала не включены в отправку]",
         )
+    }
+
+    /** Redaction applied before a line ever reaches the on-device journal. */
+    fun redactSecrets(text: String): String {
+        var result = text
+        result = assignment.replace(result, "$1<redacted>")
+        result = bearer.replace(result, "Bearer <redacted>")
+        result = vkSessionCookie.replace(result, "$1=<redacted>")
+        result = accessTokenQuery.replace(result, "$1<redacted>")
+        result = turnCredsCommand.replace(result, "TURN_CREDS|<redacted>")
+        result = privateKey.replace(result, "<redacted-private-key>")
+        return result
     }
 }

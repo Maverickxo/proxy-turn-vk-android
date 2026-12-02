@@ -64,6 +64,7 @@ import com.wdtt.client.BypassRoutes
 import com.wdtt.client.SettingsStore
 import com.wdtt.client.TunnelManager
 import com.wdtt.client.TunnelService
+import com.wdtt.client.VKAuthorizationMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -325,7 +326,9 @@ fun SettingsTabContent(
         val captchaMode = settingsStore.captchaMode.first()
         val captchaMethod = settingsStore.captchaSolveMethod.first()
         val wbvCaptchaMethod = settingsStore.captchaWbvSolveMethod.first()
-        val vkAuthMode = settingsStore.vkAuthMode.first()
+        val vkAuthMode = settingsStore.currentProfileId.first().takeIf { it.isNotBlank() }
+            ?.let { profilesStore.getProfileOnce(it)?.vkAuthorizationMode?.storedValue }
+            ?: settingsStore.vkAuthMode.first()
         
         val embeddedPort = PeerAddress.port(peer)
         peerInput = PeerAddress.host(peer)
@@ -522,7 +525,11 @@ fun SettingsTabContent(
                 putExtra("connection_password", savedConnectionPassword)
                 putExtra("captcha_mode", effectiveCaptchaMode)
                 putExtra("captcha_solve_method", effectiveCaptchaSolveMethod)
-                putExtra("vk_auth_mode", if (vkAccountAuth) "account" else "anonymous")
+                putExtra(
+                    "vk_auth_mode",
+                    profiles.firstOrNull { it.id == currentProfileId }?.vkAuthorizationMode?.storedValue
+                        ?: if (vkAccountAuth) "authorized" else "anonymous"
+                )
                 putExtra("vk_anon_path", effectiveVkAnonPath)
                 putExtra("go_dns_arg", effectiveGoDns)
                 putExtra("obfs_mode", obfsMode)
@@ -2220,7 +2227,10 @@ fun SettingsTabContent(
                         onCheckedChange = { enabled ->
                             vkAccountAuth = enabled
                             scope.launch {
-                                settingsStore.saveVkAuthMode(if (enabled) "account" else "anonymous")
+                                val profile = profiles.firstOrNull { it.id == currentProfileId }
+                                val next = if (enabled) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.ANONYMOUS
+                                if (profile != null) profilesStore.saveProfile(profile.copy(vkAuthorizationMode = next))
+                                else settingsStore.saveVkAuthMode(next.storedValue)
                             }
                         }
                     )

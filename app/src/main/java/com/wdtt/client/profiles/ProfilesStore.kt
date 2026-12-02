@@ -17,6 +17,20 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class VKAuthorizationMode(val storedValue: String) {
+    AUTOMATIC("automatic"),
+    ANONYMOUS("anonymous"),
+    AUTHORIZED("authorized");
+
+    companion object {
+        fun fromStored(value: String?): VKAuthorizationMode = when (value?.trim()?.lowercase()) {
+            "automatic" -> AUTOMATIC
+            "authorized", "account" -> AUTHORIZED
+            else -> ANONYMOUS
+        }
+    }
+}
+
 data class ConnectionProfile(
     val id: String,
     val name: String,
@@ -39,6 +53,8 @@ data class ConnectionProfile(
     val guestStatsToken: String = "",
     val managedSubId: String = "",
     val managedConfigRevision: Int = 0,
+    /** VK hash source is independent; this only selects how the call is joined. */
+    val vkAuthorizationMode: VKAuthorizationMode = VKAuthorizationMode.AUTOMATIC,
 )
 
 data class ProfileGroup(
@@ -85,6 +101,7 @@ class ProfilesStore(context: Context) {
         private fun guestStatsTokenKey(id: String) = stringPreferencesKey("profile_guest_stats_token_enc_$id")
         private fun managedSubIdKey(id: String) = stringPreferencesKey("profile_managed_sub_id_$id")
         private fun managedConfigRevisionKey(id: String) = intPreferencesKey("profile_managed_config_revision_$id")
+        private fun vkAuthorizationModeKey(id: String) = stringPreferencesKey("profile_vk_authorization_mode_$id")
 
         private const val GROUPS_IDS_KEY = "groups_ids"
         private fun groupsIdsKey() = stringPreferencesKey(GROUPS_IDS_KEY)
@@ -134,6 +151,7 @@ class ProfilesStore(context: Context) {
                     secureStore.decrypt(prefs[guestStatsTokenKey(id)] ?: "") ?: "",
                     prefs[managedSubIdKey(id)] ?: "",
                     prefs[managedConfigRevisionKey(id)] ?: 0,
+                    VKAuthorizationMode.fromStored(prefs[vkAuthorizationModeKey(id)]),
                 ))
             }
             list
@@ -384,6 +402,7 @@ class ProfilesStore(context: Context) {
             if (profile.managedSubId.isBlank()) prefs.remove(managedSubIdKey(profile.id))
             else prefs[managedSubIdKey(profile.id)] = profile.managedSubId
             prefs[managedConfigRevisionKey(profile.id)] = profile.managedConfigRevision
+            prefs[vkAuthorizationModeKey(profile.id)] = profile.vkAuthorizationMode.storedValue
         }
     }
 
@@ -448,6 +467,7 @@ class ProfilesStore(context: Context) {
             prefs.remove(guestStatsTokenKey(id))
             prefs.remove(managedSubIdKey(id))
             prefs.remove(managedConfigRevisionKey(id))
+            prefs.remove(vkAuthorizationModeKey(id))
         }
         if (wasCurrent) settings.saveCurrentProfile("", "")
     }
@@ -487,9 +507,26 @@ class ProfilesStore(context: Context) {
     }
 
     suspend fun importProfilesToGroup(groupName: String, profiles: List<ConnectionProfile>, fromSubscription: Boolean = false) = withContext(Dispatchers.IO) {
+        val previousModes = if (fromSubscription) {
+            findGroupByName(groupName)?.let { existingGroup ->
+                this@ProfilesStore.profiles.first()
+                    .filter { it.groupId == existingGroup.id }
+                    .associate { "${it.peer.trim()}\u0000${it.name.trim()}" to it.vkAuthorizationMode }
+            }.orEmpty()
+        } else {
+            emptyMap()
+        }
         val groupId = resolveGroupIdForImport(groupName, fromSubscription)
         for (p in profiles) {
-            saveProfile(p.copy(id = UUID.randomUUID().toString(), groupId = groupId), fromSubscriptionSync = fromSubscription)
+            val preservedMode = previousModes["${p.peer.trim()}\u0000${p.name.trim()}"]
+            saveProfile(
+                p.copy(
+                    id = UUID.randomUUID().toString(),
+                    groupId = groupId,
+                    vkAuthorizationMode = preservedMode ?: p.vkAuthorizationMode,
+                ),
+                fromSubscriptionSync = fromSubscription,
+            )
         }
     }
 
@@ -507,7 +544,15 @@ class ProfilesStore(context: Context) {
 
     suspend fun createProfile(name: String, peer: String, vkHashes: String, workers: Int, listenPort: Int, password: String, groupId: String = ""): ConnectionProfile {
         val id = UUID.randomUUID().toString()
-        val p = ConnectionProfile(id, name, peer, vkHashes, workers, listenPort, password, 0.0, groupId)
+        val authMode = if (VkSessionStore(appContext).hasSession()) {
+            VKAuthorizationMode.AUTHORIZED
+        } else {
+            VKAuthorizationMode.AUTOMATIC
+        }
+        val p = ConnectionProfile(
+            id, name, peer, vkHashes, workers, listenPort, password, 0.0, groupId,
+            vkAuthorizationMode = authMode,
+        )
         saveProfile(p)
         return p
     }
@@ -534,6 +579,7 @@ class ProfilesStore(context: Context) {
             secureStore.decrypt(prefs[guestStatsTokenKey(id)] ?: "") ?: "",
             prefs[managedSubIdKey(id)] ?: "",
             prefs[managedConfigRevisionKey(id)] ?: 0,
+            VKAuthorizationMode.fromStored(prefs[vkAuthorizationModeKey(id)]),
         )
     }
 
@@ -566,7 +612,8 @@ class ProfilesStore(context: Context) {
             put("useWrap", JSONObject.NULL); put("wrapKeyHex", JSONObject.NULL); put("useSrtp", JSONObject.NULL)
             put("useUDP", settings.turnTransport.first() == SettingsStore.TURN_TRANSPORT_UDP)
             put("useWrapA", JSONObject.NULL); put("wrapAPassword", JSONObject.NULL); put("turnServerOverride", settings.turnHosts.first().ifBlank { null })
-            put("vkAuth", settings.vkAuthMode.first() == "account")
+            // Authorization is per profile. No VK session cookie is ever exported.
+            put("vkAuth", profileList.firstOrNull { it.id == currentId }?.vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED)
             put("shadowLiveStyle", settings.vpnCardStyle.first())
             put("shadowLivePalette", settings.vpnCardPalette.first())
             put("shadowLiveSyncPalette", settings.vpnCardSyncPalette.first())
@@ -588,6 +635,7 @@ class ProfilesStore(context: Context) {
                     put("trafficMb", p.trafficMb); put("groupId", p.groupId); put("useGlobalHashes", p.useGlobalHashes)
                     put("diagKey", p.diagKey); put("serverWgPort", p.serverWgPort); put("serverRawPort", p.serverRawPort)
                     put("serverDirectPort", p.serverDirectPort)
+                    put("vkAuthorizationMode", p.vkAuthorizationMode.storedValue)
                 })
             } })
             put("subscriptions", JSONArray().apply { subscriptionList.forEach { s ->
@@ -663,6 +711,8 @@ class ProfilesStore(context: Context) {
                     password = o.optString("password"), trafficMb = o.optDouble("trafficMb", 0.0), groupId = o.optString("groupId"),
                     useGlobalHashes = o.optBoolean("useGlobalHashes", false), diagKey = o.optString("diagKey"),
                     serverWgPort = o.optInt("serverWgPort"), serverRawPort = o.optInt("serverRawPort"), serverDirectPort = o.optInt("serverDirectPort"),
+                    // Missing means an old backup/profile and must remain anonymous.
+                    vkAuthorizationMode = VKAuthorizationMode.fromStored(o.optString("vkAuthorizationMode", "anonymous")),
                 ))
             }
         }

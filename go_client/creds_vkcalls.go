@@ -360,6 +360,9 @@ func vkCallsAPIError(resp map[string]interface{}) error {
 	if code == 0 && msg == "" {
 		return nil
 	}
+	if authRequired := vkAuthRequiredError(resp); authRequired != nil {
+		return authRequired
+	}
 	if callErr := fatalCallError(resp); callErr != nil {
 		return callErr
 	}

@@ -244,7 +244,7 @@ func main() {
 			log.Fatal("[CHECK] Нужен -vk со списком хешей")
 		}
 		log.Printf("[КЛИЕНТ] VK auth mode: %s (hash-check)", activeVkAuthMode)
-		if activeVkAuthMode == "anonymous" {
+		if activeVkAuthMode != "authorized" {
 			log.Printf("[КЛИЕНТ] VK anon path: %s", activeVkAnonPath)
 		}
 		log.Printf("[КЛИЕНТ] Captcha mode: %s", activeCaptchaMode)
@@ -253,7 +253,7 @@ func main() {
 	}
 
 	log.Printf("[КЛИЕНТ] VK auth mode: %s", activeVkAuthMode)
-	if activeVkAuthMode == "anonymous" {
+	if activeVkAuthMode != "authorized" {
 		log.Printf("[КЛИЕНТ] VK anon path: %s", activeVkAnonPath)
 	}
 
@@ -285,7 +285,7 @@ func main() {
 	if *numW > maxWorkers {
 		*numW = maxWorkers
 	}
-	if getVkAuthMode() == "account" {
+	if getVkAuthMode() == "authorized" {
 		const accountMaxWorkers = 4
 		if *numW > accountMaxWorkers {
 			log.Printf("[КЛИЕНТ] Аккаунт VK: TURN-квота ~%d relay на сессию, потоков %d -> %d", accountMaxWorkers, *numW, accountMaxWorkers)

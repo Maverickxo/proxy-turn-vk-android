@@ -148,6 +148,10 @@ func getVKCredsViaVKCallsPath(linkID string) (*TURNCreds, error) {
 			CaptchaTs: captchaTs, CaptchaAttempt: captchaAttempt,
 		}
 	}
+	if authRequired := vkAuthRequiredError(resp2); authRequired != nil {
+		authRequired.LinkID = linkID
+		return nil, authRequired
+	}
 	if fatal := fatalCallError(resp2); fatal != nil {
 		log.Printf("vkcalls: step2 call unavailable (VK error %d: %s) — not falling back to legacy", fatal.Code, fatal.Message)
 		return nil, fatal
@@ -181,6 +185,10 @@ func getVKCredsViaVKCallsPath(linkID string) (*TURNCreds, error) {
 			ImageURL: captchaImg, SID: captchaSID,
 			CaptchaTs: captchaTs, CaptchaAttempt: captchaAttempt,
 		}
+	}
+	if authRequired := vkAuthRequiredError(resp3); authRequired != nil {
+		authRequired.LinkID = linkID
+		return nil, authRequired
 	}
 	if fatal := fatalCallError(resp3); fatal != nil {
 		log.Printf("vkcalls: step3 call unavailable (VK error %d: %s) — not falling back to legacy", fatal.Code, fatal.Message)

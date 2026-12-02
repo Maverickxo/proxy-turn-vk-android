@@ -108,7 +108,7 @@ class SettingsStore(context: Context) {
         private val CAPTCHA_SOLVE_METHOD = stringPreferencesKey("captcha_solve_method") // "manual" or "auto"
         private val CAPTCHA_WBV_SOLVE_METHOD = stringPreferencesKey("captcha_wbv_solve_method") // "manual" or "auto"
 
-        private val VK_AUTH_MODE = stringPreferencesKey("vk_auth_mode") // "account" or "anonymous"
+        private val VK_AUTH_MODE = stringPreferencesKey("vk_auth_mode") // legacy profile-less fallback
         private val VK_ANON_PATH = stringPreferencesKey("vk_anon_path") // "vkcalls" or "legacy"
         private val GO_DNS_PRESET = stringPreferencesKey("go_dns_preset") // yandex/cloudflare/google/custom
         private val GO_DNS_CUSTOM = stringPreferencesKey("go_dns_custom")
@@ -890,7 +890,7 @@ class SettingsStore(context: Context) {
     }
 
     suspend fun saveVkAuthMode(mode: String) {
-        val normalized = if (mode.equals("anonymous", ignoreCase = true)) "anonymous" else "account"
+        val normalized = VKAuthorizationMode.fromStored(mode).storedValue
         dataStore.edit { prefs ->
             prefs[VK_AUTH_MODE] = normalized
         }

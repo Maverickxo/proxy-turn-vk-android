@@ -35,7 +35,8 @@ object DiagnosticJournal {
 
     fun append(message: String) = synchronized(lock) {
         val file = currentFile ?: return@synchronized
-        val normalized = message.replace("\r\n", "\n").replace('\r', '\n').trimEnd()
+        val normalized = DiagnosticSanitizer.redactSecrets(message)
+            .replace("\r\n", "\n").replace('\r', '\n').trimEnd()
         if (normalized.isEmpty()) return@synchronized
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val line = "$timestamp  $normalized\n"

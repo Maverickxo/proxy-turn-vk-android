@@ -44,7 +44,7 @@ func main() {
 	// shared core owns these behaviours internally or does not need them.
 	_ = flag.String("listen", "", "compatibility: legacy loopback listener")
 	_ = flag.String("captcha-mode", "", "compatibility: captcha UI is provided by Kotlin")
-	_ = flag.String("vk-auth", "", "compatibility: anonymous mode in the first shared-core slice")
+	vkAuthMode := flag.String("vk-auth", "anonymous", "automatic, anonymous, or authorized")
 	_ = flag.String("vk-anon-path", "", "compatibility")
 	_ = flag.String("go-dns", "", "compatibility")
 	_ = flag.String("dns-fallback", "", "compatibility")
@@ -80,6 +80,25 @@ func main() {
 	if len(links) == 0 {
 		log.Fatal("shadow core: at least one VK call link/hash is required")
 	}
+	authMode := strings.ToLower(strings.TrimSpace(*vkAuthMode))
+	if authMode == "account" {
+		authMode = "authorized"
+	}
+	switch authMode {
+	case "authorized":
+		cookieHeader := strings.TrimSpace(os.Getenv("SHADOW_VK_COOKIE_HEADER"))
+		_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+		if cookieHeader == "" {
+			fmt.Println("VK_COOKIE_REJECTED|missing")
+			return
+		}
+		proxy.SetVKCookieAuth(true, cookieHeader, links)
+	case "automatic", "anonymous":
+		_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+		proxy.SetVKCookieAuth(false, "", nil)
+	default:
+		log.Fatalf("shadow core: invalid -vk-auth mode %q", authMode)
+	}
 
 	p := proxy.NewProxy(proxy.Config{
 		PeerAddr:      *peer,
@@ -100,14 +119,22 @@ func main() {
 
 	go readCommands(ctx, cancel, p)
 	go publishStats(ctx, p)
+	var specialErrorEmitted atomic.Bool
 	go func() {
 		if err := p.Start(); err != nil {
-			log.Printf("SHADOW_FATAL|bootstrap|%v", err)
+			if emitVKAuthError(err) {
+				specialErrorEmitted.Store(true)
+			} else {
+				log.Printf("SHADOW_FATAL|bootstrap|%v", err)
+			}
 			cancel()
 		}
 	}()
 
 	if err := p.WaitBootstrap(3 * time.Minute); err != nil {
+		if specialErrorEmitted.Load() || emitVKAuthError(err) {
+			return
+		}
 		log.Fatalf("SHADOW_FATAL|bootstrap|%v", err)
 	}
 	fmt.Println("SHADOW_STAGE|bootstrap_ready")
@@ -139,6 +166,19 @@ func main() {
 	fmt.Println("SHADOW_READY|vpn")
 
 	<-ctx.Done()
+}
+
+func emitVKAuthError(err error) bool {
+	var authRequired *proxy.VKAuthRequiredError
+	if errors.As(err, &authRequired) {
+		fmt.Printf("VK_AUTH_REQUIRED|%s\n", strings.TrimSpace(authRequired.LinkID))
+		return true
+	}
+	if errors.Is(err, proxy.ErrCookieRejected) || strings.Contains(strings.ToLower(err.Error()), "re-login required") {
+		fmt.Println("VK_COOKIE_REJECTED|expired")
+		return true
+	}
+	return false
 }
 
 // The Android UI starts these modes as short-lived child processes. Keeping

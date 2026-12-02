@@ -35,6 +35,7 @@ type vkCredsFile struct {
 var (
 	vkAuthModeValue     atomic.Value
 	vkAnonPathValue     atomic.Value
+	vkAccountAuthFailed atomic.Bool
 	injectedCredsMu     sync.RWMutex
 	injectedCredsByLink map[string]injectedTurnCreds
 )
@@ -50,10 +51,15 @@ var TurnCredsResultChan = make(chan turnCredsPayload, 1)
 
 func setVkAuthMode(mode string) string {
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode != "anonymous" {
-		mode = "account"
+	switch mode {
+	case "authorized", "account":
+		mode = "authorized"
+	case "automatic":
+	default:
+		mode = "anonymous"
 	}
 	vkAuthModeValue.Store(mode)
+	vkAccountAuthFailed.Store(false)
 	return mode
 }
 
@@ -104,6 +110,7 @@ func injectTurnCreds(link, user, pass string, urls []string) {
 		URLs:      cloneStringSlice(addresses),
 		ExpiresAt: time.Now().Add(accountCredsLifetime),
 	}
+	vkAccountAuthFailed.Store(false)
 }
 
 func getInjectedTurnCreds(link string) (user, pass string, urls []string, ok bool) {
@@ -135,6 +142,7 @@ func loadVkCredsFile(path string) error {
 	if path == "" {
 		return nil
 	}
+	defer func() { _ = os.Remove(path) }()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -153,6 +161,7 @@ func loadVkCredsFile(path string) error {
 func handleTurnCredsStdinLine(line string) {
 	line = strings.TrimPrefix(line, "TURN_CREDS|")
 	if strings.HasPrefix(line, "error:") {
+		vkAccountAuthFailed.Store(true)
 		drainTurnCredsResult()
 		TurnCredsResultChan <- turnCredsPayload{}
 		return
@@ -177,11 +186,11 @@ func handleTurnCredsStdinLine(line string) {
 		log.Printf("[VK Auth] TURN_CREDS rejected: empty fields for link %s", link)
 		return
 	}
-		injectTurnCreds(link, payload.User, payload.Pass, payload.URLs)
-		normalized := turnURLsToAddresses(payload.URLs)
-		payload.URLs = cloneStringSlice(normalized)
-		drainTurnCredsResult()
-		TurnCredsResultChan <- payload
+	injectTurnCreds(link, payload.User, payload.Pass, payload.URLs)
+	normalized := turnURLsToAddresses(payload.URLs)
+	payload.URLs = cloneStringSlice(normalized)
+	drainTurnCredsResult()
+	TurnCredsResultChan <- payload
 	log.Printf("[VK Auth] Account TURN creds received for link %s (urls=%d)", link, len(payload.URLs))
 }
 
@@ -189,6 +198,9 @@ func requestAccountTurnCreds(ctx context.Context, link string, streamID int) (st
 	link = strings.TrimSpace(link)
 	if u, p, urls, ok := getInjectedTurnCreds(link); ok {
 		return u, p, urls, nil
+	}
+	if vkAccountAuthFailed.Load() {
+		return "", "", nil, fmt.Errorf("VK account authorization already failed; reconnect after signing in again")
 	}
 
 	drainTurnCredsResult()

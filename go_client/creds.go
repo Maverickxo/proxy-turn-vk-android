@@ -43,6 +43,38 @@ type CallUnavailableError struct {
 	Message string
 }
 
+type VKAuthRequiredError struct {
+	Code    int
+	Message string
+}
+
+func (e *VKAuthRequiredError) Error() string {
+	return fmt.Sprintf("VK authorization required (error_code=%d): %s", e.Code, e.Message)
+}
+
+func asVKAuthRequiredError(err error) (*VKAuthRequiredError, bool) {
+	var authErr *VKAuthRequiredError
+	ok := errors.As(err, &authErr)
+	return authErr, ok
+}
+
+func vkAuthRequiredError(resp map[string]interface{}) *VKAuthRequiredError {
+	errObj, ok := resp["error"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	code := vkErrorCode(errObj["error_code"])
+	if code != 960 && code != 9005 {
+		return nil
+	}
+	msg, _ := errObj["error_msg"].(string)
+	lower := strings.ToLower(msg)
+	if !strings.Contains(lower, "anonymous calls are disabled") && !strings.Contains(lower, "call requires auth") {
+		return nil
+	}
+	return &VKAuthRequiredError{Code: code, Message: msg}
+}
+
 func (e *CallUnavailableError) Error() string {
 	if e == nil {
 		return "VK call is unavailable"
@@ -62,6 +94,9 @@ func asCallUnavailableError(err error) (*CallUnavailableError, bool) {
 }
 
 func fatalCallError(resp map[string]interface{}) *CallUnavailableError {
+	if vkAuthRequiredError(resp) != nil {
+		return nil
+	}
 	errObj, ok := resp["error"].(map[string]interface{})
 	if !ok {
 		return nil
@@ -305,7 +340,7 @@ func fetchVkCredsSerialized(ctx context.Context, link string, streamID int) (str
 // ─── Main credential fetcher (rotates through stable credential sets) ───
 
 func fetchVkCreds(ctx context.Context, link string, streamID int) (string, string, []string, error) {
-	if getVkAuthMode() == "account" {
+	if getVkAuthMode() == "authorized" {
 		return fetchAccountVkCreds(ctx, link, streamID)
 	}
 
@@ -318,6 +353,12 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 			log.Printf("[STREAM %d] [VK Auth] Success via VK Calls path", streamID)
 			return user, pass, addrs, nil
 		} else {
+			if _, authRequired := asVKAuthRequiredError(err); authRequired {
+				if getVkAuthMode() == "automatic" {
+					return fetchAccountVkCreds(ctx, link, streamID)
+				}
+				return "", "", nil, err
+			}
 			if callErr, ok := asCallUnavailableError(err); ok {
 				log.Printf("[STREAM %d] [VK Auth] VK Calls path returned non-retryable call error: %v", streamID, callErr)
 				return "", "", nil, callErr
@@ -347,6 +388,12 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 
 		if callErr, ok := asCallUnavailableError(err); ok {
 			return "", "", nil, callErr
+		}
+		if _, authRequired := asVKAuthRequiredError(err); authRequired {
+			if getVkAuthMode() == "automatic" {
+				return fetchAccountVkCreds(ctx, link, streamID)
+			}
+			return "", "", nil, err
 		}
 
 		if strings.Contains(err.Error(), "CAPTCHA_WAIT_REQUIRED") || strings.Contains(err.Error(), "FATAL_CAPTCHA") {
@@ -461,6 +508,8 @@ func getTokenChain(ctx context.Context, link string, streamID int, creds VKCrede
 	resp, err = doRequest(data, "https://api.vk.ru/method/calls.getCallPreview?v=5.275&client_id="+creds.ClientID)
 	if err != nil {
 		log.Printf("[STREAM %d] [VK Auth] Warning: getCallPreview failed: %v", streamID, err)
+	} else if authRequired := vkAuthRequiredError(resp); authRequired != nil {
+		return "", "", nil, authRequired
 	} else if callErr := fatalCallError(resp); callErr != nil {
 		log.Printf("[STREAM %d] [VK Auth] getCallPreview returned non-retryable call error: %v", streamID, callErr)
 		return "", "", nil, callErr
@@ -484,6 +533,9 @@ func getTokenChain(ctx context.Context, link string, streamID int, creds VKCrede
 		}
 
 		if errObj, hasErr := resp["error"].(map[string]interface{}); hasErr {
+			if authRequired := vkAuthRequiredError(resp); authRequired != nil {
+				return "", "", nil, authRequired
+			}
 			if callErr := fatalCallError(resp); callErr != nil {
 				log.Printf("[STREAM %d] [VK Auth] getAnonymousToken returned non-retryable call error: %v", streamID, callErr)
 				return "", "", nil, callErr

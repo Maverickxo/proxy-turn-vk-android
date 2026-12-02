@@ -22,8 +22,8 @@ android {
         applicationId = "net.shadowlink.client"
         minSdk = 28
         targetSdk = 35
-        versionCode = 62
-        versionName = "1.6.4-shadowlink.8"
+        versionCode = 64
+        versionName = "1.6.4-shadowlink.10"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -122,6 +122,7 @@ object TunnelManager {
     private const val MIN_RECONNECT_INTERVAL_MS = 10_000L
     private var activeHashIndex = 0 // 0: primary, 1: secondary
     private var currentParams: TunnelParams? = null
+    @Volatile private var automaticVkAuthEscalated = false
     // Имя unix-сокета (без "@") для передачи TUN fd в go_client в режиме rawtun.
     // Генерируется заново на каждый запуск в start(), читается в startLogReader().
     @Volatile
@@ -372,6 +373,7 @@ object TunnelManager {
             diagnostics.value = DiagnosticsState(requested = pendingManualDiag)
             // Флаг обновится в startJob через first()/collect; пока — кэш.
             currentParams = params
+            automaticVkAuthEscalated = false
             resetConnectionPipeline()
             config.value = null
             connectingStartedAtMs = System.currentTimeMillis()
@@ -480,7 +482,8 @@ object TunnelManager {
                 }
 
                 val hashCount = hashList.size.coerceIn(1, SettingsStore.MAX_VK_HASHES)
-                val accountMode = !params.vkAuthMode.equals("anonymous", ignoreCase = true)
+                val vkAuthorizationMode = VKAuthorizationMode.fromStored(params.vkAuthMode)
+                val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED
                 val maxWorkers = if (accountMode) {
                     SettingsStore.VK_ACCOUNT_MAX_WORKERS
                 } else {
@@ -531,9 +534,9 @@ object TunnelManager {
                 cmd.add(params.captchaMode)
 
                 cmd.add("-vk-auth")
-                cmd.add(if (params.vkAuthMode.equals("anonymous", ignoreCase = true)) "anonymous" else "account")
+                cmd.add(vkAuthorizationMode.storedValue)
 
-                if (params.vkAuthMode.equals("anonymous", ignoreCase = true)) {
+                if (vkAuthorizationMode != VKAuthorizationMode.AUTHORIZED) {
                     cmd.add("-vk-anon-path")
                     cmd.add(params.vkAnonPath)
                     updateLog("vk_anon_path", "[КЛИЕНТ] Режим VK: ${params.vkAnonPath}", 1, false)
@@ -706,7 +709,7 @@ object TunnelManager {
                     advanceConnectionPipeline(ConnectionStep.DNS, ConnectionStep.VK)
                 }
 
-                if (!params.vkAuthMode.equals("anonymous", ignoreCase = true)) {
+                if (!usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED) {
                     try {
                         stats.value = "VK: вход в звонок…"
                         updateLog("vk_auth_start", "[VK Auth] Вход в звонок…", 5, false)
@@ -741,8 +744,23 @@ object TunnelManager {
                 // Set LD_LIBRARY_PATH
                 val env = pb.environment()
                 env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                if (usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED) {
+                    val cookieHeader = VkAuthWebViewManager.buildVkCookieHeader()
+                    if (!VkCookieHeader.isComplete(cookieHeader)) {
+                        updateLog("vk_auth_missing", "Сначала войдите в VK", 99, true)
+                        failConnectionPipeline(ConnectionStep.VK)
+                        abortStart(isSwitching, "Сначала войдите в VK")
+                        return@launch
+                    }
+                    // Environment is used only as a one-shot in-memory bridge to the
+                    // separate native process; Go unsets it immediately after reading.
+                    env["SHADOW_VK_COOKIE_HEADER"] = cookieHeader
+                } else {
+                    env.remove("SHADOW_VK_COOKIE_HEADER")
+                }
 
                 process = pb.start()
+                env.remove("SHADOW_VK_COOKIE_HEADER")
                 processStartedAtMs = System.currentTimeMillis()
                 if (!screenOn) writeGoCommand("SCREEN_OFF")
                 wrapAuthTimeoutCount = 0
@@ -968,11 +986,16 @@ object TunnelManager {
                     // 0c. VK_AUTH_REQUIRED — обновление TURN через аккаунт VK
                     if (lineTrim.startsWith("VK_AUTH_REQUIRED|")) {
                         val hash = lineTrim.substringAfter("VK_AUTH_REQUIRED|").trim()
-                        if (hash.isNotEmpty()) {
-                            scope.launch {
-                                handleVkAuthRequired(hash)
-                            }
-                        }
+                        scope.launch { handleVkAuthRequired(hash) }
+                        return@forEachLine
+                    }
+
+                    if (lineTrim.startsWith("VK_COOKIE_REJECTED|")) {
+                        VkAuthWebViewManager.clearVkAuthCookies()
+                        val message = "Сессия VK завершена. Войдите в VK повторно"
+                        updateLog("vk_cookie_rejected", message, 99, true)
+                        lastFatalError.value = message
+                        failConnectionPipeline(ConnectionStep.VK)
                         return@forEachLine
                     }
 
@@ -2179,6 +2202,43 @@ object TunnelManager {
             writeTurnCredsError()
             return
         }
+        val params = currentParams ?: return
+        when (VKAuthorizationMode.fromStored(params.vkAuthMode)) {
+            VKAuthorizationMode.ANONYMOUS -> {
+                val message = "VK больше не разрешает анонимный вход для этого звонка. Выберите «Автоматически» или «Через аккаунт VK»"
+                updateLog("vk_auth_required", message, 99, true)
+                lastFatalError.value = message
+                failConnectionPipeline(ConnectionStep.VK)
+                return
+            }
+            VKAuthorizationMode.AUTOMATIC -> {
+                if (automaticVkAuthEscalated) {
+                    updateLog("vk_auth_retry_blocked", "Повторная авторизация VK остановлена", 99, true)
+                    return
+                }
+                automaticVkAuthEscalated = true
+                updateLog("vk_auth_required", "VK требует вход в аккаунт", 5, false)
+                if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                    val login = VkAuthWebViewManager.loginOnly(ctx)
+                    if (login.isFailure) {
+                        val message = login.exceptionOrNull()?.message ?: "Вход в VK отменён"
+                        updateLog("vk_auth_login_failed", message, 99, true)
+                        lastFatalError.value = message
+                        return
+                    }
+                }
+                val authorizedParams = params.copy(vkAuthMode = VKAuthorizationMode.AUTHORIZED.storedValue)
+                stop(force = true)
+                delay(150)
+                start(ctx, authorizedParams, forceStart = true)
+                return
+            }
+            VKAuthorizationMode.AUTHORIZED -> {
+                // Legacy RAW/SOCKS core asks Kotlin for refreshed TURN credentials.
+                // The shared VPN core never falls back from cookie mode.
+                if (usingShadowCore) return
+            }
+        }
         updateLog("vk_auth_refresh", "[VK Auth] Обновление TURN для ${hash.take(8)}…", 5, false)
         try {
             val result = VkAuthWebViewManager.authenticate(ctx, hash)
@@ -2331,7 +2391,7 @@ object TunnelManager {
     }
 
     private fun isAccountVkAuthActive(): Boolean =
-        currentParams?.vkAuthMode?.equals("anonymous", ignoreCase = true) == false
+        currentParams?.let { VKAuthorizationMode.fromStored(it.vkAuthMode) == VKAuthorizationMode.AUTHORIZED } == true
 
     private fun pipelineTimeoutFor(step: ConnectionStep): Long = when (step) {
         ConnectionStep.VK -> PIPELINE_VK_STEP_TIMEOUT_MS
@@ -2569,7 +2629,7 @@ data class TunnelParams(
     val protocol: String = "udp",
     val captchaMode: String = "auto", // "auto", "wv" или "rjs"
     val captchaSolveMethod: String = "auto", // "manual" или "auto"
-    val vkAuthMode: String = "anonymous", // "account" или "anonymous"
+    val vkAuthMode: String = "anonymous", // automatic | anonymous | authorized
     val vkAnonPath: String = "vkcalls", // "vkcalls" или "legacy" (только anonymous)
     val goDnsArg: String = "yandex", // yandex/cloudflare/google, doh-*, custom:IP, doh:URL
     val obfsMode: String = "audio", // "audio" or "video"

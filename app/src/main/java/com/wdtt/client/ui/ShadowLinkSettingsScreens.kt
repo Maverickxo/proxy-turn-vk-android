@@ -191,22 +191,37 @@ private fun PrimaryAction(text: String, enabled: Boolean = true, onClick: () -> 
 
 @Composable
 fun ShadowAccountScreen(settingsStore: SettingsStore) {
-    val mode by settingsStore.vkAuthMode.collectAsStateWithLifecycle(initialValue = "anonymous")
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val profilesStore = remember { ProfilesStore(context) }
+    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
+    val fallbackMode by settingsStore.vkAuthMode.collectAsStateWithLifecycle(initialValue = "anonymous")
+    val activeProfile = profiles.firstOrNull { it.id == currentProfileId }
+    val mode = activeProfile?.vkAuthorizationMode ?: VKAuthorizationMode.fromStored(fallbackMode)
     var loggedIn by remember { mutableStateOf(VkAuthWebViewManager.hasVkSessionCookie()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    fun saveMode(next: VKAuthorizationMode) {
+        scope.launch {
+            val profile = activeProfile
+            if (profile != null) profilesStore.saveProfile(profile.copy(vkAuthorizationMode = next))
+            else settingsStore.saveVkAuthMode(next.storedValue)
+        }
+    }
+
     SettingsScreen {
         FormSection("Аккаунт VK") {
             ValueRow("Статус", if (loggedIn) "Вход выполнен" else "Вход не выполнен", if (loggedIn) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ChoiceRow("Анонимный доступ", mode == "anonymous") { scope.launch { settingsStore.saveVkAuthMode("anonymous") } }
+            ChoiceRow("Автоматически", mode == VKAuthorizationMode.AUTOMATIC) { saveMode(VKAuthorizationMode.AUTOMATIC) }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ChoiceRow("Использовать аккаунт VK", mode == "account") { scope.launch { settingsStore.saveVkAuthMode("account") } }
+            ChoiceRow("Анонимно", mode == VKAuthorizationMode.ANONYMOUS) { saveMode(VKAuthorizationMode.ANONYMOUS) }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ChoiceRow("Через аккаунт VK", mode == VKAuthorizationMode.AUTHORIZED) { saveMode(VKAuthorizationMode.AUTHORIZED) }
         }
-        Text("Аккаунт используется только для получения доступа к VK Calls. Cookies хранятся на устройстве и не входят в резервную копию.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
-        PrimaryAction(if (busy) "Открываем VK…" else if (loggedIn) "Войти заново" else "Войти через VK", enabled = !busy) {
+        Text("Режим относится только к выбранному подключению и не меняет источник VK-хешей. В автоматическом режиме сначала проверяется анонимный вход. Cookies зашифрованы на этом устройстве и не входят в QR, ссылку или резервную копию.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+        PrimaryAction(if (busy) "Открываем VK…" else "Войти в VK", enabled = !busy) {
             scope.launch {
                 busy = true
                 message = ""
@@ -221,7 +236,6 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
                 onClick = {
                     VkAuthWebViewManager.clearVkAuthCookies()
                     loggedIn = false
-                    scope.launch { settingsStore.saveVkAuthMode("anonymous") }
                     message = "Сохранённый вход VK удалён"
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),

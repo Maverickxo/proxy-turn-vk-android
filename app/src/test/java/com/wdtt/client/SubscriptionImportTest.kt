@@ -75,4 +75,17 @@ class SubscriptionImportTest {
         assertEquals("abcdefghijklmnopqrstuvwxyz012345", profile.guestStatsToken)
         assertEquals("secret", profile.password)
     }
+
+    @Test
+    fun importsPersonalVkSourceWithoutFallingBackToGlobalHashes() {
+        val link = "qwdtt://config?name=Guest&peer=vpn.example:56000&hashes=" +
+            "&workers=30&pass=secret&vkSource=personal" +
+            "&invitationID=11111111-2222-4333-8444-555555555555"
+
+        val profile = SubscriptionImport.parsePayload(link)!!.profiles.single()
+
+        assertEquals(VKHashSource.PERSONAL, profile.vkHashSource)
+        assertEquals(false, profile.useGlobalHashes)
+        assertEquals("", profile.vkHashes)
+    }
 }

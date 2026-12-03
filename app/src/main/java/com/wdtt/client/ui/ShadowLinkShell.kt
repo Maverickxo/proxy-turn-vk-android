@@ -107,7 +107,9 @@ import com.wdtt.client.TunnelManager
 import com.wdtt.client.TunnelControl
 import com.wdtt.client.MainActivity
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.VKHashSource
 import com.wdtt.client.connectionValidationIssue
+import com.wdtt.client.effectiveVkHashes
 import com.wdtt.client.ProfileGroup
 import com.wdtt.client.ServersStore
 import com.wdtt.client.ManagedVpsAccess
@@ -117,6 +119,8 @@ import com.wdtt.client.HashCheckResult
 import com.wdtt.client.VkAuthWebViewManager
 import com.wdtt.client.VkCallHashGenerator
 import com.wdtt.client.GuestProfileClient
+import com.wdtt.client.ServerVKClient
+import com.wdtt.client.ServerVKConnection
 import com.wdtt.client.PeerAddress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -220,15 +224,7 @@ fun ShadowLinkHome(
         if (!running) return@LaunchedEffect
         if (profile.serverRawPort > 0 || profile.diagKey.isNotBlank() || profile.invitationId.isNotBlank()) {
             runCatching { GuestProfileClient.sync(context, profile) }.onSuccess { remote ->
-                val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
-                val updated = profile.copy(
-                    peer = "$host:${remote.dtlsPort}",
-                    vkHashes = remote.hashes.ifBlank { profile.vkHashes },
-                    workersPerHash = remote.workers,
-                    serverRawPort = remote.rawPort.takeIf { it > 0 } ?: profile.serverRawPort,
-                    managedSubId = remote.subId,
-                    managedConfigRevision = remote.configRevision,
-                )
+                val updated = GuestProfileClient.merge(profile, remote)
                 if (updated != profile) profilesStore.saveProfile(updated)
             }
         }
@@ -594,6 +590,7 @@ private fun ShadowLinkConnectionDetail(
     var copyInProgress by remember { androidx.compose.runtime.mutableStateOf(false) }
     var editIdentity by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var configureServerVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var editTechnical by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val advancedMode by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
     val managedServers by remember { ServersStore(context) }.servers.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -627,6 +624,10 @@ private fun ShadowLinkConnectionDetail(
     }
     if (configureVk) {
         ShadowPersonalVkScreen(settingsStore, profile, profilesStore, onBack = { configureVk = false })
+        return
+    }
+    if (configureServerVk) {
+        ShadowServerVkScreen(profile, profilesStore, onBack = { configureServerVk = false })
         return
     }
     if (editTechnical) {
@@ -684,6 +685,13 @@ private fun ShadowLinkConnectionDetail(
                 })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SLMenuRow("Настройка и проверка VK", "Автоматическая настройка и восстановление", Icons.Outlined.VpnKey, showChevron = true) { configureVk = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow(
+                    "VK сервера",
+                    if (profile.serverVK.enabled) "Включено · ${profile.serverVK.hashList().size} из 4" else "Без входа пользователя в VK",
+                    Icons.Outlined.Storage,
+                    showChevron = true,
+                ) { configureServerVk = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (!connectionRole.canShareConnection) {
                     SLMenuRow(
@@ -870,9 +878,11 @@ private fun ShadowTechnicalProfileScreen(
                 onClick = {
                     scope.launch {
                         saving = true
+                        val normalizedHashes = hashes.split(Regex("[,\\s\\n]+"), limit = 4)
+                            .map(String::trim).filter(String::isNotEmpty).joinToString(",")
                         val updated = profile.copy(
                             peer = peer.trim(),
-                            vkHashes = hashes.split(Regex("[,\\s\\n]+"), limit = 4).map(String::trim).filter(String::isNotEmpty).joinToString(","),
+                            vkHashes = normalizedHashes,
                             workersPerHash = parsedWorkers ?: profile.workersPerHash,
                             listenPort = parsedListenPort ?: profile.listenPort,
                             password = password,
@@ -881,6 +891,9 @@ private fun ShadowTechnicalProfileScreen(
                             serverWgPort = wgPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                             serverRawPort = rawPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                             serverDirectPort = directPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                            personalVkHashes = if (profile.vkHashSource == VKHashSource.PERSONAL && !useGlobalHashes) {
+                                normalizedHashes
+                            } else profile.personalVkHashes,
                         )
                         runCatching {
                             profilesStore.saveProfile(updated)
@@ -996,6 +1009,15 @@ private fun ShadowPersonalVkScreen(
     var messageIsError by remember { androidx.compose.runtime.mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+    val managedProvided = profile.invitationId.isNotBlank() && profile.vkHashSource == VKHashSource.PROVIDED
+
+    LaunchedEffect(profile.id, profile.invitationId) {
+        if (profile.invitationId.isBlank()) return@LaunchedEffect
+        runCatching { GuestProfileClient.sync(context, profile) }.onSuccess { remote ->
+            val updated = GuestProfileClient.merge(profile, remote)
+            if (updated != profile) profilesStore.saveProfile(updated)
+        }
+    }
 
     ShadowLinkDetailFrame("Настройка и проверка VK", onBack) {
         Column(
@@ -1013,7 +1035,15 @@ private fun ShadowPersonalVkScreen(
                     Icon(Icons.Outlined.VpnKey, null, tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(if (hashes.isEmpty()) "Ссылок пока нет" else "Сохранено ссылок: ${hashes.size} из 4", fontWeight = FontWeight.Medium)
-                        Text(if (profile.useGlobalHashes) "Используется общий список" else "Список этого подключения", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            when (profile.vkHashSource) {
+                                VKHashSource.PERSONAL -> "Источник: собственный VK"
+                                VKHashSource.PROVIDED -> "Источник: готовое подключение"
+                                VKHashSource.UNSPECIFIED -> if (profile.useGlobalHashes) "Используется общий список" else "Список этого подключения"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
                 hashes.forEachIndexed { index, hash ->
@@ -1040,11 +1070,12 @@ private fun ShadowPersonalVkScreen(
             SLPrimaryButton(
                 title = when {
                     busy -> "Выполняется…"
+                    managedProvided -> "Выбрано готовое подключение"
                     !loggedIn -> "Войти в VK"
                     hashes.size < 4 -> "Создать недостающие ссылки"
                     else -> "Создать новые ссылки"
                 },
-                enabled = !busy,
+                enabled = !busy && !managedProvided,
                 onClick = {
                     scope.launch {
                         busy = true
@@ -1068,7 +1099,13 @@ private fun ShadowPersonalVkScreen(
                                 (hashes + created).distinct().take(4)
                             }
                             check(updated.size == 4) { "VK создал не все четыре ссылки" }
-                            profilesStore.saveProfile(profile.copy(vkHashes = updated.joinToString(","), useGlobalHashes = false))
+                            val personalHashes = updated.joinToString(",")
+                            profilesStore.saveProfile(profile.copy(
+                                vkHashes = personalHashes,
+                                useGlobalHashes = false,
+                                vkHashSource = VKHashSource.PERSONAL,
+                                personalVkHashes = personalHashes,
+                            ))
                             val successMessage = when {
                                 replaceAll && hashes.isEmpty() -> "VK-хеши созданы"
                                 replaceAll -> "VK-хеши обновлены"
@@ -1084,6 +1121,14 @@ private fun ShadowPersonalVkScreen(
                     }
                 },
             )
+            if (managedProvided) {
+                Text(
+                    "Для этого пользователя администратор выбрал готовые VK-ссылки. Чтобы создать личные, сначала переключите пользователя на «Собственный VK» в Maverick.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            }
             androidx.compose.material3.OutlinedButton(
                 onClick = {
                     busy = true
@@ -1118,6 +1163,231 @@ private fun ShadowPersonalVkScreen(
 }
 
 @Composable
+private fun ShadowServerVkScreen(
+    profile: ConnectionProfile,
+    profilesStore: ProfilesStore,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val saved = profile.serverVK
+    val deviceId = remember(profile.id, saved.deviceId) {
+        saved.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
+            ?: UUID.randomUUID().toString().lowercase()
+    }
+    val defaultEndpoint = remember(profile.peer) {
+        PeerAddress.host(profile.peer).takeIf(String::isNotBlank)?.let { host ->
+            val formatted = if (host.contains(':')) "[$host]" else host
+            "https://$formatted:8443/v1/vk"
+        }.orEmpty()
+    }
+    var endpoint by remember(profile.id) {
+        androidx.compose.runtime.mutableStateOf(saved.pendingEndpoint.ifBlank { saved.endpoint.ifBlank { defaultEndpoint } })
+    }
+    var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var message by remember { androidx.compose.runtime.mutableStateOf("") }
+    var messageIsError by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmReplace by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmNewAttempt by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val hashes = saved.hashList()
+    val hasPending = saved.pendingRequest.isNotBlank()
+
+    LaunchedEffect(profile.id, deviceId) {
+        if (saved.deviceId != deviceId) {
+            profilesStore.saveProfile(profile.copy(serverVK = saved.copy(deviceId = deviceId)))
+        }
+    }
+
+    fun runOperation(operation: String, retry: Boolean = false) {
+        if (busy) return
+        val rawEndpoint = endpoint.trim()
+        if (ServerVKClient.endpoint(rawEndpoint) == null) {
+            messageIsError = true
+            message = "Укажите HTTPS-адрес сервера, заканчивающийся на /v1/vk."
+            return
+        }
+        if (operation == "turn" && saved.endpoint != rawEndpoint) {
+            messageIsError = true
+            message = "Для проверки используйте сохранённый адрес. После изменения сначала создайте новый набор."
+            return
+        }
+        val requestId = if (retry && saved.pendingRequest.isNotBlank()) saved.pendingRequest
+            else UUID.randomUUID().toString().lowercase()
+        val operationSettings = saved.copy(deviceId = deviceId).let { current ->
+            if (operation == "turn") current else current.copy(
+                pendingRequest = requestId,
+                pendingOperation = operation,
+                pendingEndpoint = rawEndpoint,
+            )
+        }
+        scope.launch {
+            busy = true
+            message = ""
+            messageIsError = false
+            if (operation != "turn") profilesStore.saveProfile(profile.copy(serverVK = operationSettings))
+            val connection = ServerVKConnection(rawEndpoint, profile.password, deviceId, operationSettings.hashList())
+            runCatching {
+                if (operation == "turn") {
+                    check(hashes.isNotEmpty()) { "Сначала создайте хеши этого устройства" }
+                    hashes.forEach { hash -> ServerVKClient.seed(connection, hash) }
+                    "Проверено хешей: ${hashes.size} из 4. Сервер выдал TURN для каждого. Передачу трафика проверяет подключение VPN."
+                } else {
+                    val reply = ServerVKClient.request(connection, operation, requestId)
+                    check(reply.hashes.isNotEmpty() && reply.hashes.size <= 4) { "Сервер вернул неверный набор хешей" }
+                    val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено")
+                    check(latest.password == profile.password && latest.serverVK.pendingRequest == requestId) {
+                        "Настройки подключения изменились; ответ не применён"
+                    }
+                    val updated = latest.serverVK.copy(
+                        endpoint = rawEndpoint,
+                        enabled = true,
+                        hashes = reply.hashes.joinToString(","),
+                        deviceId = deviceId,
+                        pendingRequest = "",
+                        pendingOperation = "",
+                        pendingEndpoint = "",
+                    )
+                    profilesStore.saveProfile(latest.copy(serverVK = updated))
+                    if (reply.hashes.size == 4) {
+                        "Набор из 4 хешей ${if (operation == "replace") "обновлён" else "готов"}. Он будет использован при следующем подключении."
+                    } else {
+                        "Сохранено ${reply.hashes.size} из 4. Нажмите «Дополнить до 4 хешей»."
+                    }
+                }
+            }.onSuccess { message = it }.onFailure { error ->
+                messageIsError = true
+                message = error.message ?: "VK сервера недоступен. Старые хеши сохранены."
+            }
+            busy = false
+        }
+    }
+
+    ShadowLinkDetailFrame("VK сервера", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLCard {
+                Text("Cookies VK остаются на сервере", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Этот телефон получает собственные 4 хеша и временные TURN-данные. Вход пользователя в VK не требуется.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            SLSectionTitle("Сервер", modifier = Modifier.padding(start = 0.dp))
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                ShadowLabeledFormField(
+                    "HTTPS-адрес VK сервера",
+                    endpoint,
+                    { endpoint = it },
+                    emptyHint = "https://сервер:8443/v1/vk",
+                )
+            }
+            SLSectionTitle("Хеши устройства", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("VK сервера для подключения", fontWeight = FontWeight.Medium)
+                        Text(
+                            if (saved.enabled) "Включено" else "Выключено",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = saved.enabled,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                profilesStore.saveProfile(profile.copy(serverVK = saved.copy(enabled = enabled, deviceId = deviceId)))
+                            }
+                        },
+                        enabled = !busy && hashes.isNotEmpty(),
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Сохранено хешей: ${hashes.size} из 4", modifier = Modifier.padding(vertical = 8.dp))
+            }
+            SLPrimaryButton(
+                title = when {
+                    busy -> "Связываемся с сервером…"
+                    hashes.size == 4 -> "Пересоздать мои хеши"
+                    hashes.isNotEmpty() -> "Дополнить до 4 хешей"
+                    else -> "Создать мои хеши"
+                },
+                enabled = !busy && !hasPending,
+                onClick = {
+                    if (hashes.size == 4) confirmReplace = true else runOperation("create")
+                },
+            )
+            androidx.compose.material3.OutlinedButton(
+                onClick = { runOperation("turn") },
+                enabled = !busy && hashes.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) { Text("Проверить все ${hashes.size} из 4") }
+            if (hasPending) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = { runOperation(saved.pendingOperation.ifBlank { "create" }, retry = true) },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Проверить предыдущую операцию") }
+                androidx.compose.material3.TextButton(
+                    onClick = { confirmNewAttempt = true },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Разрешить новую попытку") }
+            }
+            if (message.isNotBlank()) {
+                Text(
+                    message,
+                    color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            }
+            Text(
+                "Личные VK-хеши хранятся отдельно. Новый набор применяется при следующем подключении и не отключает работающий VPN. Хеши других устройств не меняются.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (confirmReplace) {
+        SLConfirmationDialog(
+            title = "Пересоздать хеши этого телефона?",
+            message = "Сервер создаст 4 новых хеша. Старый набор сохранится до успешной проверки всех четырёх. Работающий VPN не отключится.",
+            confirmTitle = "Пересоздать",
+            onDismiss = { confirmReplace = false },
+            onConfirm = { confirmReplace = false; runOperation("replace") },
+        )
+    }
+    if (confirmNewAttempt) {
+        SLConfirmationDialog(
+            title = "Начать отдельную попытку?",
+            message = "Предыдущий звонок мог быть создан, даже если ответ потерялся. Новая попытка может создать ещё один; автоматически это не выполняется.",
+            confirmTitle = "Новая попытка",
+            onDismiss = { confirmNewAttempt = false },
+            onConfirm = {
+                confirmNewAttempt = false
+                scope.launch {
+                    val latest = profilesStore.getProfileOnce(profile.id) ?: return@launch
+                    profilesStore.saveProfile(latest.copy(serverVK = latest.serverVK.copy(
+                        pendingRequest = "", pendingOperation = "", pendingEndpoint = "",
+                    )))
+                    messageIsError = false
+                    message = "Можно начать новую попытку. Сохранённые хеши не изменены."
+                }
+            },
+        )
+    }
+}
+
+@Composable
 private fun ShadowLatencyComparisonScreen(
     settingsStore: SettingsStore,
     profiles: List<ConnectionProfile>,
@@ -1130,7 +1400,7 @@ private fun ShadowLatencyComparisonScreen(
 
     fun check(profile: ConnectionProfile, finished: (() -> Unit)? = null) {
         if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
-        val hashes = if (profile.useGlobalHashes) globalHashes.ifBlank { profile.vkHashes } else profile.vkHashes
+        val hashes = profile.effectiveVkHashes(globalHashes)
         TunnelManager.scope.launch {
             com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
             withContext(Dispatchers.Main) { finished?.invoke() }
@@ -1177,7 +1447,7 @@ private fun ShadowLatencyComparisonScreen(
                     checkingAll = true
                     TunnelManager.scope.launch {
                         profiles.forEach { profile ->
-                            val hashes = if (profile.useGlobalHashes) globalHashes.ifBlank { profile.vkHashes } else profile.vkHashes
+                            val hashes = profile.effectiveVkHashes(globalHashes)
                             com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
                         }
                         withContext(Dispatchers.Main) { checkingAll = false }

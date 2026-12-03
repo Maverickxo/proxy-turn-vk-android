@@ -5,10 +5,16 @@ package com.wdtt.client
  * Keep this gate beside the model so the home screen and future entry points
  * cannot disagree about whether the Connect action is available.
  */
+fun ConnectionProfile.effectiveVkHashes(globalVkHashes: String): String = when {
+    serverVK.enabled && serverVK.hashList().isNotEmpty() -> serverVK.hashes
+    useGlobalHashes -> globalVkHashes
+    else -> vkHashes
+}
+
 fun ConnectionProfile.connectionValidationIssue(globalVkHashes: String): String? {
     if (PeerAddress.host(peer).isBlank()) return "Укажите адрес сервера."
 
-    val source = if (useGlobalHashes) globalVkHashes else vkHashes
+    val source = effectiveVkHashes(globalVkHashes)
     val hashes = source
         .split(Regex("[,;\\s]+"))
         .map(String::trim)

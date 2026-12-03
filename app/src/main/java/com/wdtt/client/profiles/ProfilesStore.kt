@@ -31,6 +31,25 @@ enum class VKAuthorizationMode(val storedValue: String) {
     }
 }
 
+/**
+ * Where this profile gets its VK call hashes.  Keep this separate from
+ * [VKAuthorizationMode]: the source selects the calls, while authorization
+ * selects how the client joins them.
+ */
+enum class VKHashSource(val storedValue: String) {
+    UNSPECIFIED(""),
+    PROVIDED("provided"),
+    PERSONAL("personal");
+
+    companion object {
+        fun fromStored(value: String?): VKHashSource = when (value?.trim()?.lowercase()) {
+            "provided", "server" -> PROVIDED
+            "personal" -> PERSONAL
+            else -> UNSPECIFIED
+        }
+    }
+}
+
 data class ConnectionProfile(
     val id: String,
     val name: String,
@@ -55,6 +74,12 @@ data class ConnectionProfile(
     val managedConfigRevision: Int = 0,
     /** VK hash source is independent; this only selects how the call is joined. */
     val vkAuthorizationMode: VKAuthorizationMode = VKAuthorizationMode.AUTOMATIC,
+    /** Managed server choice: ready hashes or hashes created by this user. */
+    val vkHashSource: VKHashSource = VKHashSource.UNSPECIFIED,
+    /** Personal hashes survive switching temporarily back to server-provided hashes. */
+    val personalVkHashes: String = "",
+    /** Device-bound broker settings. Never exported or copied to another profile. */
+    val serverVK: ServerVKSettings = ServerVKSettings(),
 )
 
 data class ProfileGroup(
@@ -102,6 +127,9 @@ class ProfilesStore(context: Context) {
         private fun managedSubIdKey(id: String) = stringPreferencesKey("profile_managed_sub_id_$id")
         private fun managedConfigRevisionKey(id: String) = intPreferencesKey("profile_managed_config_revision_$id")
         private fun vkAuthorizationModeKey(id: String) = stringPreferencesKey("profile_vk_authorization_mode_$id")
+        private fun vkHashSourceKey(id: String) = stringPreferencesKey("profile_vk_hash_source_$id")
+        private fun personalVkHashesKey(id: String) = stringPreferencesKey("profile_personal_vk_hashes_$id")
+        private fun serverVKKey(id: String) = stringPreferencesKey("profile_server_vk_$id")
 
         private const val GROUPS_IDS_KEY = "groups_ids"
         private fun groupsIdsKey() = stringPreferencesKey(GROUPS_IDS_KEY)
@@ -152,6 +180,9 @@ class ProfilesStore(context: Context) {
                     prefs[managedSubIdKey(id)] ?: "",
                     prefs[managedConfigRevisionKey(id)] ?: 0,
                     VKAuthorizationMode.fromStored(prefs[vkAuthorizationModeKey(id)]),
+                    VKHashSource.fromStored(prefs[vkHashSourceKey(id)]),
+                    prefs[personalVkHashesKey(id)] ?: "",
+                    ServerVKSettings.fromJson(prefs[serverVKKey(id)]),
                 ))
             }
             list
@@ -403,6 +434,13 @@ class ProfilesStore(context: Context) {
             else prefs[managedSubIdKey(profile.id)] = profile.managedSubId
             prefs[managedConfigRevisionKey(profile.id)] = profile.managedConfigRevision
             prefs[vkAuthorizationModeKey(profile.id)] = profile.vkAuthorizationMode.storedValue
+            if (profile.vkHashSource == VKHashSource.UNSPECIFIED) prefs.remove(vkHashSourceKey(profile.id))
+            else prefs[vkHashSourceKey(profile.id)] = profile.vkHashSource.storedValue
+            if (profile.personalVkHashes.isBlank()) prefs.remove(personalVkHashesKey(profile.id))
+            else prefs[personalVkHashesKey(profile.id)] = profile.personalVkHashes
+            val serverVK = profile.serverVK
+            if (serverVK == ServerVKSettings()) prefs.remove(serverVKKey(profile.id))
+            else prefs[serverVKKey(profile.id)] = serverVK.toJson()
         }
     }
 
@@ -428,6 +466,7 @@ class ProfilesStore(context: Context) {
             groupId = "",
             managedSubId = "",
             managedConfigRevision = 0,
+            serverVK = ServerVKSettings(),
         )
         saveProfile(copy)
         copy
@@ -468,6 +507,9 @@ class ProfilesStore(context: Context) {
             prefs.remove(managedSubIdKey(id))
             prefs.remove(managedConfigRevisionKey(id))
             prefs.remove(vkAuthorizationModeKey(id))
+            prefs.remove(vkHashSourceKey(id))
+            prefs.remove(personalVkHashesKey(id))
+            prefs.remove(serverVKKey(id))
         }
         if (wasCurrent) settings.saveCurrentProfile("", "")
     }
@@ -507,23 +549,33 @@ class ProfilesStore(context: Context) {
     }
 
     suspend fun importProfilesToGroup(groupName: String, profiles: List<ConnectionProfile>, fromSubscription: Boolean = false) = withContext(Dispatchers.IO) {
-        val previousModes = if (fromSubscription) {
+        val previousProfiles = if (fromSubscription) {
             findGroupByName(groupName)?.let { existingGroup ->
                 this@ProfilesStore.profiles.first()
                     .filter { it.groupId == existingGroup.id }
-                    .associate { "${it.peer.trim()}\u0000${it.name.trim()}" to it.vkAuthorizationMode }
+                    .associateBy { "${it.peer.trim()}\u0000${it.name.trim()}" }
             }.orEmpty()
         } else {
             emptyMap()
         }
         val groupId = resolveGroupIdForImport(groupName, fromSubscription)
         for (p in profiles) {
-            val preservedMode = previousModes["${p.peer.trim()}\u0000${p.name.trim()}"]
+            val previous = previousProfiles["${p.peer.trim()}\u0000${p.name.trim()}"]
+                ?: previousProfiles.values.singleOrNull { it.name.trim() == p.name.trim() }
+            val source = p.vkHashSource.takeUnless { it == VKHashSource.UNSPECIFIED }
+                ?: previous?.vkHashSource
+                ?: VKHashSource.UNSPECIFIED
+            val personalHashes = previous?.personalVkHashes.orEmpty()
             saveProfile(
                 p.copy(
                     id = UUID.randomUUID().toString(),
                     groupId = groupId,
-                    vkAuthorizationMode = preservedMode ?: p.vkAuthorizationMode,
+                    vkHashes = if (source == VKHashSource.PERSONAL) personalHashes else p.vkHashes,
+                    useGlobalHashes = if (source == VKHashSource.PERSONAL) false else p.useGlobalHashes,
+                    vkAuthorizationMode = previous?.vkAuthorizationMode ?: p.vkAuthorizationMode,
+                    vkHashSource = source,
+                    personalVkHashes = personalHashes,
+                    serverVK = previous?.serverVK ?: ServerVKSettings(),
                 ),
                 fromSubscriptionSync = fromSubscription,
             )
@@ -580,6 +632,9 @@ class ProfilesStore(context: Context) {
             prefs[managedSubIdKey(id)] ?: "",
             prefs[managedConfigRevisionKey(id)] ?: 0,
             VKAuthorizationMode.fromStored(prefs[vkAuthorizationModeKey(id)]),
+            VKHashSource.fromStored(prefs[vkHashSourceKey(id)]),
+            prefs[personalVkHashesKey(id)] ?: "",
+            ServerVKSettings.fromJson(prefs[serverVKKey(id)]),
         )
     }
 
@@ -636,6 +691,8 @@ class ProfilesStore(context: Context) {
                     put("diagKey", p.diagKey); put("serverWgPort", p.serverWgPort); put("serverRawPort", p.serverRawPort)
                     put("serverDirectPort", p.serverDirectPort)
                     put("vkAuthorizationMode", p.vkAuthorizationMode.storedValue)
+                    put("vkSource", p.vkHashSource.storedValue)
+                    put("personalVkHashes", p.personalVkHashes)
                 })
             } })
             put("subscriptions", JSONArray().apply { subscriptionList.forEach { s ->
@@ -713,6 +770,8 @@ class ProfilesStore(context: Context) {
                     serverWgPort = o.optInt("serverWgPort"), serverRawPort = o.optInt("serverRawPort"), serverDirectPort = o.optInt("serverDirectPort"),
                     // Missing means an old backup/profile and must remain anonymous.
                     vkAuthorizationMode = VKAuthorizationMode.fromStored(o.optString("vkAuthorizationMode", "anonymous")),
+                    vkHashSource = VKHashSource.fromStored(o.optString("vkSource")),
+                    personalVkHashes = o.optString("personalVkHashes"),
                 ))
             }
         }

@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.PlatformTextStyle
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.VKHashSource
+import com.wdtt.client.effectiveVkHashes
 import com.wdtt.client.ProfilesStore
 import android.widget.Toast
 import org.json.JSONObject
@@ -165,7 +167,7 @@ fun ProfilesTab(
         pingJobs[profile.id] = scope.launch {
             try {
                 // Resolve effective hashes: use global if profile says so
-                val effectiveHashes = if (profile.useGlobalHashes) globalHashes.ifEmpty { profile.vkHashes } else profile.vkHashes
+                val effectiveHashes = profile.effectiveVkHashes(globalHashes)
                 val profileWithHashes = profile.copy(vkHashes = effectiveHashes)
                 val result = com.wdtt.client.PingHelper.measurePing(context, profileWithHashes)
                 pingResults[profile.id] = result
@@ -183,7 +185,7 @@ fun ProfilesTab(
     fun checkProfile(profile: ConnectionProfile) {
         diagProfileId = profile.id
         if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
-        val effectiveHashes = if (profile.useGlobalHashes) globalHashes.ifEmpty { profile.vkHashes } else profile.vkHashes
+        val effectiveHashes = profile.effectiveVkHashes(globalHashes)
         // Не rememberCoroutineScope: уход с вкладки не должен обрывать проверку.
         com.wdtt.client.TunnelManager.scope.launch {
             val rtt = com.wdtt.client.ProfileDiagnostics.run(context, profile, effectiveHashes)
@@ -1168,7 +1170,7 @@ fun ProfilesTab(
             draggingList.forEachIndexed { index, profile ->
                 androidx.compose.runtime.key(profile.id) {
                     val isActive = profile.id == currentProfileId
-                    val effectiveHashes = if (profile.useGlobalHashes) globalHashes.ifEmpty { profile.vkHashes } else profile.vkHashes
+                    val effectiveHashes = profile.effectiveVkHashes(globalHashes)
                     val hasIssue = effectiveHashes.isBlank() || profile.password.isBlank()
 
                     val dismissState = rememberDismissState(
@@ -1809,6 +1811,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 peerRaw
             }
             val hashes = uri.getQueryParameter("hashes") ?: ""
+            val vkSource = VKHashSource.fromStored(uri.getQueryParameter("vkSource"))
             val workers = uri.getQueryParameter("workers")?.toIntOrNull() ?: 18
             val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 9000
             val pass = uri.getQueryParameter("pass") ?: ""
@@ -1820,7 +1823,10 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 workersPerHash = workers,
                 listenPort = port,
                 password = pass,
-                diagKey = uri.getQueryParameter("dk").orEmpty().trim()
+                useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
+                diagKey = uri.getQueryParameter("dk").orEmpty().trim(),
+                vkHashSource = vkSource,
+                personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
             )
         } catch (e: Exception) {
             // fallback
@@ -1847,6 +1853,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
             val workers = jsonObj.optInt("workers", jsonObj.optInt("workersPerHash", 18))
             val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
             val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
+            val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
             return ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -1855,7 +1862,10 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 workersPerHash = workers,
                 listenPort = port,
                 password = pass,
-                diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim()
+                useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
+                diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim(),
+                vkHashSource = vkSource,
+                personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
             )
         } catch (e: Exception) {
             // invalid json

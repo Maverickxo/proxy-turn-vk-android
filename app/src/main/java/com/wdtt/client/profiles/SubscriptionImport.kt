@@ -181,6 +181,7 @@ object SubscriptionImport {
         val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
         val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
         val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
+        val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = name,
@@ -191,11 +192,13 @@ object SubscriptionImport {
             password = pass,
             trafficMb = traffic.coerceAtLeast(0.0),
             groupId = "",
-            useGlobalHashes = hashes.isBlank(),
+            useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
             diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim(),
             serverWgPort = jsonObj.optInt("wgPort", 0).takeIf { it in 1..65535 } ?: 0,
             serverRawPort = jsonObj.optInt("rawPort", 0).takeIf { it in 1..65535 } ?: 0,
             serverDirectPort = jsonObj.optInt("directPort", 0).takeIf { it in 1..65535 } ?: 0,
+            vkHashSource = vkSource,
+            personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
         )
     }
 
@@ -217,6 +220,7 @@ object SubscriptionImport {
                 else -> null
             }
             val pass = passKey?.let { qwdttPassword(trimmed, it) }.orEmpty()
+            val vkSource = VKHashSource.fromStored(queryValue(trimmed, "vkSource"))
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -225,13 +229,15 @@ object SubscriptionImport {
                 workersPerHash = workers,
                 listenPort = port,
                 password = pass,
-                useGlobalHashes = hashes.isBlank(),
+                useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
                 diagKey = queryValue(trimmed, "dk").orEmpty().trim(),
                 serverWgPort = queryValue(trimmed, "wg")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                 serverRawPort = (queryValue(trimmed, "raw") ?: queryValue(trimmed, "rawPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                 serverDirectPort = (queryValue(trimmed, "direct") ?: queryValue(trimmed, "directPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                 invitationId = queryValue(trimmed, "invitationID").orEmpty().trim(),
                 guestStatsToken = queryValue(trimmed, "statsToken").orEmpty().trim(),
+                vkHashSource = vkSource,
+                personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
             )
         } catch (_: Exception) {
             null

@@ -36,4 +36,16 @@ class ConnectionProfileValidationTest {
         assertEquals("Проверьте формат ссылок VK.", profile(hashes = "short").connectionValidationIssue(""))
         assertEquals("Укажите пароль подключения.", profile(password = "").connectionValidationIssue(""))
     }
+
+    @Test fun enabledServerVkUsesItsOwnHashes() {
+        val value = profile(hashes = "").copy(
+            serverVK = ServerVKSettings(
+                endpoint = "https://vpn.example:8443/v1/vk",
+                enabled = true,
+                hashes = "serverHashAAAA1234",
+                deviceId = "11111111-1111-4111-8111-111111111111",
+            )
+        )
+        assertNull(value.connectionValidationIssue(""))
+    }
 }

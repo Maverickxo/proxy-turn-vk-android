@@ -168,6 +168,7 @@ class GuestAdminClient(context: Context) {
             val array = data.optJSONArray("hashes")
             if (array != null) for (index in 0 until array.length()) array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
         }.joinToString(",")
+        val vkSource = VKHashSource.fromStored(data.optString("vkSource"))
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = data.optString("name", "Гостевой доступ"),
@@ -176,9 +177,11 @@ class GuestAdminClient(context: Context) {
             workersPerHash = data.optInt("workers", 30),
             listenPort = 9000,
             password = data.optString("password"),
-            useGlobalHashes = hashes.isBlank(),
+            useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
             invitationId = id,
             guestStatsToken = token,
+            vkHashSource = vkSource,
+            personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
         )
     }
 }

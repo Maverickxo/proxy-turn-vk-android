@@ -89,20 +89,31 @@ func main() {
 	if authMode == "account" {
 		authMode = "authorized"
 	}
-	switch authMode {
-	case "authorized":
-		cookieHeader := strings.TrimSpace(os.Getenv("SHADOW_VK_COOKIE_HEADER"))
+	serverVKRaw := strings.TrimSpace(os.Getenv("SHADOW_SERVER_VK_CONFIG"))
+	_ = os.Unsetenv("SHADOW_SERVER_VK_CONFIG")
+	if serverVKRaw != "" {
 		_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
-		if cookieHeader == "" {
-			fmt.Println("VK_COOKIE_REJECTED|missing")
-			return
+		var serverVK proxy.ServerVKConfig
+		if json.Unmarshal([]byte(serverVKRaw), &serverVK) != nil || proxy.SetServerVK(&serverVK) != nil {
+			log.Fatal("shadow core: invalid server VK configuration")
 		}
-		proxy.SetVKCookieAuth(true, cookieHeader, links)
-	case "automatic", "anonymous":
-		_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
-		proxy.SetVKCookieAuth(false, "", nil)
-	default:
-		log.Fatalf("shadow core: invalid -vk-auth mode %q", authMode)
+		links = append([]string(nil), serverVK.Hashes...)
+	} else {
+		switch authMode {
+		case "authorized":
+			cookieHeader := strings.TrimSpace(os.Getenv("SHADOW_VK_COOKIE_HEADER"))
+			_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+			if cookieHeader == "" {
+				fmt.Println("VK_COOKIE_REJECTED|missing")
+				return
+			}
+			proxy.SetVKCookieAuth(true, cookieHeader, links)
+		case "automatic", "anonymous":
+			_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+			proxy.SetVKCookieAuth(false, "", nil)
+		default:
+			log.Fatalf("shadow core: invalid -vk-auth mode %q", authMode)
+		}
 	}
 
 	p := proxy.NewProxy(proxy.Config{
@@ -249,6 +260,10 @@ func sanitizeHashCheckField(value string) string {
 }
 
 func emitVKAuthError(err error) bool {
+	if strings.Contains(strings.ToLower(err.Error()), "сессия vk сервера устарела") {
+		fmt.Println("SERVER_VK_SESSION_EXPIRED")
+		return true
+	}
 	var authRequired *proxy.VKAuthRequiredError
 	if errors.As(err, &authRequired) {
 		fmt.Printf("VK_AUTH_REQUIRED|%s\n", strings.TrimSpace(authRequired.LinkID))

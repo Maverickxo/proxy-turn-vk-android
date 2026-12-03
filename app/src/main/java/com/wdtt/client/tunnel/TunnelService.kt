@@ -113,11 +113,21 @@ class TunnelService : Service() {
                         // a start between those writes (or a stale encrypted password) could
                         // combine credentials from one profile with the address of another.
                         // Keep SettingsStore only as a fallback for the manual, profile-less UI.
-                        val activeProfile = store.currentProfileId.first()
+                        val profilesStore = ProfilesStore(appContext)
+                        var activeProfile = store.currentProfileId.first()
                             .takeIf { it.isNotBlank() }
-                            ?.let { ProfilesStore(appContext).getProfileOnce(it) }
+                            ?.let { profilesStore.getProfileOnce(it) }
+                        activeProfile = activeProfile?.let { profile ->
+                            refreshManagedProfile(profilesStore, profile)
+                        }
+                        val serverVK = activeProfile?.serverVK?.takeIf {
+                            it.enabled && it.hashList().isNotEmpty() && ServerVKClient.endpoint(it.endpoint) != null &&
+                                runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
+                        }
                         val profileHashes = activeProfile?.let { profile ->
-                            if (profile.useGlobalHashes) {
+                            if (serverVK != null) {
+                                serverVK.hashList().joinToString(",")
+                            } else if (profile.useGlobalHashes) {
                                 store.globalVkHashes.first().ifEmpty { profile.vkHashes }
                             } else {
                                 profile.vkHashes
@@ -223,6 +233,10 @@ class TunnelService : Service() {
                             detailedLogs = store.detailedLogs.first(),
                             diagKey = activeProfile?.diagKey?.takeIf { it.isNotBlank() }
                                 ?: store.diagKey.first(),
+                            deviceId = serverVK?.deviceId.orEmpty(),
+                            serverVkConfigJson = serverVK?.let {
+                                ServerVKConnection(it.endpoint, activeProfile!!.password, it.deviceId, it.hashList()).coreJson()
+                            }.orEmpty(),
                             diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort)
                         )
                         launch(Dispatchers.Main) {
@@ -270,14 +284,37 @@ class TunnelService : Service() {
             try {
                 val store = SettingsStore(appContext)
                 SettingsStore.awaitMigrations(appContext)
-                val basePeer = store.peer.first()
-                val manualPortsEnabled = store.manualPortsEnabled.first()
+                val profilesStore = ProfilesStore(appContext)
+                var activeProfile = store.currentProfileId.first().takeIf { it.isNotBlank() }
+                    ?.let { profilesStore.getProfileOnce(it) }
+                activeProfile = activeProfile?.let { refreshManagedProfile(profilesStore, it) }
+                val serverVK = activeProfile?.serverVK?.takeIf {
+                    it.enabled && it.hashList().isNotEmpty() && ServerVKClient.endpoint(it.endpoint) != null &&
+                        runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
+                }
+                val basePeer = activeProfile?.peer ?: store.peer.first()
+                val hasManagedProfilePorts = activeProfile?.let {
+                    it.serverWgPort > 0 || it.serverRawPort > 0 || it.serverDirectPort > 0
+                } == true
+                val manualPortsEnabled = hasManagedProfilePorts || store.manualPortsEnabled.first()
                 val connectionModeRestore = SettingsStore.normalizeConnectionMode(store.connectionMode.first())
                 val isRawTunRestore = connectionModeRestore == SettingsStore.CONNECTION_MODE_RAWTUN
-                val serverDtlsPort = if (manualPortsEnabled) store.serverDtlsPort.first() else 56000
+                val serverDtlsPort = when {
+                    hasManagedProfilePorts -> PeerAddress.port(activeProfile!!.peer) ?: 56000
+                    manualPortsEnabled -> store.serverDtlsPort.first()
+                    else -> 56000
+                }
                 val noDtlsEnabled = !isRawTunRestore && store.noDtlsEnabled.first()
-                val serverDirectPort = if (manualPortsEnabled) store.serverDirectPort.first() else 56002
-                val serverRawPort = if (manualPortsEnabled) store.serverRawPort.first() else 56003
+                val serverDirectPort = when {
+                    activeProfile?.serverDirectPort?.let { it > 0 } == true -> activeProfile.serverDirectPort
+                    manualPortsEnabled -> store.serverDirectPort.first()
+                    else -> 56002
+                }
+                val serverRawPort = when {
+                    activeProfile?.serverRawPort?.let { it > 0 } == true -> activeProfile.serverRawPort
+                    manualPortsEnabled -> store.serverRawPort.first()
+                    else -> 56003
+                }
                 val effectiveServerPort = when {
                     isRawTunRestore -> serverRawPort
                     noDtlsEnabled -> serverDirectPort
@@ -288,16 +325,19 @@ class TunnelService : Service() {
                     else PeerAddress.ensurePort(basePeer, effectiveServerPort)
                 val params = TunnelParams(
                     peer = peerWithPort,
-                    vkHashes = store.vkHashes.first(),
+                    vkHashes = activeProfile?.let { profile ->
+                        if (serverVK != null) serverVK.hashList().joinToString(",")
+                        else if (profile.useGlobalHashes) store.globalVkHashes.first().ifEmpty { profile.vkHashes }
+                        else profile.vkHashes
+                    } ?: store.vkHashes.first(),
                     secondaryVkHash = store.secondaryVkHash.first(),
-                    workersPerHash = store.workersPerHash.first(),
-                    port = store.listenPort.first(),
+                    workersPerHash = activeProfile?.workersPerHash ?: store.workersPerHash.first(),
+                    port = activeProfile?.listenPort ?: store.listenPort.first(),
                     sni = store.sni.first(),
-                    connectionPassword = store.connectionPassword.first(),
+                    connectionPassword = activeProfile?.password ?: store.connectionPassword.first(),
                     captchaMode = sanitizeCaptchaMode(store.captchaMode.first()),
                     captchaSolveMethod = store.captchaSolveMethod.first(),
-                    vkAuthMode = store.currentProfileId.first().takeIf { it.isNotBlank() }
-                        ?.let { ProfilesStore(appContext).getProfileOnce(it)?.vkAuthorizationMode?.storedValue }
+                    vkAuthMode = activeProfile?.vkAuthorizationMode?.storedValue
                         ?: VKAuthorizationMode.fromStored(store.vkAuthMode.first()).storedValue,
                     vkAnonPath = SettingsStore.normalizeVkAnonPath(store.vkAnonPath.first()),
                     goDnsArg = store.resolveGoDnsArg(),
@@ -311,8 +351,12 @@ class TunnelService : Service() {
                     turnTransport = store.turnTransport.first(),
                     turnHosts = store.turnHosts.first(),
                     detailedLogs = store.detailedLogs.first(),
-                    diagKey = store.diagKey.first(),
-                    diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort)
+                    diagKey = activeProfile?.diagKey?.takeIf { it.isNotBlank() } ?: store.diagKey.first(),
+                    diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort),
+                    deviceId = serverVK?.deviceId.orEmpty(),
+                    serverVkConfigJson = serverVK?.let {
+                        ServerVKConnection(it.endpoint, activeProfile!!.password, it.deviceId, it.hashList()).coreJson()
+                    }.orEmpty(),
                 )
                 if (params.peer.isNotEmpty() && params.vkHashes.isNotEmpty()) {
                     launch(Dispatchers.Main) {
@@ -347,6 +391,22 @@ class TunnelService : Service() {
 
         TunnelManager.start(this, params, isSwitching = false, forceStart = forceStart)
         startStatsUpdater()
+    }
+
+    /** Refresh managed metadata before the native process sees any hashes. */
+    private suspend fun refreshManagedProfile(
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+    ): ConnectionProfile {
+        if (profile.invitationId.isBlank()) return profile
+        return runCatching {
+            GuestProfileClient.merge(profile, GuestProfileClient.sync(applicationContext, profile)).also { updated ->
+                if (updated != profile) profilesStore.saveProfile(updated)
+            }
+        }.getOrElse { error ->
+            Log.w("GuestProfileClient", "Managed profile sync failed: ${error.message ?: error.javaClass.simpleName}")
+            profile
+        }
     }
 
     /**

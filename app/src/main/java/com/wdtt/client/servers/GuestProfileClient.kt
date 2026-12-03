@@ -1,6 +1,7 @@
 package com.wdtt.client
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -36,6 +37,7 @@ data class ManagedProfileConfig(
     val workers: Int,
     val subId: String,
     val configRevision: Int,
+    val vkHashSource: VKHashSource,
 )
 
 object GuestProfileClient {
@@ -88,6 +90,8 @@ object GuestProfileClient {
                 values.optString(index).trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
         }.joinToString(",")
+        val source = VKHashSource.fromStored(reply.optString("vkSource"))
+        Log.i("GuestProfileClient", "Managed profile synced: source=${source.storedValue.ifBlank { "legacy" }}, hashes=${hashes.split(',').count { it.isNotBlank() }}, revision=${reply.optInt("configRevision")}")
         return ManagedProfileConfig(
             endpointHost = host,
             dtlsPort = dtls,
@@ -96,6 +100,36 @@ object GuestProfileClient {
             workers = reply.optInt("workers", 30).coerceIn(1, 128),
             subId = subId,
             configRevision = reply.optInt("configRevision"),
+            vkHashSource = source,
+        )
+    }
+
+    /**
+     * Applies a managed update without ever treating an empty personal pool as
+     * permission to reuse the previously supplied server hashes.
+     */
+    fun merge(profile: ConnectionProfile, remote: ManagedProfileConfig): ConnectionProfile {
+        val personalHashes = profile.personalVkHashes.ifBlank {
+            profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
+        }
+        val hashes = when (remote.vkHashSource) {
+            VKHashSource.PERSONAL -> personalHashes
+            VKHashSource.PROVIDED -> remote.hashes
+            VKHashSource.UNSPECIFIED -> remote.hashes.ifBlank { profile.vkHashes }
+        }
+        val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
+        return profile.copy(
+            peer = "$host:${remote.dtlsPort}",
+            vkHashes = hashes,
+            useGlobalHashes = if (remote.vkHashSource == VKHashSource.UNSPECIFIED) {
+                profile.useGlobalHashes
+            } else false,
+            workersPerHash = remote.workers,
+            serverRawPort = remote.rawPort.takeIf { it > 0 } ?: profile.serverRawPort,
+            managedSubId = remote.subId,
+            managedConfigRevision = remote.configRevision,
+            vkHashSource = remote.vkHashSource,
+            personalVkHashes = personalHashes,
         )
     }
 

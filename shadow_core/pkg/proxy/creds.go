@@ -986,8 +986,15 @@ const (
 	credCacheModeCookie = "cookie"
 )
 
+func authenticatedCredMode(mode string) bool {
+	return mode == credCacheModeCookie || strings.HasPrefix(mode, "server-vk:")
+}
+
 // credCacheModeNow is the mode a pool created now mints in.
 func credCacheModeNow() string {
+	if mode := serverVKCacheMode(); mode != "" {
+		return mode
+	}
 	if cookieAuthEnabled.Load() {
 		return credCacheModeCookie
 	}
@@ -1577,7 +1584,7 @@ func (cp *credPool) seedSlot(slot int, addr string, creds *TURNCreds) {
 	// while the other slots had both).
 	// 🚫 Not in cookie mode: there the same username sits in several slots
 	// for several relays, each an (identity, relay) quota of its own.
-	if creds != nil && cp.mode != credCacheModeCookie {
+	if creds != nil && !authenticatedCredMode(cp.mode) {
 		for i := range cp.pool {
 			if e := cp.pool[i]; e.creds != nil && e.creds.Username == creds.Username && len(e.creds.Addresses) > 0 {
 				creds.Addresses = dedupeAddrs(append(append([]string{}, creds.Addresses...), e.creds.Addresses...))
@@ -1641,7 +1648,7 @@ func (cp *credPool) seedSlot(slot int, addr string, creds *TURNCreds) {
 			cp.pool[twin] = credPoolEntry{}
 			relayTwins++
 		}
-		if displaced != nil && cp.mode == credCacheModeCookie {
+		if displaced != nil && authenticatedCredMode(cp.mode) {
 			if k, d := cp.candidatesForSlot(slot, creds), cp.candidatesForSlot(slot, displaced.creds); len(k) == 1 && len(d) == 1 && k[0] == d[0] {
 				displaced = nil
 				relayTwins++
@@ -1953,7 +1960,7 @@ func (cp *credPool) loadFromDisk() {
 		// clock nor a mark of the old one's (the user's reviews of 450 and
 		// 459's run 6).
 		lastUsedSaid := said
-		if cp.mode == credCacheModeCookie {
+		if authenticatedCredMode(cp.mode) {
 			lastUsed, availableAt, on = time.Time{}, time.Time{}, nil
 		}
 		for len(cp.pool) <= entry.Slot {
@@ -2011,7 +2018,7 @@ func (cp *credPool) loadFromDisk() {
 	// before the map; entries skipped or dropped above included: the seats
 	// are the relay's, not the entry's) — then applied to every slot by the
 	// relay it dials NOW (the user's review of 450).
-	if cp.mode == credCacheModeCookie {
+	if authenticatedCredMode(cp.mode) {
 		feed := func(relay string, unix int64) {
 			if relay == "" || unix <= 0 {
 				return
@@ -2140,7 +2147,7 @@ func (cp *credPool) saveToDisk() {
 	}
 	// Cookie mode: the relays' quota clocks — a slot in use holds seats NOW on
 	// the relay it dials; clocks older than the cooldown say nothing.
-	if cp.mode == credCacheModeCookie {
+	if authenticatedCredMode(cp.mode) {
 		for slot, entry := range cp.pool {
 			if entry.creds != nil && entry.active > 0 {
 				cp.noteRelayUsedLocked(slot, now)

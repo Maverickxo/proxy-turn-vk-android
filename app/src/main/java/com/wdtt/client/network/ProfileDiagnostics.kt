@@ -35,6 +35,14 @@ object ProfileDiagnostics {
     suspend fun run(context: Context, profile: ConnectionProfile, hashes: String): Long {
         val id = profile.id
         withContext(Dispatchers.Main) { states[id] = DiagnosticsState(requested = true) }
+        if (profile.serverVK.enabled) {
+            finishWithError(
+                id,
+                "Проверка находится в VK сервера",
+                "Откройте подключение → VK сервера → Проверить все хеши. Обычная проверка не получает серверные TURN-реквизиты.",
+            )
+            return -1
+        }
         val cmd = buildCommand(context, profile, hashes)
         if (cmd == null) {
             finishWithError(id, "Нет данных для проверки", "Укажите сервер, пароль и VK-хеш профиля.")

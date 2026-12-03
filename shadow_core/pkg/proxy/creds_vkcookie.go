@@ -106,6 +106,7 @@ var ErrCookieRejected = errors.New("vk cookie rejected: expired/invalid/incomple
 // prior fatal latch + the per-link mint cache — a (re)configure means the app
 // supplied a fresh cookie / changed mode / changed the link set.
 func SetVKCookieAuth(enabled bool, cookieHeader string, links []string) {
+	serverVK.Store(nil)
 	cookieAuthEnabled.Store(enabled)
 	cookieHeaderStore.Store(strings.TrimSpace(cookieHeader))
 	cookieAuthFatal.Store("")
@@ -386,7 +387,13 @@ func cookieCredForSlot(ctx context.Context, slot int, override []string, held []
 func cookieMintCachedLocked(ctx context.Context, linkID, ch string) (*TURNCreds, error) {
 	cc := cookieCache[linkID]
 	if cc == nil || cc.creds == nil || cookieCredStale(cc.creds) {
-		creds, err := getVKCredsViaCookies(ctx, linkID, ch)
+		var creds *TURNCreds
+		var err error
+		if broker := serverVK.Load(); broker != nil {
+			creds, err = serverVKCreds(ctx, broker, linkID)
+		} else {
+			creds, err = getVKCredsViaCookies(ctx, linkID, ch)
+		}
 		if err != nil {
 			return nil, err
 		}

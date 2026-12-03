@@ -483,7 +483,8 @@ object TunnelManager {
 
                 val hashCount = hashList.size.coerceIn(1, SettingsStore.MAX_VK_HASHES)
                 val vkAuthorizationMode = VKAuthorizationMode.fromStored(params.vkAuthMode)
-                val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED
+                val serverVKMode = params.serverVkConfigJson.isNotBlank()
+                val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED || serverVKMode
                 val maxWorkers = if (accountMode) {
                     SettingsStore.VK_ACCOUNT_MAX_WORKERS
                 } else {
@@ -498,6 +499,11 @@ object TunnelManager {
                 // Shadow Link VPN profiles use the protocol core shared with
                 // iOS. RAW/SOCKS stay on the legacy binary during migration.
                 val normalizedMode = SettingsStore.normalizeConnectionMode(params.connectionMode)
+                if (serverVKMode && normalizedMode != SettingsStore.CONNECTION_MODE_VPN) {
+                    updateLog("server_vk_mode", "VK сервера доступен только в режиме VPN", 99, true)
+                    abortStart(isSwitching, "Выберите режим VPN для VK сервера")
+                    return@launch
+                }
                 usingShadowCore = normalizedMode == SettingsStore.CONNECTION_MODE_VPN
                 val binaryName = if (usingShadowCore) "libshadowcore.so" else "libclient.so"
                 val binaryPath = context.applicationInfo.nativeLibraryDir + "/$binaryName"
@@ -522,7 +528,9 @@ object TunnelManager {
                     "-listen", "127.0.0.1:${params.port}"
                 )
 
-                val androidId = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unknown"
+                val androidId = params.deviceId.takeIf { it.isNotBlank() }
+                    ?: android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+                    ?: "unknown"
                 cmd.add("-device-id")
                 cmd.add(androidId)
 
@@ -536,7 +544,7 @@ object TunnelManager {
                 cmd.add("-vk-auth")
                 cmd.add(vkAuthorizationMode.storedValue)
 
-                if (vkAuthorizationMode != VKAuthorizationMode.AUTHORIZED) {
+                if (vkAuthorizationMode != VKAuthorizationMode.AUTHORIZED && !serverVKMode) {
                     cmd.add("-vk-anon-path")
                     cmd.add(params.vkAnonPath)
                     updateLog("vk_anon_path", "[КЛИЕНТ] Режим VK: ${params.vkAnonPath}", 1, false)
@@ -744,7 +752,7 @@ object TunnelManager {
                 // Set LD_LIBRARY_PATH
                 val env = pb.environment()
                 env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-                if (usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED) {
+                if (usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED && !serverVKMode) {
                     val cookieHeader = VkAuthWebViewManager.buildVkCookieHeader()
                     if (!VkCookieHeader.isComplete(cookieHeader)) {
                         updateLog("vk_auth_missing", "Сначала войдите в VK", 99, true)
@@ -758,9 +766,15 @@ object TunnelManager {
                 } else {
                     env.remove("SHADOW_VK_COOKIE_HEADER")
                 }
+                if (usingShadowCore && serverVKMode) {
+                    env["SHADOW_SERVER_VK_CONFIG"] = params.serverVkConfigJson
+                } else {
+                    env.remove("SHADOW_SERVER_VK_CONFIG")
+                }
 
                 process = pb.start()
                 env.remove("SHADOW_VK_COOKIE_HEADER")
+                env.remove("SHADOW_SERVER_VK_CONFIG")
                 processStartedAtMs = System.currentTimeMillis()
                 if (!screenOn) writeGoCommand("SCREEN_OFF")
                 wrapAuthTimeoutCount = 0
@@ -994,6 +1008,14 @@ object TunnelManager {
                         VkAuthWebViewManager.clearVkAuthCookies()
                         val message = "Сессия VK завершена. Войдите в VK повторно"
                         updateLog("vk_cookie_rejected", message, 99, true)
+                        lastFatalError.value = message
+                        failConnectionPipeline(ConnectionStep.VK)
+                        return@forEachLine
+                    }
+
+                    if (lineTrim == "SERVER_VK_SESSION_EXPIRED") {
+                        val message = "Сессия VK сервера устарела. Администратору нужно обновить вход VK на сервере."
+                        updateLog("server_vk_session_expired", message, 99, true)
                         lastFatalError.value = message
                         failConnectionPipeline(ConnectionStep.VK)
                         return@forEachLine
@@ -2648,7 +2670,11 @@ data class TunnelParams(
     /** Ключ диагностики сервера (dk= из ссылки), пусто — нет. */
     val diagKey: String = "",
     /** Порты сервера для проверки: "dtls=56000,direct=56002,raw=56003". */
-    val diagPorts: String = ""
+    val diagPorts: String = "",
+    /** UUID used by both the broker and GETCONF while Server VK is active. */
+    val deviceId: String = "",
+    /** One-shot in-memory JSON for the Go core; never logged or persisted by TunnelManager. */
+    val serverVkConfigJson: String = "",
 ) {
     /** Go поднимает локальный SOCKS5 (userspace WG) вместо Android GoBackend — верно и для socks, и для rawtun. */
     val isSocksMode: Boolean

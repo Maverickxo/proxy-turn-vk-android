@@ -161,6 +161,8 @@ object TunnelManager {
     val trafficCapture = MutableStateFlow(TrafficCaptureState())
     val activeWorkers = MutableStateFlow(0)
     val isReconnecting = MutableStateFlow(false)
+    /** VK source used by the currently established tunnel; empty while disconnected. */
+    val activeVkSource = MutableStateFlow("")
     val connectionPipeline = MutableStateFlow(ConnectionPipelineState())
     /** Проверка соединения через VK (см. ConnectionDiagnostics, go_client/netdiag.go). */
     val diagnostics = MutableStateFlow(DiagnosticsState())
@@ -188,6 +190,7 @@ object TunnelManager {
         running.value = value
         connectedSinceMs.value = if (value) System.currentTimeMillis() else 0L
         if (!value) {
+            activeVkSource.value = ""
             liveStats.value = ShadowLiveStats()
             trafficCapture.value = TrafficCaptureState()
         }
@@ -196,6 +199,7 @@ object TunnelManager {
     /** Публикуем connected только после создания системного туннеля/прокси. */
     private fun markTunnelReady() {
         isConnecting.value = false
+        activeVkSource.value = currentParams?.vkSource.orEmpty()
         markRunning(true)
         restartAttempts = 0
     }
@@ -242,6 +246,17 @@ object TunnelManager {
             }
         }
         resetConnectionPipeline()
+    }
+
+    /** A failure before start() must still be visible and must end the busy state. */
+    fun failStartup(message: String) {
+        val safeMessage = message.trim().ifEmpty { "Не удалось подготовить подключение." }
+        lastFatalError.value = safeMessage
+        stats.value = safeMessage
+        activeVkSource.value = ""
+        isConnecting.value = false
+        isReconnecting.value = false
+        updateLog("startup_prepare_failed", safeMessage, 99, true)
     }
 
     /** Вызывается из настроек при выключении схемы. */
@@ -529,8 +544,7 @@ object TunnelManager {
                 )
 
                 val androidId = params.deviceId.takeIf { it.isNotBlank() }
-                    ?: android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
-                    ?: "unknown"
+                    ?: DeviceIdentity.stableUuid(context)
                 cmd.add("-device-id")
                 cmd.add(androidId)
 
@@ -2652,6 +2666,7 @@ data class TunnelParams(
     val captchaMode: String = "auto", // "auto", "wv" или "rjs"
     val captchaSolveMethod: String = "auto", // "manual" или "auto"
     val vkAuthMode: String = "anonymous", // automatic | anonymous | authorized
+    val vkSource: String = "", // provided | server | personal; displayed, never sent to VK
     val vkAnonPath: String = "vkcalls", // "vkcalls" или "legacy" (только anonymous)
     val goDnsArg: String = "yandex", // yandex/cloudflare/google, doh-*, custom:IP, doh:URL
     val obfsMode: String = "audio", // "audio" or "video"

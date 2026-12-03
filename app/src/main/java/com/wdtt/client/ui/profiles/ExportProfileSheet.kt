@@ -66,6 +66,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.wdtt.client.ConnectionProfile
 import com.wdtt.client.PeerAddress
+import com.wdtt.client.VKHashSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -90,10 +91,19 @@ fun ExportProfileSheet(
     val link = remember(profile, exportPeer) {
         val nameEsc = URLEncoder.encode(profile.name, "UTF-8")
         val peerEsc = URLEncoder.encode(exportPeer, "UTF-8")
-        val hashesEsc = URLEncoder.encode(profile.vkHashes, "UTF-8")
+        val exportedHashes = profile.vkHashes.takeIf {
+            profile.vkHashSource == VKHashSource.PROVIDED || profile.vkHashSource == VKHashSource.UNSPECIFIED
+        }.orEmpty()
+        val hashesEsc = URLEncoder.encode(exportedHashes, "UTF-8")
         val passEsc = URLEncoder.encode(profile.password, "UTF-8")
         val dkPart = if (profile.diagKey.isNotBlank()) "&dk=" + URLEncoder.encode(profile.diagKey, "UTF-8") else ""
-        "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}&pass=$passEsc$dkPart"
+        val sourcePart = profile.vkHashSource.storedValue.takeIf(String::isNotBlank)?.let {
+            "&vkSource=" + URLEncoder.encode(it, "UTF-8")
+        }.orEmpty()
+        val serverPart = profile.serverVK.endpoint.takeIf { profile.vkHashSource == VKHashSource.SERVER && it.isNotBlank() }?.let {
+            "&serverVKURL=" + URLEncoder.encode(it, "UTF-8")
+        }.orEmpty()
+        "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart&pass=$passEsc$dkPart"
     }
 
     LaunchedEffect(link) {
@@ -249,12 +259,19 @@ private fun shareText(context: Context, link: String) {
 private fun shareProfileFile(context: Context, profile: ConnectionProfile, exportPeer: String) {
     try {
         val json = JSONObject().apply {
+            val exportedHashes = profile.vkHashes.takeIf {
+                profile.vkHashSource == VKHashSource.PROVIDED || profile.vkHashSource == VKHashSource.UNSPECIFIED
+            }.orEmpty()
             put("name", profile.name)
             put("peer", exportPeer)
-            put("vkHashes", profile.vkHashes)
+            put("vkHashes", exportedHashes)
             put("workersPerHash", profile.workersPerHash)
             put("listenPort", profile.listenPort)
             put("password", profile.password)
+            if (profile.vkHashSource != VKHashSource.UNSPECIFIED) put("vkSource", profile.vkHashSource.storedValue)
+            if (profile.vkHashSource == VKHashSource.SERVER && profile.serverVK.endpoint.isNotBlank()) {
+                put("serverVKURL", profile.serverVK.endpoint)
+            }
             if (profile.diagKey.isNotBlank()) put("diagKey", profile.diagKey)
         }.toString(2)
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }

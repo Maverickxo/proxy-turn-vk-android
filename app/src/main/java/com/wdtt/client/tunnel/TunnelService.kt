@@ -118,20 +118,20 @@ class TunnelService : Service() {
                             .takeIf { it.isNotBlank() }
                             ?.let { profilesStore.getProfileOnce(it) }
                         activeProfile = activeProfile?.let { profile ->
-                            refreshManagedProfile(profilesStore, profile)
+                            ManagedVkPolicyResolver.refresh(appContext, profilesStore, profile)
                         }
+                        val globalHashes = store.globalVkHashes.first()
+                        activeProfile?.connectionValidationIssue(
+                            globalHashes,
+                            managedPolicyAlreadySynced = true,
+                        )?.let { throw IllegalStateException(it) }
                         val serverVK = activeProfile?.serverVK?.takeIf {
-                            it.enabled && it.hashList().isNotEmpty() && ServerVKClient.endpoint(it.endpoint) != null &&
+                            activeProfile?.vkHashSource == VKHashSource.SERVER &&
+                                it.hashList().size == 4 && ServerVKClient.endpoint(it.endpoint) != null &&
                                 runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
                         }
                         val profileHashes = activeProfile?.let { profile ->
-                            if (serverVK != null) {
-                                serverVK.hashList().joinToString(",")
-                            } else if (profile.useGlobalHashes) {
-                                store.globalVkHashes.first().ifEmpty { profile.vkHashes }
-                            } else {
-                                profile.vkHashes
-                            }
+                            profile.effectiveVkHashes(globalHashes)
                         }
                         val basePeer = intent.getStringExtra("peer")?.takeIf { it.isNotEmpty() }
                             ?: activeProfile?.peer
@@ -217,8 +217,12 @@ class TunnelService : Service() {
                             captchaMode = sanitizeCaptchaMode(intent.getStringExtra("captcha_mode")?.takeIf { it.isNotEmpty() } ?: store.captchaMode.first()),
                             captchaSolveMethod = intent.getStringExtra("captcha_solve_method")?.takeIf { it.isNotEmpty() } ?: store.captchaSolveMethod.first(),
                             vkAuthMode = intent.getStringExtra("vk_auth_mode")?.takeIf { it.isNotEmpty() }
-                                ?: activeProfile?.vkAuthorizationMode?.storedValue
-                                ?: VKAuthorizationMode.fromStored(store.vkAuthMode.first()).storedValue,
+                                ?: if (VkSessionStore(this@TunnelService).hasSession()) {
+                                    VKAuthorizationMode.AUTHORIZED.storedValue
+                                } else {
+                                    VKAuthorizationMode.AUTOMATIC.storedValue
+                                },
+                            vkSource = activeProfile?.vkHashSource?.storedValue.orEmpty(),
                             vkAnonPath = vkAnonPath,
                             goDnsArg = goDnsArg,
                             obfsMode = obfsMode,
@@ -248,7 +252,9 @@ class TunnelService : Service() {
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        launch(Dispatchers.Main) { stopTunnel() }
+                        val message = e.message?.takeIf { it.isNotBlank() }
+                            ?: "Не удалось подготовить подключение."
+                        launch(Dispatchers.Main) { failStartup(message) }
                     }
                 }
             }
@@ -287,9 +293,17 @@ class TunnelService : Service() {
                 val profilesStore = ProfilesStore(appContext)
                 var activeProfile = store.currentProfileId.first().takeIf { it.isNotBlank() }
                     ?.let { profilesStore.getProfileOnce(it) }
-                activeProfile = activeProfile?.let { refreshManagedProfile(profilesStore, it) }
+                activeProfile = activeProfile?.let {
+                    ManagedVkPolicyResolver.refresh(appContext, profilesStore, it)
+                }
+                val globalHashes = store.globalVkHashes.first()
+                activeProfile?.connectionValidationIssue(
+                    globalHashes,
+                    managedPolicyAlreadySynced = true,
+                )?.let { throw IllegalStateException(it) }
                 val serverVK = activeProfile?.serverVK?.takeIf {
-                    it.enabled && it.hashList().isNotEmpty() && ServerVKClient.endpoint(it.endpoint) != null &&
+                    activeProfile?.vkHashSource == VKHashSource.SERVER &&
+                        it.hashList().size == 4 && ServerVKClient.endpoint(it.endpoint) != null &&
                         runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
                 }
                 val basePeer = activeProfile?.peer ?: store.peer.first()
@@ -325,11 +339,7 @@ class TunnelService : Service() {
                     else PeerAddress.ensurePort(basePeer, effectiveServerPort)
                 val params = TunnelParams(
                     peer = peerWithPort,
-                    vkHashes = activeProfile?.let { profile ->
-                        if (serverVK != null) serverVK.hashList().joinToString(",")
-                        else if (profile.useGlobalHashes) store.globalVkHashes.first().ifEmpty { profile.vkHashes }
-                        else profile.vkHashes
-                    } ?: store.vkHashes.first(),
+                    vkHashes = activeProfile?.effectiveVkHashes(globalHashes) ?: store.vkHashes.first(),
                     secondaryVkHash = store.secondaryVkHash.first(),
                     workersPerHash = activeProfile?.workersPerHash ?: store.workersPerHash.first(),
                     port = activeProfile?.listenPort ?: store.listenPort.first(),
@@ -337,8 +347,12 @@ class TunnelService : Service() {
                     connectionPassword = activeProfile?.password ?: store.connectionPassword.first(),
                     captchaMode = sanitizeCaptchaMode(store.captchaMode.first()),
                     captchaSolveMethod = store.captchaSolveMethod.first(),
-                    vkAuthMode = activeProfile?.vkAuthorizationMode?.storedValue
-                        ?: VKAuthorizationMode.fromStored(store.vkAuthMode.first()).storedValue,
+                    vkAuthMode = if (VkSessionStore(this@TunnelService).hasSession()) {
+                        VKAuthorizationMode.AUTHORIZED.storedValue
+                    } else {
+                        VKAuthorizationMode.AUTOMATIC.storedValue
+                    },
+                    vkSource = activeProfile?.vkHashSource?.storedValue.orEmpty(),
                     vkAnonPath = SettingsStore.normalizeVkAnonPath(store.vkAnonPath.first()),
                     goDnsArg = store.resolveGoDnsArg(),
                     obfsMode = SettingsStore.normalizeObfsMode(store.obfsMode.first()),
@@ -363,16 +377,14 @@ class TunnelService : Service() {
                         startTunnel(params)
                     }
                 } else {
-                    launch(Dispatchers.Main) {
-                        stopTunnel()
-                    }
+                    launch(Dispatchers.Main) { failStartup("В подключении отсутствуют адрес сервера или VK-хеши.") }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                launch(Dispatchers.Main) {
-                    stopTunnel()
-                }
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Не удалось восстановить подключение."
+                launch(Dispatchers.Main) { failStartup(message) }
             }
         }
     }
@@ -393,20 +405,17 @@ class TunnelService : Service() {
         startStatsUpdater()
     }
 
-    /** Refresh managed metadata before the native process sees any hashes. */
-    private suspend fun refreshManagedProfile(
-        profilesStore: ProfilesStore,
-        profile: ConnectionProfile,
-    ): ConnectionProfile {
-        if (profile.invitationId.isBlank()) return profile
-        return runCatching {
-            GuestProfileClient.merge(profile, GuestProfileClient.sync(applicationContext, profile)).also { updated ->
-                if (updated != profile) profilesStore.saveProfile(updated)
-            }
-        }.getOrElse { error ->
-            Log.w("GuestProfileClient", "Managed profile sync failed: ${error.message ?: error.javaClass.simpleName}")
-            profile
-        }
+    private fun failStartup(message: String) {
+        TunnelManager.failStartup(message)
+        updateJob?.cancel()
+        releaseWakeLock()
+        releaseWifiLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(TUNNEL_NOTIFICATION_ID)
+        TunnelWidgetProvider.updateWidgetState(applicationContext, false, "Ошибка подключения")
+        QuickToggleTileService.requestTileUpdate(applicationContext)
+        AppShortcuts.refreshAsync(applicationContext)
+        stopSelf()
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.wdtt.client
 
 import android.content.Context
+import java.security.MessageDigest
 
 /** The only VK cookies accepted by the native cookie-auth path. */
 internal object VkCookieHeader {
@@ -43,16 +44,98 @@ class VkSessionStore(context: Context) {
 
     fun saveCookieHeader(header: String): Boolean {
         val normalized = VkCookieHeader.fromCookieStrings(listOf(header)) ?: return false
-        prefs.edit().putString(KEY_COOKIE_HEADER, secureStore.encrypt(normalized)).apply()
+        val editor = prefs.edit().putString(KEY_COOKIE_HEADER, secureStore.encrypt(normalized))
+        if (normalized != cookieHeader()) {
+            editor.remove(KEY_CALL_TOKEN)
+                .remove(KEY_CALL_TOKEN_EXPIRY)
+                .remove(KEY_CALL_TOKEN_COOKIE)
+        }
+        editor.apply()
         return true
     }
 
-    fun clear() {
-        prefs.edit().remove(KEY_COOKIE_HEADER).apply()
+    /** A calls.start token is bound to the exact local VK cookie session. */
+    fun validCallToken(nowMillis: Long = System.currentTimeMillis()): String? {
+        val token = secureStore.decrypt(prefs.getString(KEY_CALL_TOKEN, null)).orEmpty()
+        val expiry = prefs.getLong(KEY_CALL_TOKEN_EXPIRY, 0L)
+        val savedCookie = prefs.getString(KEY_CALL_TOKEN_COOKIE, null)
+        val currentCookie = cookieFingerprint(cookieHeader())
+        if (token.isBlank() || expiry - nowMillis <= TOKEN_SAFETY_MILLIS ||
+            currentCookie == null || savedCookie != currentCookie
+        ) {
+            clearCallToken()
+            return null
+        }
+        return token
     }
 
-    private companion object {
+    fun saveCallToken(
+        token: String,
+        expiresIn: String?,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val lifetime = callTokenLifetimeMillis(expiresIn) ?: run {
+            clearCallToken()
+            return false
+        }
+        val cookie = cookieFingerprint(cookieHeader()) ?: run {
+            clearCallToken()
+            return false
+        }
+        if (token.isBlank()) {
+            clearCallToken()
+            return false
+        }
+        prefs.edit()
+            .putString(KEY_CALL_TOKEN, secureStore.encrypt(token))
+            .putLong(KEY_CALL_TOKEN_EXPIRY, nowMillis + lifetime)
+            .putString(KEY_CALL_TOKEN_COOKIE, cookie)
+            .apply()
+        return true
+    }
+
+    fun clearCallToken() {
+        prefs.edit()
+            .remove(KEY_CALL_TOKEN)
+            .remove(KEY_CALL_TOKEN_EXPIRY)
+            .remove(KEY_CALL_TOKEN_COOKIE)
+            .apply()
+    }
+
+    fun clear() {
+        prefs.edit()
+            .remove(KEY_COOKIE_HEADER)
+            .remove(KEY_CALL_TOKEN)
+            .remove(KEY_CALL_TOKEN_EXPIRY)
+            .remove(KEY_CALL_TOKEN_COOKIE)
+            .apply()
+    }
+
+    private fun cookieFingerprint(cookie: String): String? {
+        if (cookie.isBlank()) return null
+        return MessageDigest.getInstance("SHA-256")
+            .digest(cookie.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val MAX_TOKEN_LIFETIME_MILLIS = 86_400_000L
+        private const val TOKEN_SAFETY_MILLIS = 30_000L
         const val PREFS = "vk_session_secure"
         const val KEY_COOKIE_HEADER = "cookie_header_enc"
+        // v2 deliberately invalidates tokens acquired by the old silent HTTP
+        // flow, which VK could accept at OAuth and reject at calls.start.
+        const val KEY_CALL_TOKEN = "call_token_v2_enc"
+        const val KEY_CALL_TOKEN_EXPIRY = "call_token_v2_expiry"
+        const val KEY_CALL_TOKEN_COOKIE = "call_token_v2_cookie"
+
+        internal fun callTokenLifetimeMillis(expiresIn: String?): Long? {
+            val seconds = expiresIn?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+                ?: return null
+            val limitedSeconds = if (seconds == 0.0) 86_400.0 else minOf(seconds, 86_400.0)
+            val millis = (limitedSeconds * 1_000.0).toLong()
+            return millis.takeIf { it > TOKEN_SAFETY_MILLIS }
+                ?.coerceAtMost(MAX_TOKEN_LIFETIME_MILLIS)
+        }
     }
 }

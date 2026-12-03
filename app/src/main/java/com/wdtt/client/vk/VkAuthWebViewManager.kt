@@ -20,6 +20,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.net.http.SslError
@@ -68,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -299,12 +301,17 @@ object VkAuthWebViewManager {
     private val pendingLoginResult = AtomicReference<CompletableDeferred<Result<Unit>>?>(null)
     private val pendingTurnResult = AtomicReference<CompletableDeferred<Result<VkTurnCreds>>?>(null)
     private val pendingTokenResult = AtomicReference<CompletableDeferred<Result<String>>?>(null)
+    private val pendingWebCookieCleanup = AtomicReference<Runnable?>(null)
     var activeActivity: VkAuthActivity? = null
     var pendingIntentToStart: Intent? = null
 
     /** Вход в аккаунт VK без присоединения к звонку (кнопка на главной). */
     suspend fun loginOnly(context: Context): Result<Unit> {
         return authMutex.withLock {
+            // An explicit login is always a fresh login. Keeping the encrypted
+            // cookie/token pair here can make VK accept the form and then send
+            // the following OAuth page back to login once more.
+            clearVkAuthCookiesAndWait()
             val deferred = CompletableDeferred<Result<Unit>>()
             pendingLoginResult.getAndSet(deferred)?.cancel()
 
@@ -785,6 +792,10 @@ object VkAuthWebViewManager {
             return Result.failure(IllegalStateException("Сначала войдите в аккаунт VK"))
         }
         return authMutex.withLock {
+            // Claim the short-lived browser session left by loginOnly(). This
+            // happens before the TOKEN Activity is started, so the LOGIN
+            // Activity cannot delete the cookies during the hand-off.
+            cancelScheduledWebCookieCleanup()
             val deferred = CompletableDeferred<Result<String>>()
             pendingTokenResult.getAndSet(deferred)?.cancel()
 
@@ -839,10 +850,55 @@ object VkAuthWebViewManager {
         clearWebViewCookies()
     }
 
+    /**
+     * A login page must not be loaded until Chromium has actually finished
+     * deleting the previous cookie jar. removeAllCookies without a callback is
+     * asynchronous and can otherwise erase VK's fresh CSRF cookies after the
+     * user has already entered the phone number.
+     */
+    private suspend fun clearVkAuthCookiesAndWait() {
+        cancelScheduledWebCookieCleanup()
+        VkSessionStore(WdttApplication.appContext).clear()
+        withContext(Dispatchers.Main.immediate) {
+            // VK ID keeps the login transaction in DOM storage as well as in
+            // cookies. Reusing the old transaction with a new empty cookie jar
+            // makes the first phone submission return to the same form.
+            WebStorage.getInstance().deleteAllData()
+            suspendCancellableCoroutine { continuation ->
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.removeAllCookies {
+                    cm.flush()
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+            }
+        }
+    }
+
+    /** Keep the just-created browser session briefly for the OAuth/calls step. */
+    internal fun scheduleWebCookieCleanupAfterLogin() {
+        cancelScheduledWebCookieCleanup()
+        val cleanup = object : Runnable {
+            override fun run() {
+                if (!pendingWebCookieCleanup.compareAndSet(this, null)) return
+                clearWebViewCookies()
+            }
+        }
+        pendingWebCookieCleanup.set(cleanup)
+        mainHandler.postDelayed(cleanup, 30_000L)
+    }
+
+    internal fun cancelScheduledWebCookieCleanup() {
+        pendingWebCookieCleanup.getAndSet(null)?.let(mainHandler::removeCallbacks)
+    }
+
+    internal fun hasPendingTokenRequest(): Boolean = pendingTokenResult.get() != null
+
     internal fun clearWebViewCookies() {
         val cm = CookieManager.getInstance()
         cm.removeAllCookies(null)
         cm.flush()
+        mainHandler.post { WebStorage.getInstance().deleteAllData() }
     }
 
     internal fun captureRequiredCookies(): Boolean {
@@ -861,11 +917,24 @@ object VkAuthWebViewManager {
     internal fun restoreRequiredCookiesToWebView() {
         val header = buildVkCookieHeader()
         if (header.isBlank()) return
+        val values = header.split(';').map(String::trim).mapNotNull { item ->
+            val parts = item.split('=', limit = 2)
+            if (parts.size == 2 && parts[1].isNotBlank()) parts[0] to parts[1] else null
+        }.toMap()
+        val remixsid = values["remixsid"] ?: return
+        val p = values["p"] ?: return
         val cm = CookieManager.getInstance()
-        listOf("https://vk.ru/", "https://vk.com/", "https://login.vk.ru/", "https://login.vk.com/")
-            .forEach { url ->
-                header.split(';').map(String::trim).forEach { cookie -> cm.setCookie(url, cookie) }
-            }
+        // The OAuth identity gate lives on login.vk.ru. It needs remixsid as a
+        // parent-domain cookie and p on login.vk.ru; host-only copies do not
+        // authenticate that request. This matches the working iOS client.
+        cm.setCookie(
+            "https://vk.ru/",
+            "remixsid=$remixsid; Domain=.vk.ru; Path=/; Secure; HttpOnly",
+        )
+        cm.setCookie(
+            "https://login.vk.ru/",
+            "p=$p; Domain=.login.vk.ru; Path=/; Secure; HttpOnly",
+        )
         cm.flush()
     }
 
@@ -881,15 +950,10 @@ object VkAuthWebViewManager {
     }
 
     fun oauthTokenStartUrl(): String {
-        val redirect = java.net.URLEncoder.encode("https://oauth.vk.com/blank.html", Charsets.UTF_8.name())
-        return "https://oauth.vk.com/authorize" +
+        return "https://oauth.vk.ru/authorize" +
             "?client_id=6287487" +
-            "&display=mobile" +
-            "&redirect_uri=$redirect" +
-            "&response_type=token" +
-            "&scope=messages" +
-            "&state=wdtt" +
-            "&v=5.199"
+            "&scope=calls" +
+            "&response_type=token"
     }
 
     fun authUserAgent(context: Context, attempt: Int): String {
@@ -938,6 +1002,43 @@ object VkAuthWebViewManager {
                     {childList:true, subtree:true, characterData:true});
             }
             check();
+        })();
+    """
+
+    /**
+     * Shadow Link deliberately uses the browser cookie session. VK may still
+     * advertise app-to-app login inside the page even though that route cannot
+     * provide the cookie pair required by the tunnel engine.
+     */
+    internal const val HIDE_APP_LOGIN_JS = """
+        (function() {
+            if (window.__shadowlink_hide_app_login) return;
+            window.__shadowlink_hide_app_login = true;
+            function hideAppLogin() {
+                try {
+                    var nodes = document.querySelectorAll('button,a,[role="button"]');
+                    for (var i = 0; i < nodes.length; i++) {
+                        var node = nodes[i];
+                        var text = ((node.innerText || node.textContent || '') + '')
+                            .replace(/\s+/g, ' ').trim().toLowerCase();
+                        var appOffer = text.indexOf('через приложение') >= 0 ||
+                            text.indexOf('в приложении') >= 0 ||
+                            text.indexOf('открыть приложение') >= 0;
+                        if (appOffer) {
+                            node.style.setProperty('display', 'none', 'important');
+                            node.setAttribute('aria-hidden', 'true');
+                        }
+                    }
+                } catch (_) {}
+            }
+            hideAppLogin();
+            if (document.documentElement) {
+                new MutationObserver(hideAppLogin).observe(document.documentElement, {
+                    childList: true,
+                    subtree: true,
+                    characterData: true
+                });
+            }
         })();
     """
 
@@ -1015,17 +1116,25 @@ class VkAuthActivity : ComponentActivity() {
     private var autoJoinJob: Job? = null
     private var autoJoinRunId = 0
     private val cookiePollHandler = Handler(Looper.getMainLooper())
+
+    /** Log only origin/path; query and fragment can contain credentials. */
+    private fun safeNavigationLabel(raw: String?): String {
+        val uri = runCatching { Uri.parse(raw.orEmpty()) }.getOrNull()
+        val host = uri?.host.orEmpty().ifBlank { "?" }
+        val path = uri?.path.orEmpty().ifBlank { "/" }
+        return "$host$path"
+    }
+
     private val cookiePoll = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
             if (screenMode == VkAuthScreenMode.LOGIN || awaitingLoginBeforeJoin) {
-                if (VkAuthWebViewManager.captureRequiredCookies()) {
-                    if (screenMode == VkAuthScreenMode.LOGIN) {
-                        completeLogin()
-                        return
-                    }
+                if (screenMode == VkAuthScreenMode.LOGIN) {
+                    checkLoginAndClose(webViewRef?.url)
+                    if (loginHandled) return
+                } else if (VkAuthWebViewManager.captureRequiredCookies()) {
                     checkLoginThenOpenJoin(webViewRef, webViewRef?.url)
-                    return
+                    if (!awaitingLoginBeforeJoin) return
                 }
             }
             cookiePollHandler.postDelayed(this, 1_250L)
@@ -1202,10 +1311,8 @@ class VkAuthActivity : ComponentActivity() {
         awaitingLoginBeforeJoin =
             screenMode == VkAuthScreenMode.JOIN_CALL && !VkAuthWebViewManager.hasVkSessionCookie()
 
-        if (screenMode == VkAuthScreenMode.LOGIN) {
-            // A re-login must not silently reuse plaintext WebView state.
-            VkAuthWebViewManager.clearWebViewCookies()
-        } else {
+        if (screenMode != VkAuthScreenMode.LOGIN) {
+            VkAuthWebViewManager.cancelScheduledWebCookieCleanup()
             // The durable copy is encrypted; expose it to WebView only while this Activity lives.
             VkAuthWebViewManager.restoreRequiredCookiesToWebView()
         }
@@ -1327,6 +1434,10 @@ class VkAuthActivity : ComponentActivity() {
                                         webViewClient = object : WebViewClient() {
                                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                 super.onPageStarted(view, url, favicon)
+                                                VkAuthWebViewManager.logAuth(
+                                                    "VK ${screenMode.name}: start ${safeNavigationLabel(url)}",
+                                                    verbose = true,
+                                                )
                                                 loginRetryInProgress = false
                                                 if (screenMode == VkAuthScreenMode.JOIN_CALL) {
                                                     resetAutoJoinForNewPage(view)
@@ -1336,6 +1447,10 @@ class VkAuthActivity : ComponentActivity() {
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
                                                 super.onPageFinished(view, url)
+                                                VkAuthWebViewManager.logAuth(
+                                                    "VK ${screenMode.name}: finish ${safeNavigationLabel(url)}",
+                                                    verbose = true,
+                                                )
                                                 if (screenMode == VkAuthScreenMode.TOKEN) {
                                                     checkTokenAndClose(url)
                                                     return
@@ -1361,8 +1476,12 @@ class VkAuthActivity : ComponentActivity() {
                                                     return true
                                                 }
                                                 if (screenMode == VkAuthScreenMode.TOKEN) {
-                                                    VkCallHashGenerator.extractAccessToken(url)?.let { token ->
-                                                        VkAuthWebViewManager.notifyTokenSuccess(token)
+                                                    VkCallHashGenerator.extractOAuthToken(url)?.let { result ->
+                                                        VkSessionStore(applicationContext).saveCallToken(
+                                                            result.token,
+                                                            result.expiresIn,
+                                                        )
+                                                        VkAuthWebViewManager.notifyTokenSuccess(result.token)
                                                         finish()
                                                         return true
                                                     }
@@ -1436,11 +1555,12 @@ class VkAuthActivity : ComponentActivity() {
 
     private fun checkTokenAndClose(pageUrl: String?) {
         if (screenMode != VkAuthScreenMode.TOKEN || tokenHandled) return
-        val token = VkCallHashGenerator.extractAccessToken(pageUrl.orEmpty())
-        if (token != null) {
+        val result = VkCallHashGenerator.extractOAuthToken(pageUrl.orEmpty())
+        if (result != null) {
             tokenHandled = true
+            VkSessionStore(applicationContext).saveCallToken(result.token, result.expiresIn)
             VkAuthWebViewManager.logAuth("VK API token получен", verbose = true)
-            VkAuthWebViewManager.notifyTokenSuccess(token)
+            VkAuthWebViewManager.notifyTokenSuccess(result.token)
             finish()
         }
     }
@@ -1449,12 +1569,15 @@ class VkAuthActivity : ComponentActivity() {
 
     private fun isOnVkLoginFlow(pageUrl: String?): Boolean {
         val url = pageUrl.orEmpty().lowercase()
-        return (url.contains("id.vk.com") || url.contains("id.vk.ru")) &&
+        val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+        if (host == "login.vk.com" || host == "login.vk.ru") return true
+        return (host == "id.vk.com" || host == "id.vk.ru") &&
             (url.contains("authorize") || url.contains("login") || url.contains("auth"))
     }
 
     private fun injectLoginErrorWatcher(view: WebView?) {
         view?.evaluateJavascript(VkAuthWebViewManager.LOGIN_ERROR_WATCHER_JS, null)
+        view?.evaluateJavascript(VkAuthWebViewManager.HIDE_APP_LOGIN_JS, null)
     }
 
     private fun maybeRetryLogin(reason: String) {
@@ -1542,6 +1665,10 @@ class VkAuthActivity : ComponentActivity() {
 
     private fun checkLoginAndClose(pageUrl: String?) {
         if (loginHandled || screenMode != VkAuthScreenMode.LOGIN) return
+        // remixsid and p can appear while VK is still finalising the login
+        // redirect. Closing at that moment leaves the next OAuth screen with
+        // a half-finished session and makes the user enter credentials twice.
+        if (pageUrl.isNullOrBlank() || isOnVkLoginFlow(pageUrl)) return
         if (!VkAuthWebViewManager.captureRequiredCookies()) return
         completeLogin()
     }
@@ -1588,7 +1715,22 @@ class VkAuthActivity : ComponentActivity() {
             }
         }
         webViewRef = null
-        VkAuthWebViewManager.clearWebViewCookies()
+        if (
+            screenMode == VkAuthScreenMode.LOGIN &&
+            loginHandled &&
+            !VkAuthWebViewManager.hasPendingTokenRequest()
+        ) {
+            // generateHashes opens the OAuth/calls step immediately after this
+            // Activity. Do not erase its browser session in between; if no
+            // second step follows, the scheduled cleanup removes it shortly.
+            VkAuthWebViewManager.scheduleWebCookieCleanupAfterLogin()
+        } else if (screenMode == VkAuthScreenMode.LOGIN && loginHandled) {
+            // The token request already claimed this session. Its Activity
+            // owns cleanup from now on.
+            VkAuthWebViewManager.cancelScheduledWebCookieCleanup()
+        } else {
+            VkAuthWebViewManager.clearWebViewCookies()
+        }
         super.onDestroy()
         if (VkAuthWebViewManager.activeActivity === this) {
             VkAuthWebViewManager.activeActivity = null

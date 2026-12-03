@@ -71,4 +71,17 @@ class GuestProfileClientTest {
 
         assertEquals("legacyA", updated.vkHashes)
     }
+
+    @Test
+    fun serverSourceNeverReusesSharedOrPersonalHashes() {
+        val updated = GuestProfileClient.merge(
+            profile("sharedA,sharedB", VKHashSource.PROVIDED, "mineA,mineB"),
+            remote("", VKHashSource.SERVER).copy(serverVkUrl = "https://vpn.example:8443/v1/vk"),
+        )
+
+        assertEquals(VKHashSource.SERVER, updated.vkHashSource)
+        assertEquals("", updated.vkHashes)
+        assertEquals("mineA,mineB", updated.personalVkHashes)
+        assertEquals("https://vpn.example:8443/v1/vk", updated.serverVK.endpoint)
+    }
 }

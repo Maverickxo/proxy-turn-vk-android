@@ -22,9 +22,6 @@ data class ServerVKSettings(
     fun hashList(): List<String> = hashes.split(Regex("[,\\s\\n]+"))
         .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
 
-    fun withDeviceId(): ServerVKSettings = if (runCatching { UUID.fromString(deviceId) }.isSuccess) this
-        else copy(deviceId = UUID.randomUUID().toString().lowercase())
-
     fun toJson(): String = JSONObject().apply {
         put("endpoint", endpoint)
         put("enabled", enabled)
@@ -83,6 +80,7 @@ data class ServerVKTurn(
 data class ServerVKReply(
     val ok: Boolean,
     val code: String,
+    val source: VKHashSource,
     val hashes: List<String>,
     val turn: ServerVKTurn?,
 )
@@ -94,6 +92,8 @@ class ServerVKFailure(val code: String) : IllegalStateException(messageFor(code)
             "unauthorized" -> "Сервер не разрешил доступ. Проверьте срок действия, лимит устройств и привязку этого телефона."
             "rate_limited" -> "Слишком частые запросы. Подождите и повторите действие."
             "creation_unconfirmed" -> "Результат создания не подтверждён. Старые хеши сохранены; проверьте предыдущую операцию."
+            "personal_vk_required" -> "Администратор выбрал личный VK. Войдите в свой VK-аккаунт."
+            "invalid_source", "source_changed" -> "Источник VK изменён администратором. Повторите подключение."
             "invalid_endpoint" -> "Укажите HTTPS-адрес, заканчивающийся на /v1/vk."
             "invalid_hash", "hash_not_owned" -> "Этот VK-хеш не принадлежит данному устройству."
             "request_conflict" -> "Код запроса уже использован для другой операции. Начните новую попытку вручную."
@@ -190,7 +190,13 @@ object ServerVKClient {
             }
             ServerVKTurn(username, password, addresses)
         }
-        return ServerVKReply(value.optBoolean("ok"), value.optString("code"), hashes, turn)
+        return ServerVKReply(
+            value.optBoolean("ok"),
+            value.optString("code"),
+            VKHashSource.fromStored(value.optString("vkSource")),
+            hashes,
+            turn,
+        )
     }
 
     private fun readBounded(stream: java.io.InputStream): ByteArray {

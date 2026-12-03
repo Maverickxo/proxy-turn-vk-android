@@ -182,6 +182,7 @@ object SubscriptionImport {
         val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
         val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
         val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
+        val serverVkUrl = jsonObj.optString("serverVKURL").trim()
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = name,
@@ -199,6 +200,7 @@ object SubscriptionImport {
             serverDirectPort = jsonObj.optInt("directPort", 0).takeIf { it in 1..65535 } ?: 0,
             vkHashSource = vkSource,
             personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+            serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
         )
     }
 
@@ -221,6 +223,7 @@ object SubscriptionImport {
             }
             val pass = passKey?.let { qwdttPassword(trimmed, it) }.orEmpty()
             val vkSource = VKHashSource.fromStored(queryValue(trimmed, "vkSource"))
+            val serverVkUrl = queryValue(trimmed, "serverVKURL").orEmpty().trim()
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -238,6 +241,7 @@ object SubscriptionImport {
                 guestStatsToken = queryValue(trimmed, "statsToken").orEmpty().trim(),
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+                serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
             )
         } catch (_: Exception) {
             null

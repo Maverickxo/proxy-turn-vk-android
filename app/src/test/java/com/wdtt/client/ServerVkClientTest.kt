@@ -25,6 +25,13 @@ class ServerVkClientTest {
         assertEquals("203.0.113.1:3478", reply.turn!!.addresses.single())
     }
 
+    @Test
+    fun parsesAuthoritativeServerSource() {
+        val reply = ServerVKClient.parseReply("""{"ok":true,"vkSource":"server"}""")
+
+        assertEquals(VKHashSource.SERVER, reply.source)
+    }
+
     @Test(expected = ServerVKFailure::class)
     fun rejectsDuplicateHashes() {
         ServerVKClient.parseReply("""{"ok":true,"hashes":["hashAAAA","hashAAAA"]}""")

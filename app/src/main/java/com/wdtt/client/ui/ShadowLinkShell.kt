@@ -107,12 +107,15 @@ import com.wdtt.client.TunnelManager
 import com.wdtt.client.TunnelControl
 import com.wdtt.client.MainActivity
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.DeviceIdentity
 import com.wdtt.client.VKHashSource
+import com.wdtt.client.VKAuthorizationMode
 import com.wdtt.client.connectionValidationIssue
 import com.wdtt.client.effectiveVkHashes
 import com.wdtt.client.ProfileGroup
 import com.wdtt.client.ServersStore
 import com.wdtt.client.ManagedVpsAccess
+import com.wdtt.client.ManagedVkPolicyResolver
 import com.wdtt.client.ConnectionRole
 import com.wdtt.client.HashCheckHelper
 import com.wdtt.client.HashCheckResult
@@ -187,6 +190,18 @@ fun ShadowLinkDetailFrame(
     }
 }
 
+private fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
+    "server" -> "VK сервера"
+    "personal" -> "Личный VK"
+    "provided" -> "Готовое подключение"
+    else -> "Не определён"
+}
+
+private fun activeHashSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
+    VKHashSource.PERSONAL.storedValue -> "Личные хеши"
+    else -> "Хеши сервера"
+}
+
 @Composable
 fun ShadowLinkHome(
     settingsStore: SettingsStore,
@@ -200,6 +215,7 @@ fun ShadowLinkHome(
     val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
     val globalVkHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
     val running by TunnelManager.running.collectAsStateWithLifecycle()
+    val activeVkSource by TunnelManager.activeVkSource.collectAsStateWithLifecycle()
     val connecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
     val reconnecting by TunnelManager.isReconnecting.collectAsStateWithLifecycle()
     val fatalError by TunnelManager.lastFatalError.collectAsStateWithLifecycle()
@@ -333,7 +349,7 @@ fun ShadowLinkHome(
             val detail = when {
                 reconnecting -> "Ожидаем восстановления подключения"
                 connecting -> "Устанавливаем связь с сервером"
-                running -> "Доступ без границ"
+                running -> activeHashSourceTitle(activeVkSource)
                 fatalError != null -> "Проверьте сообщение ниже"
                 else -> "Готовы, когда понадобится"
             }
@@ -684,11 +700,16 @@ private fun ShadowLinkConnectionDetail(
                     }
                 })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SLMenuRow("Настройка и проверка VK", "Автоматическая настройка и восстановление", Icons.Outlined.VpnKey, showChevron = true) { configureVk = true }
+                SLMenuRow("Личный VK", "Вход, создание и проверка личных ссылок", Icons.Outlined.VpnKey, showChevron = true) { configureVk = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SLMenuRow(
                     "VK сервера",
-                    if (profile.serverVK.enabled) "Включено · ${profile.serverVK.hashList().size} из 4" else "Без входа пользователя в VK",
+                    when (profile.vkHashSource) {
+                        VKHashSource.SERVER -> "Используется автоматически · ${profile.serverVK.hashList().size} из 4"
+                        VKHashSource.PERSONAL -> "Не используется · выбран личный VK"
+                        VKHashSource.PROVIDED -> "Не используется · готовое подключение"
+                        VKHashSource.UNSPECIFIED -> "Источник ещё не синхронизирован"
+                    },
                     Icons.Outlined.Storage,
                     showChevron = true,
                 ) { configureServerVk = true }
@@ -999,27 +1020,47 @@ private fun ShadowPersonalVkScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
-    val global by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
     val vkPath by settingsStore.vkAnonPath.collectAsStateWithLifecycle(initialValue = "vkcalls")
-    val source = if (profile.useGlobalHashes) global.ifBlank { profile.vkHashes } else profile.vkHashes
-    val hashes = source.split(Regex("[,\\s\\n]+"), limit = 4).map { it.trim() }.filter { it.isNotEmpty() }
-    var results by remember(profile.id) { androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap()) }
+    var effectiveSource by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.vkHashSource) }
+    var personalHashes by remember(profile.id) {
+        androidx.compose.runtime.mutableStateOf(
+            profile.personalVkHashes.ifBlank {
+                profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
+            },
+        )
+    }
+    var policyLoading by remember(profile.id) { androidx.compose.runtime.mutableStateOf(false) }
+    val personalHashList = personalHashes.split(Regex("[,\\s\\n]+"), limit = 4)
+        .map { it.trim() }.filter { it.isNotEmpty() }
+    var personalResults by remember(profile.id) { androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap()) }
     var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
     var messageIsError by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var personalHashToReplace by remember(profile.id) {
+        androidx.compose.runtime.mutableStateOf<Int?>(null)
+    }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
-    val managedProvided = profile.invitationId.isNotBlank() && profile.vkHashSource == VKHashSource.PROVIDED
+    val managedSource = profile.invitationId.isNotBlank() || ServerVKClient.endpoint(profile.serverVK.endpoint) != null
 
-    LaunchedEffect(profile.id, profile.invitationId) {
-        if (profile.invitationId.isBlank()) return@LaunchedEffect
-        runCatching { GuestProfileClient.sync(context, profile) }.onSuccess { remote ->
-            val updated = GuestProfileClient.merge(profile, remote)
+    LaunchedEffect(profile.id, profile.invitationId, profile.serverVK.endpoint, profile.password) {
+        policyLoading = true
+        runCatching {
+            ManagedVkPolicyResolver.refresh(context, profilesStore, profile)
+        }.onSuccess { updated ->
+            effectiveSource = updated.vkHashSource
+            personalHashes = updated.personalVkHashes.ifBlank {
+                updated.vkHashes.takeIf { updated.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
+            }
             if (updated != profile) profilesStore.saveProfile(updated)
+        }.onFailure { error ->
+            messageIsError = true
+            message = error.message ?: "Не удалось обновить выбор VK с сервера"
         }
+        policyLoading = false
     }
 
-    ShadowLinkDetailFrame("Настройка и проверка VK", onBack) {
+    ShadowLinkDetailFrame("Личный VK", onBack) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1027,31 +1068,45 @@ private fun ShadowPersonalVkScreen(
             SLCard {
                 Text(profile.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
+                Text(
+                    "Для подключения выбрано: ${vkSourceTitle(effectiveSource.storedValue)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
-            SLSectionTitle("Подключение через VK", modifier = Modifier.padding(start = 0.dp))
+            SLSectionTitle("Мои VK-ссылки", modifier = Modifier.padding(start = 0.dp))
             SLCard {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.VpnKey, null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Outlined.AccountCircle, null, tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(if (hashes.isEmpty()) "Ссылок пока нет" else "Сохранено ссылок: ${hashes.size} из 4", fontWeight = FontWeight.Medium)
                         Text(
-                            when (profile.vkHashSource) {
-                                VKHashSource.PERSONAL -> "Источник: собственный VK"
-                                VKHashSource.PROVIDED -> "Источник: готовое подключение"
-                                VKHashSource.UNSPECIFIED -> if (profile.useGlobalHashes) "Используется общий список" else "Список этого подключения"
+                            if (personalHashList.isEmpty()) "Личные ссылки ещё не созданы"
+                            else "Личных ссылок: ${personalHashList.size} из 4",
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            if (effectiveSource == VKHashSource.PERSONAL) {
+                                "Сейчас используются для подключения"
+                            } else {
+                                "Сохраняются отдельно и готовы к переключению"
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
-                hashes.forEachIndexed { index, hash ->
+                personalHashList.forEachIndexed { index, hash ->
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val result = results[index + 1]
+                    val result = personalResults[index + 1]
                     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Ссылка ${index + 1}", fontWeight = FontWeight.Medium)
-                        Text(hash.take(12) + if (hash.length > 12) "…" else "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        Text("Личная ссылка ${index + 1}", fontWeight = FontWeight.Medium)
+                        Text(
+                            hash.take(12) + if (hash.length > 12) "…" else "",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         result?.let {
                             Text(
                                 it.message,
@@ -1063,19 +1118,31 @@ private fun ShadowPersonalVkScreen(
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         }
+                        if (result != null && result.status !in setOf("ok", "checking", "solving_captcha")) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { personalHashToReplace = index + 1 },
+                                enabled = !policyLoading && !busy,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    horizontal = 0.dp,
+                                    vertical = 0.dp,
+                                ),
+                            ) {
+                                Text("Пересоздать только эту ссылку")
+                            }
+                        }
                     }
                 }
             }
 
             SLPrimaryButton(
                 title = when {
+                    policyLoading -> "Проверяем выбор…"
                     busy -> "Выполняется…"
-                    managedProvided -> "Выбрано готовое подключение"
-                    !loggedIn -> "Войти в VK"
-                    hashes.size < 4 -> "Создать недостающие ссылки"
-                    else -> "Создать новые ссылки"
+                    !loggedIn -> "Войти в VK и создать личные ссылки"
+                    personalHashList.size < 4 -> "Создать недостающие личные ссылки"
+                    else -> "Пересоздать личные ссылки"
                 },
-                enabled = !busy && !managedProvided,
+                enabled = !policyLoading && !busy,
                 onClick = {
                     scope.launch {
                         busy = true
@@ -1090,24 +1157,40 @@ private fun ShadowPersonalVkScreen(
                             // an anonymous flow or by another VK account. Replace the
                             // whole profile-owned set. A later repair of an incomplete
                             // set only creates the missing links.
-                            val replaceAll = !hadVkSession || hashes.size >= 4
-                            val count = if (replaceAll) 4 else 4 - hashes.size
+                            val replaceAll = !hadVkSession || personalHashList.size >= 4
+                            val count = if (replaceAll) 4 else 4 - personalHashList.size
                             val created = VkCallHashGenerator.generateHashes(context, count).getOrThrow()
                             val updated = if (replaceAll) {
                                 created.distinct().take(4)
                             } else {
-                                (hashes + created).distinct().take(4)
+                                (personalHashList + created).distinct().take(4)
                             }
                             check(updated.size == 4) { "VK создал не все четыре ссылки" }
-                            val personalHashes = updated.joinToString(",")
-                            profilesStore.saveProfile(profile.copy(
-                                vkHashes = personalHashes,
-                                useGlobalHashes = false,
-                                vkHashSource = VKHashSource.PERSONAL,
-                                personalVkHashes = personalHashes,
-                            ))
+                            val newPersonalHashes = updated.joinToString(",")
+                            val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                            val keepManagedSource = managedSource && latest.vkHashSource in setOf(
+                                VKHashSource.SERVER,
+                                VKHashSource.PROVIDED,
+                            )
+                            val savedProfile = if (keepManagedSource) {
+                                latest.copy(personalVkHashes = newPersonalHashes)
+                            } else {
+                                latest.copy(
+                                    vkHashes = newPersonalHashes,
+                                    useGlobalHashes = false,
+                                    vkHashSource = VKHashSource.PERSONAL,
+                                    personalVkHashes = newPersonalHashes,
+                                )
+                            }
+                            profilesStore.saveProfile(savedProfile)
+                            effectiveSource = savedProfile.vkHashSource
+                            personalHashes = newPersonalHashes
                             val successMessage = when {
-                                replaceAll && hashes.isEmpty() -> "VK-хеши созданы"
+                                keepManagedSource && replaceAll && personalHashList.isEmpty() ->
+                                    "Личные VK-хеши созданы и сохранены отдельно"
+                                keepManagedSource && replaceAll -> "Личные VK-хеши обновлены"
+                                keepManagedSource -> "Недостающие личные VK-хеши добавлены"
+                                replaceAll && personalHashList.isEmpty() -> "VK-хеши созданы"
                                 replaceAll -> "VK-хеши обновлены"
                                 else -> "Недостающие VK-хеши добавлены"
                             }
@@ -1121,9 +1204,9 @@ private fun ShadowPersonalVkScreen(
                     }
                 },
             )
-            if (managedProvided) {
+            if (managedSource && effectiveSource != VKHashSource.PERSONAL) {
                 Text(
-                    "Для этого пользователя администратор выбрал готовые VK-ссылки. Чтобы создать личные, сначала переключите пользователя на «Собственный VK» в Maverick.",
+                    "Создание личных ссылок не меняет источник подключения. Сейчас продолжит использоваться «${vkSourceTitle(effectiveSource.storedValue)}», пока администратор не выберет «Личный VK».",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -1133,21 +1216,21 @@ private fun ShadowPersonalVkScreen(
                 onClick = {
                     busy = true
                     scope.launch {
-                        results = HashCheckHelper.checkHashes(
+                        personalResults = HashCheckHelper.checkHashes(
                             context,
-                            hashes.mapIndexed { index, hash -> index + 1 to hash },
+                            personalHashList.mapIndexed { index, hash -> index + 1 to hash },
                             vkAnonPath = vkPath,
-                            authorizationMode = profile.vkAuthorizationMode,
+                            authorizationMode = VKAuthorizationMode.AUTHORIZED,
                         ) { slot, result ->
-                            scope.launch(Dispatchers.Main) { results = results + (slot to result) }
+                            scope.launch(Dispatchers.Main) { personalResults = personalResults + (slot to result) }
                         }
                         busy = false
                     }
                 },
-                enabled = hashes.isNotEmpty() && !busy,
+                enabled = personalHashList.isNotEmpty() && !busy,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
-            ) { Text("Проверить все ссылки") }
+            ) { Text("Проверить личные ссылки") }
             if (message.isNotBlank()) {
                 Text(message, color = if (messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
             }
@@ -1160,6 +1243,70 @@ private fun ShadowPersonalVkScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    personalHashToReplace?.let { slot ->
+        SLConfirmationDialog(
+            title = "Пересоздать личную ссылку $slot?",
+            message = "Будет заменена только ссылка $slot. Остальные личные ссылки не изменятся. Новая ссылка начнёт использоваться при следующем подключении.",
+            confirmTitle = "Пересоздать",
+            onDismiss = { personalHashToReplace = null },
+            onConfirm = {
+                personalHashToReplace = null
+                scope.launch {
+                    busy = true
+                    message = ""
+                    messageIsError = false
+                    runCatching {
+                        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                            VkAuthWebViewManager.loginOnly(context).getOrThrow()
+                        }
+                        check(slot in 1..personalHashList.size) {
+                            "Выбранная личная ссылка больше не существует"
+                        }
+                        val replacement = VkCallHashGenerator.generateHashes(context, 1)
+                            .getOrThrow()
+                            .firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        check(replacement.isNotBlank()) { "VK не создал новую ссылку" }
+                        val otherHashes = personalHashList.filterIndexed { index, _ -> index != slot - 1 }
+                        check(replacement !in otherHashes) { "VK вернул уже существующую ссылку. Повторите попытку." }
+                        val updated = personalHashList.toMutableList().apply {
+                            this[slot - 1] = replacement
+                        }
+                        val newPersonalHashes = updated.joinToString(",")
+                        val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                        val savedProfile = if (latest.vkHashSource == VKHashSource.PERSONAL) {
+                            latest.copy(
+                                vkHashes = newPersonalHashes,
+                                useGlobalHashes = false,
+                                personalVkHashes = newPersonalHashes,
+                            )
+                        } else {
+                            latest.copy(personalVkHashes = newPersonalHashes)
+                        }
+                        profilesStore.saveProfile(savedProfile)
+                        effectiveSource = savedProfile.vkHashSource
+                        personalHashes = newPersonalHashes
+                        val successMessage = "Личная ссылка $slot пересоздана"
+                        personalResults = personalResults + (
+                            slot to HashCheckResult(replacement, "ok", successMessage)
+                        )
+                    }.onFailure { error ->
+                        val errorMessage = error.message ?: "Не удалось пересоздать личную ссылку $slot"
+                        personalResults = personalResults + (
+                            slot to HashCheckResult(
+                                personalHashList.getOrElse(slot - 1) { "" },
+                                "error",
+                                errorMessage,
+                            )
+                        )
+                    }
+                    busy = false
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1169,12 +1316,12 @@ private fun ShadowServerVkScreen(
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val running by TunnelManager.running.collectAsStateWithLifecycle()
+    val activeVkSource by TunnelManager.activeVkSource.collectAsStateWithLifecycle()
     val saved = profile.serverVK
-    val deviceId = remember(profile.id, saved.deviceId) {
-        saved.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
-            ?: UUID.randomUUID().toString().lowercase()
-    }
+    val deviceId = remember(context) { DeviceIdentity.stableUuid(context) }
     val defaultEndpoint = remember(profile.peer) {
         PeerAddress.host(profile.peer).takeIf(String::isNotBlank)?.let { host ->
             val formatted = if (host.contains(':')) "[$host]" else host
@@ -1187,14 +1334,42 @@ private fun ShadowServerVkScreen(
     var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
     var messageIsError by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var serverHashResults by remember(profile.id) {
+        androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap())
+    }
+    var checkingServerHashes by remember { androidx.compose.runtime.mutableStateOf(false) }
     var confirmReplace by remember { androidx.compose.runtime.mutableStateOf(false) }
     var confirmNewAttempt by remember { androidx.compose.runtime.mutableStateOf(false) }
     val hashes = saved.hashList()
     val hasPending = saved.pendingRequest.isNotBlank()
+    val serverPolicyAllowed = profile.vkHashSource == VKHashSource.SERVER ||
+        profile.vkHashSource == VKHashSource.UNSPECIFIED
 
-    LaunchedEffect(profile.id, deviceId) {
+    LaunchedEffect(profile.id) {
+        if (ServerVKClient.endpoint(profile.serverVK.endpoint) != null) {
+            busy = true
+            runCatching {
+                ManagedVkPolicyResolver.refresh(context, profilesStore, profile)
+            }.onFailure { error ->
+                messageIsError = true
+                message = error.message ?: "Не удалось получить выбор VK с сервера"
+            }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(profile.id, deviceId, saved.deviceId) {
         if (saved.deviceId != deviceId) {
-            profilesStore.saveProfile(profile.copy(serverVK = saved.copy(deviceId = deviceId)))
+            // Hash ownership and pending receipts are device-bound. A build-67
+            // random broker UUID must never be reused after identity unification.
+            profilesStore.saveProfile(profile.copy(serverVK = saved.copy(
+                enabled = false,
+                hashes = "",
+                deviceId = deviceId,
+                pendingRequest = "",
+                pendingOperation = "",
+                pendingEndpoint = "",
+            )))
         }
     }
 
@@ -1229,8 +1404,31 @@ private fun ShadowServerVkScreen(
             runCatching {
                 if (operation == "turn") {
                     check(hashes.isNotEmpty()) { "Сначала создайте хеши этого устройства" }
-                    hashes.forEach { hash -> ServerVKClient.seed(connection, hash) }
-                    "Проверено хешей: ${hashes.size} из 4. Сервер выдал TURN для каждого. Передачу трафика проверяет подключение VPN."
+                    checkingServerHashes = true
+                    serverHashResults = emptyMap()
+                    hashes.forEachIndexed { index, hash ->
+                        val slot = index + 1
+                        serverHashResults = serverHashResults + (
+                            slot to HashCheckResult(hash, "checking", "Проверяем TURN-доступ…")
+                        )
+                        runCatching { ServerVKClient.seed(connection, hash) }
+                            .onSuccess {
+                                serverHashResults = serverHashResults + (
+                                    slot to HashCheckResult(hash, "ok", "TURN-доступ получен")
+                                )
+                            }
+                            .onFailure { error ->
+                                serverHashResults = serverHashResults + (
+                                    slot to HashCheckResult(
+                                        hash,
+                                        "error",
+                                        error.message ?: "Не удалось получить TURN-доступ",
+                                    )
+                                )
+                            }
+                    }
+                    checkingServerHashes = false
+                    ""
                 } else {
                     val reply = ServerVKClient.request(connection, operation, requestId)
                     check(reply.hashes.isNotEmpty() && reply.hashes.size <= 4) { "Сервер вернул неверный набор хешей" }
@@ -1248,6 +1446,7 @@ private fun ShadowServerVkScreen(
                         pendingEndpoint = "",
                     )
                     profilesStore.saveProfile(latest.copy(serverVK = updated))
+                    serverHashResults = emptyMap()
                     if (reply.hashes.size == 4) {
                         "Набор из 4 хешей ${if (operation == "replace") "обновлён" else "готов"}. Он будет использован при следующем подключении."
                     } else {
@@ -1255,6 +1454,7 @@ private fun ShadowServerVkScreen(
                     }
                 }
             }.onSuccess { message = it }.onFailure { error ->
+                checkingServerHashes = false
                 messageIsError = true
                 message = error.message ?: "VK сервера недоступен. Старые хеши сохранены."
             }
@@ -1286,27 +1486,76 @@ private fun ShadowServerVkScreen(
             }
             SLSectionTitle("Хеши устройства", modifier = Modifier.padding(start = 0.dp))
             SLCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("VK сервера для подключения", fontWeight = FontWeight.Medium)
-                        Text(
-                            if (saved.enabled) "Включено" else "Выключено",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    androidx.compose.material3.Switch(
-                        checked = saved.enabled,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                profilesStore.saveProfile(profile.copy(serverVK = saved.copy(enabled = enabled, deviceId = deviceId)))
-                            }
+                Text(
+                    if (running) "Сейчас используется: ${vkSourceTitle(activeVkSource)}" else "VPN сейчас не подключён",
+                    color = if (running && activeVkSource == VKHashSource.SERVER.storedValue) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "При следующем подключении: ${vkSourceTitle(profile.vkHashSource.storedValue)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Text("VK сервера для подключения", fontWeight = FontWeight.Medium)
+                    Text(
+                        when {
+                            !serverPolicyAllowed -> "Не используется: администратор выбрал другой источник"
+                            hashes.size == 4 -> "Используется автоматически при подключении"
+                            else -> "Набор будет получен автоматически при подключении"
                         },
-                        enabled = !busy && hashes.isNotEmpty(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("Сохранено хешей: ${hashes.size} из 4", modifier = Modifier.padding(vertical = 8.dp))
+                hashes.forEachIndexed { index, hash ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            "Хеш ${index + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(
+                                hash,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        serverHashResults[index + 1]?.let { result ->
+                            Text(
+                                result.message,
+                                color = when (result.status) {
+                                    "ok" -> MaterialTheme.colorScheme.tertiary
+                                    "checking" -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.error
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (result.status == "ok") FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            }
+            if (!serverPolicyAllowed) {
+                Text(
+                    when (profile.vkHashSource) {
+                        VKHashSource.PERSONAL -> "Администратор выбрал личный VK. Серверный набор сохранён отдельно, но не используется новым подключением."
+                        else -> "Администратор выбрал готовое подключение. Серверный набор сохранён отдельно, но не используется новым подключением."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
             }
             SLPrimaryButton(
                 title = when {
@@ -1315,9 +1564,13 @@ private fun ShadowServerVkScreen(
                     hashes.isNotEmpty() -> "Дополнить до 4 хешей"
                     else -> "Создать мои хеши"
                 },
-                enabled = !busy && !hasPending,
+                enabled = !busy,
                 onClick = {
-                    if (hashes.size == 4) confirmReplace = true else runOperation("create")
+                    when {
+                        hashes.size == 4 -> confirmReplace = true
+                        hasPending -> confirmNewAttempt = true
+                        else -> runOperation("create")
+                    }
                 },
             )
             androidx.compose.material3.OutlinedButton(
@@ -1325,7 +1578,7 @@ private fun ShadowServerVkScreen(
                 enabled = !busy && hashes.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
-            ) { Text("Проверить все ${hashes.size} из 4") }
+            ) { Text(if (checkingServerHashes) "Проверяем…" else "Проверить все ${hashes.size} из 4") }
             if (hasPending) {
                 androidx.compose.material3.OutlinedButton(
                     onClick = { runOperation(saved.pendingOperation.ifBlank { "create" }, retry = true) },
@@ -1360,7 +1613,11 @@ private fun ShadowServerVkScreen(
     if (confirmReplace) {
         SLConfirmationDialog(
             title = "Пересоздать хеши этого телефона?",
-            message = "Сервер создаст 4 новых хеша. Старый набор сохранится до успешной проверки всех четырёх. Работающий VPN не отключится.",
+            message = if (hasPending) {
+                "Есть незавершённая предыдущая операция. Сервер создаст отдельный набор из 4 новых хешей; старый набор сохранится до успешного ответа. Работающий VPN не отключится."
+            } else {
+                "Сервер создаст 4 новых хеша. Старый набор сохранится до успешной проверки всех четырёх. Работающий VPN не отключится."
+            },
             confirmTitle = "Пересоздать",
             onDismiss = { confirmReplace = false },
             onConfirm = { confirmReplace = false; runOperation("replace") },

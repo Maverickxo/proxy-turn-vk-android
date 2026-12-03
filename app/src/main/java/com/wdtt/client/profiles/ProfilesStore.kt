@@ -39,11 +39,13 @@ enum class VKAuthorizationMode(val storedValue: String) {
 enum class VKHashSource(val storedValue: String) {
     UNSPECIFIED(""),
     PROVIDED("provided"),
+    SERVER("server"),
     PERSONAL("personal");
 
     companion object {
         fun fromStored(value: String?): VKHashSource = when (value?.trim()?.lowercase()) {
-            "provided", "server" -> PROVIDED
+            "provided" -> PROVIDED
+            "server" -> SERVER
             "personal" -> PERSONAL
             else -> UNSPECIFIED
         }
@@ -74,7 +76,7 @@ data class ConnectionProfile(
     val managedConfigRevision: Int = 0,
     /** VK hash source is independent; this only selects how the call is joined. */
     val vkAuthorizationMode: VKAuthorizationMode = VKAuthorizationMode.AUTOMATIC,
-    /** Managed server choice: ready hashes or hashes created by this user. */
+    /** Managed server choice: legacy ready hashes, device-owned server pool, or personal VK. */
     val vkHashSource: VKHashSource = VKHashSource.UNSPECIFIED,
     /** Personal hashes survive switching temporarily back to server-provided hashes. */
     val personalVkHashes: String = "",
@@ -685,14 +687,20 @@ class ProfilesStore(context: Context) {
             put("groups", JSONArray().apply { groupList.forEach { g -> put(JSONObject().put("id", g.id).put("name", g.name)) } })
             put("profiles", JSONArray().apply { profileList.forEach { p ->
                 put(JSONObject().apply {
-                    put("id", p.id); put("name", p.name); put("peer", p.peer); put("vkHashes", p.vkHashes)
+                    val exportedHashes = p.vkHashes.takeIf {
+                        p.vkHashSource == VKHashSource.PROVIDED || p.vkHashSource == VKHashSource.UNSPECIFIED
+                    }.orEmpty()
+                    put("id", p.id); put("name", p.name); put("peer", p.peer); put("vkHashes", exportedHashes)
                     put("workers", p.workersPerHash); put("listenPort", p.listenPort); put("password", p.password)
                     put("trafficMb", p.trafficMb); put("groupId", p.groupId); put("useGlobalHashes", p.useGlobalHashes)
                     put("diagKey", p.diagKey); put("serverWgPort", p.serverWgPort); put("serverRawPort", p.serverRawPort)
                     put("serverDirectPort", p.serverDirectPort)
                     put("vkAuthorizationMode", p.vkAuthorizationMode.storedValue)
                     put("vkSource", p.vkHashSource.storedValue)
-                    put("personalVkHashes", p.personalVkHashes)
+                    put("personalVkHashes", "")
+                    if (p.vkHashSource == VKHashSource.SERVER && p.serverVK.endpoint.isNotBlank()) {
+                        put("serverVKURL", p.serverVK.endpoint)
+                    }
                 })
             } })
             put("subscriptions", JSONArray().apply { subscriptionList.forEach { s ->
@@ -772,6 +780,9 @@ class ProfilesStore(context: Context) {
                     vkAuthorizationMode = VKAuthorizationMode.fromStored(o.optString("vkAuthorizationMode", "anonymous")),
                     vkHashSource = VKHashSource.fromStored(o.optString("vkSource")),
                     personalVkHashes = o.optString("personalVkHashes"),
+                    serverVK = ServerVKSettings(
+                        endpoint = o.optString("serverVKURL").takeIf { ServerVKClient.endpoint(it) != null }.orEmpty(),
+                    ),
                 ))
             }
         }

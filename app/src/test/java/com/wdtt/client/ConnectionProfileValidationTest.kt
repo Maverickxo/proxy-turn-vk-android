@@ -48,4 +48,57 @@ class ConnectionProfileValidationTest {
         )
         assertNull(value.connectionValidationIssue(""))
     }
+
+    @Test fun managedServerSourceMayFetchPoolBeforeStart() {
+        val value = profile(hashes = "").copy(
+            vkHashSource = VKHashSource.SERVER,
+            serverVK = ServerVKSettings(endpoint = "https://vpn.example:8443/v1/vk"),
+        )
+
+        assertNull(value.connectionValidationIssue(""))
+    }
+
+    @Test fun staleManagedPersonalStateDoesNotDisableRefresh() {
+        val value = profile(hashes = "").copy(
+            vkHashSource = VKHashSource.PERSONAL,
+            personalVkHashes = "",
+            serverVK = ServerVKSettings(endpoint = "https://vpn.example:8443/v1/vk"),
+        )
+
+        assertNull(value.connectionValidationIssue(""))
+        assertEquals(
+            "Добавьте хотя бы одну ссылку VK.",
+            value.connectionValidationIssue("", managedPolicyAlreadySynced = true),
+        )
+    }
+
+    @Test fun explicitServerSourceIgnoresLegacyEnabledFlag() {
+        val value = profile(hashes = "personalHashAAAA1234").copy(
+            vkHashSource = VKHashSource.SERVER,
+            personalVkHashes = "personalHashAAAA1234",
+            serverVK = ServerVKSettings(
+                endpoint = "https://vpn.example:8443/v1/vk",
+                enabled = false,
+                hashes = "serverHashAAAA1234,serverHashBBBB1234,serverHashCCCC1234,serverHashDDDD1234",
+            ),
+        )
+
+        assertEquals(value.serverVK.hashes, value.effectiveVkHashes("globalHashAAAA1234"))
+        assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+    }
+
+    @Test fun personalSourceNeverFallsBackToCachedServerPool() {
+        val value = profile(hashes = "").copy(
+            vkHashSource = VKHashSource.PERSONAL,
+            personalVkHashes = "personalHashAAAA1234",
+            serverVK = ServerVKSettings(
+                endpoint = "https://vpn.example:8443/v1/vk",
+                enabled = true,
+                hashes = "serverHashAAAA1234,serverHashBBBB1234,serverHashCCCC1234,serverHashDDDD1234",
+            ),
+        )
+
+        assertEquals("personalHashAAAA1234", value.effectiveVkHashes(""))
+        assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+    }
 }

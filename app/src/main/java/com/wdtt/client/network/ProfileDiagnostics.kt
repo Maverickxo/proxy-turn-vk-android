@@ -35,7 +35,7 @@ object ProfileDiagnostics {
     suspend fun run(context: Context, profile: ConnectionProfile, hashes: String): Long {
         val id = profile.id
         withContext(Dispatchers.Main) { states[id] = DiagnosticsState(requested = true) }
-        if (profile.serverVK.enabled) {
+        if (profile.vkHashSource == VKHashSource.SERVER) {
             finishWithError(
                 id,
                 "Проверка находится в VK сервера",
@@ -139,9 +139,7 @@ object ProfileDiagnostics {
         }
         val profileDtlsPort = PeerAddress.port(profile.peer) ?: dtlsPort
 
-        val androidId = android.provider.Settings.Secure.getString(
-            context.contentResolver, android.provider.Settings.Secure.ANDROID_ID,
-        ) ?: "unknown"
+        val deviceId = DeviceIdentity.stableUuid(context)
 
         return buildList {
             add(binary.absolutePath)
@@ -149,7 +147,7 @@ object ProfileDiagnostics {
             addAll(listOf("-peer", peer))
             addAll(listOf("-vk", hashList.take(SettingsStore.MAX_VK_HASHES).joinToString(",")))
             addAll(listOf("-password", profile.password))
-            addAll(listOf("-device-id", androidId))
+            addAll(listOf("-device-id", deviceId))
             addAll(listOf("-mode", if (isRaw) "rawtun" else "vpn"))
             if (noDtls) add("-notls")
             addAll(listOf("-obfs", SettingsStore.normalizeObfsMode(store.obfsMode.first())))

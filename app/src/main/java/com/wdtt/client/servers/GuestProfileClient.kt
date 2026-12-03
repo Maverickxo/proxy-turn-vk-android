@@ -38,6 +38,7 @@ data class ManagedProfileConfig(
     val subId: String,
     val configRevision: Int,
     val vkHashSource: VKHashSource,
+    val serverVkUrl: String = "",
 )
 
 object GuestProfileClient {
@@ -91,6 +92,10 @@ object GuestProfileClient {
             }
         }.joinToString(",")
         val source = VKHashSource.fromStored(reply.optString("vkSource"))
+        val serverVkUrl = reply.optString("serverVKURL").trim()
+        if (serverVkUrl.isNotEmpty()) require(ServerVKClient.endpoint(serverVkUrl) != null) {
+            "Сервер прислал неверный адрес VK"
+        }
         Log.i("GuestProfileClient", "Managed profile synced: source=${source.storedValue.ifBlank { "legacy" }}, hashes=${hashes.split(',').count { it.isNotBlank() }}, revision=${reply.optInt("configRevision")}")
         return ManagedProfileConfig(
             endpointHost = host,
@@ -101,6 +106,7 @@ object GuestProfileClient {
             subId = subId,
             configRevision = reply.optInt("configRevision"),
             vkHashSource = source,
+            serverVkUrl = serverVkUrl,
         )
     }
 
@@ -115,6 +121,7 @@ object GuestProfileClient {
         val hashes = when (remote.vkHashSource) {
             VKHashSource.PERSONAL -> personalHashes
             VKHashSource.PROVIDED -> remote.hashes
+            VKHashSource.SERVER -> ""
             VKHashSource.UNSPECIFIED -> remote.hashes.ifBlank { profile.vkHashes }
         }
         val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
@@ -130,6 +137,9 @@ object GuestProfileClient {
             managedConfigRevision = remote.configRevision,
             vkHashSource = remote.vkHashSource,
             personalVkHashes = personalHashes,
+            serverVK = if (remote.serverVkUrl.isNotBlank()) {
+                profile.serverVK.copy(endpoint = remote.serverVkUrl)
+            } else profile.serverVK,
         )
     }
 

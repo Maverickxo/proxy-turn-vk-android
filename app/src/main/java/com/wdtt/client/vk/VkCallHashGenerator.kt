@@ -1,7 +1,6 @@
 package com.wdtt.client
 
 import android.content.Context
-import android.webkit.WebSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -9,29 +8,56 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.net.URLEncoder
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 object VkCallHashGenerator {
-    private const val VK_CLIENT_ID = "6287487"
-    private const val API_VERSION = "5.199"
-    private const val REDIRECT_URI = "https://oauth.vk.com/blank.html"
+    private const val API_VERSION = "5.276"
+    // api.vk.ru currently answers calls.start with VK code 10 for this flow,
+    // while the same endpoint on api.vk.com is the hand-verified iOS path.
+    private val API_HOSTS = listOf("api.vk.com", "api.vk.ru")
 
     suspend fun generateHashes(context: Context, count: Int = 1): Result<List<String>> = withContext(Dispatchers.IO) {
         if (!VkAuthWebViewManager.hasVkSessionCookie()) {
             return@withContext Result.failure(IllegalStateException("Сначала войдите в аккаунт VK"))
         }
 
-        val token = obtainAccessToken(context)
+        val tokenStore = VkSessionStore(context)
+        val cachedToken = tokenStore.validCallToken()
+        var token = cachedToken ?: obtainAccessToken(context)
             ?: return@withContext Result.failure(
                 IllegalStateException("Не удалось получить токен VK. Перелогиньтесь в аккаунт VK.")
             )
+        var usingCachedToken = cachedToken != null
 
         val hashes = mutableListOf<String>()
         val total = count.coerceIn(1, SettingsStore.MAX_VK_HASHES)
         repeat(total) { index ->
             if (index > 0) delay(2_000)
-            val joinLink = startCall(token)
+            val joinLink = try {
+                startCall(token)
+            } catch (failure: VkCallApiFailure) {
+                if (failure.code == 10) {
+                    // VK uses code 10 for a token/session pair that may still
+                    // look locally valid. Force the next user action through
+                    // one clean WebView login instead of reusing it forever.
+                    VkAuthWebViewManager.clearVkAuthCookies()
+                    throw IllegalStateException(
+                        "Сессия VK требует обновления. Войдите в VK повторно"
+                    )
+                }
+                if (failure.code == 5 || failure.code == 1117) tokenStore.clearCallToken()
+                if (usingCachedToken && index == 0 && (failure.code == 5 || failure.code == 1117)) {
+                    token = obtainAccessToken(context)
+                        ?: return@withContext Result.failure(
+                            IllegalStateException("Сессия VK завершена. Войдите в VK повторно")
+                        )
+                    usingCachedToken = false
+                    startCall(token)
+                } else {
+                    throw failure
+                }
+            }
                 ?: return@withContext Result.failure(
                     IllegalStateException("Не удалось создать звонок VK (${index + 1}/$total)")
                 )
@@ -47,116 +73,76 @@ object VkCallHashGenerator {
     }
 
     private suspend fun obtainAccessToken(context: Context): String? {
-        obtainAccessTokenViaHttp(context)?.let { return it }
+        val store = VkSessionStore(context)
+        store.validCallToken()?.let { return it }
+        // Match the working iOS flow: a new calls permission is granted only
+        // in the visible VK page. Cookie-only HTTP redirects can return a
+        // token that VK later rejects for calls.start.
         return VkAuthWebViewManager.obtainAccessToken(context).getOrNull()
     }
 
-    private data class HttpHop(val token: String? = null, val nextUrl: String? = null)
+    internal data class OAuthToken(val token: String, val expiresIn: String?)
 
-    private fun obtainAccessTokenViaHttp(context: Context): String? {
-        val cookieHeader = VkAuthWebViewManager.buildVkCookieHeader()
-        if (cookieHeader.isBlank()) return null
-
-        val client = OkHttpClient.Builder()
-            .followRedirects(false)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
-        val ua = WebSettings.getDefaultUserAgent(context)
-        var url = buildAuthorizeUrl()
-
-        // Без non-local return из use/let/repeat — иначе ART VerifyError на части устройств.
-        for (step in 0 until 12) {
-            val request = Request.Builder()
-                .url(url)
-                .header("Cookie", cookieHeader)
-                .header("User-Agent", ua)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .get()
-                .build()
-
-            val hop = client.newCall(request).execute().use { response ->
-                parseAuthorizeResponse(response)
-            }
-
-            val token = hop.token
-            if (token != null) return token
-            val next = hop.nextUrl
-            if (next.isNullOrBlank()) return null
-            url = next
-        }
-        return null
-    }
-
-    private fun parseAuthorizeResponse(response: okhttp3.Response): HttpHop {
-        val location = response.header("Location").orEmpty()
-        val fromLocation = extractAccessToken(location)
-        if (fromLocation != null) return HttpHop(token = fromLocation)
-
-        if (location.isNotBlank()) return HttpHop(nextUrl = location)
-        if (!response.isSuccessful) return HttpHop()
-
-        val body = response.body?.string().orEmpty()
-        val href = Regex("""location\.href\s*=\s*["']([^"']+)["']""")
-            .find(body)?.groupValues?.getOrNull(1)
-            .orEmpty()
-        val fromHref = extractAccessToken(href)
-        if (fromHref != null) return HttpHop(token = fromHref)
-
-        val grantUrl = Regex("""(https://login\.vk\.com/\?act=grant_access[^"'\\s<]+)""")
-            .find(body)?.groupValues?.getOrNull(1)
-            ?.replace("&amp;", "&")
-        return HttpHop(nextUrl = grantUrl)
-    }
-
-    private fun buildAuthorizeUrl(): String {
-        val redirect = URLEncoder.encode(REDIRECT_URI, Charsets.UTF_8.name())
-        return "https://oauth.vk.com/authorize" +
-            "?client_id=$VK_CLIENT_ID" +
-            "&display=mobile" +
-            "&redirect_uri=$redirect" +
-            "&response_type=token" +
-            "&scope=messages" +
-            "&state=wdtt" +
-            "&v=$API_VERSION"
-    }
-
-    internal fun extractAccessToken(url: String): String? {
+    internal fun extractOAuthToken(url: String): OAuthToken? {
         if (!url.contains("access_token=")) return null
         val part = when {
             url.contains('#') -> url.substringAfter('#')
             url.contains('?') -> url.substringAfter('?')
             else -> url
         }
-        return part.split('&')
-            .firstOrNull { it.startsWith("access_token=") }
-            ?.substringAfter("access_token=")
-            ?.takeIf { it.isNotBlank() }
+        val values = part.split('&').mapNotNull { item ->
+            val pair = item.split('=', limit = 2)
+            if (pair.size != 2) null else pair[0] to URLDecoder.decode(pair[1], Charsets.UTF_8.name())
+        }.toMap()
+        val token = values["access_token"]?.takeIf(String::isNotBlank) ?: return null
+        return OAuthToken(token, values["expires_in"])
     }
 
-    private fun startCall(accessToken: String): String? {
-        val url = HttpUrl.Builder()
-            .scheme("https")
-            .host("api.vk.ru")
-            .addPathSegments("method/calls.start")
-            .addQueryParameter("access_token", accessToken)
-            .addQueryParameter("v", API_VERSION)
-            .build()
+    internal fun extractAccessToken(url: String): String? = extractOAuthToken(url)?.token
 
+    private fun startCall(accessToken: String): String? {
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
-
-        val body = client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
-            response.body?.string().orEmpty()
+        var transportFailed = false
+        for (host in API_HOSTS) {
+            val url = HttpUrl.Builder()
+                .scheme("https")
+                .host(host)
+                .addPathSegments("method/calls.start")
+                .addQueryParameter("access_token", accessToken)
+                .addQueryParameter("v", API_VERSION)
+                .build()
+            val body = try {
+                client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                    response.body?.string().orEmpty()
+                }
+            } catch (_: Exception) {
+                transportFailed = true
+                continue
+            }
+            if (body.isBlank()) {
+                transportFailed = true
+                continue
+            }
+            val json = runCatching { JSONObject(body) }.getOrElse {
+                throw IllegalStateException("VK вернул неожиданный ответ")
+            }
+            if (json.has("error")) {
+                val err = json.getJSONObject("error")
+                val code = err.optInt("error_code", -1)
+                val detail = err.optString("error_msg", "VK API error")
+                throw VkCallApiFailure(code, detail)
+            }
+            return json.optJSONObject("response")?.optString("join_link")
+                ?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("VK не вернул ссылку на звонок")
         }
-        if (body.isBlank()) return null
-        val json = JSONObject(body)
-        if (json.has("error")) {
-            val err = json.getJSONObject("error")
-            throw IllegalStateException(err.optString("error_msg", "VK API error"))
-        }
-        return json.optJSONObject("response")?.optString("join_link")?.takeIf { it.isNotBlank() }
+        if (transportFailed) throw IllegalStateException("VK не ответил. Канал мог быть создан; повторите позже.")
+        return null
     }
+
+    private class VkCallApiFailure(val code: Int, detail: String) :
+        IllegalStateException("Ошибка VK $code: $detail")
 }

@@ -1,0 +1,123 @@
+package com.wdtt.client
+
+import android.content.Context
+import android.util.Log
+import java.util.UUID
+
+/**
+ * The single reconciliation path for a managed profile.
+ *
+ * Server policy chooses the source.  Android only caches the two independent
+ * pools (server-owned and personal); it must never override the policy with a
+ * second local switch.
+ */
+object ManagedVkPolicyResolver {
+    suspend fun refresh(
+        context: Context,
+        profilesStore: ProfilesStore,
+        original: ConnectionProfile,
+    ): ConnectionProfile {
+        var profile = original
+        var invitationFailure: Throwable? = null
+
+        if (profile.invitationId.isNotBlank()) {
+            runCatching {
+                GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile))
+            }.onSuccess {
+                profile = it
+            }.onFailure {
+                invitationFailure = it
+                Log.w("GuestProfileClient", "Managed profile sync failed: ${it.javaClass.simpleName}")
+            }
+        }
+
+        val endpoint = profile.serverVK.endpoint
+        if (ServerVKClient.endpoint(endpoint) == null) {
+            if (profile.invitationId.isNotBlank() && invitationFailure != null) {
+                throw IllegalStateException("Не удалось обновить настройки подключения с сервера.", invitationFailure)
+            }
+            if (profile != original) profilesStore.saveProfile(profile)
+            return profile
+        }
+
+        val deviceId = DeviceIdentity.stableUuid(context)
+        val current = profile.serverVK.takeIf { it.deviceId == deviceId }
+            ?: profile.serverVK.copy(
+                enabled = false,
+                hashes = "",
+                deviceId = deviceId,
+                pendingRequest = "",
+                pendingOperation = "",
+                pendingEndpoint = "",
+            )
+        val connection = ServerVKConnection(endpoint, profile.password, deviceId, current.hashList())
+        val policy = ServerVKClient.request(connection, "config").source.let {
+            if (it == VKHashSource.UNSPECIFIED) profile.vkHashSource else it
+        }
+
+        val resolved = when (policy) {
+            VKHashSource.SERVER -> {
+                val status = ServerVKClient.request(connection, "status")
+                val hashes = status.hashes.ifEmpty {
+                    val requestId = current.pendingRequest.ifBlank { UUID.randomUUID().toString().lowercase() }
+                    val pending = current.copy(
+                        endpoint = endpoint,
+                        deviceId = deviceId,
+                        pendingRequest = requestId,
+                        pendingOperation = "create",
+                        pendingEndpoint = endpoint,
+                    )
+                    profilesStore.saveProfile(profile.copy(vkHashSource = policy, serverVK = pending))
+                    ServerVKClient.request(
+                        ServerVKConnection(endpoint, profile.password, deviceId, pending.hashList()),
+                        "create",
+                        requestId,
+                    ).hashes
+                }
+                check(hashes.size == 4) { "VK сервера не подготовил 4 хеша устройства" }
+                profile.copy(
+                    vkHashes = "",
+                    useGlobalHashes = false,
+                    vkHashSource = policy,
+                    serverVK = current.copy(
+                        endpoint = endpoint,
+                        // Kept only for backwards-compatible serialization.  Usage
+                        // is derived exclusively from vkHashSource.
+                        enabled = true,
+                        hashes = hashes.joinToString(","),
+                        deviceId = deviceId,
+                        pendingRequest = "",
+                        pendingOperation = "",
+                        pendingEndpoint = "",
+                    ),
+                )
+            }
+            VKHashSource.PERSONAL -> profile.copy(
+                vkHashes = profile.personalVkHashes,
+                useGlobalHashes = false,
+                vkHashSource = policy,
+                serverVK = current.copy(
+                    endpoint = endpoint,
+                    enabled = false,
+                    pendingRequest = "",
+                    pendingOperation = "",
+                    pendingEndpoint = "",
+                ),
+            )
+            VKHashSource.PROVIDED -> profile.copy(
+                vkHashSource = policy,
+                serverVK = current.copy(
+                    endpoint = endpoint,
+                    enabled = false,
+                    pendingRequest = "",
+                    pendingOperation = "",
+                    pendingEndpoint = "",
+                ),
+            )
+            VKHashSource.UNSPECIFIED -> profile.copy(serverVK = current.copy(endpoint = endpoint))
+        }
+
+        if (resolved != original) profilesStore.saveProfile(resolved)
+        return resolved
+    }
+}

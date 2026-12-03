@@ -13,6 +13,7 @@ object TunnelControl {
 
     fun startFromSavedSettings(context: Context) {
         val appContext = context.applicationContext
+        TunnelManager.beginConnecting("Проверяем источник VK…")
         val startIntent = Intent(appContext, TunnelService::class.java).apply {
             action = "START_SAVED"
         }

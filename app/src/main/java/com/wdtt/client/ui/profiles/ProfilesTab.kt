@@ -47,6 +47,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.PlatformTextStyle
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.DeviceIdentity
+import com.wdtt.client.ServerVKClient
+import com.wdtt.client.ServerVKSettings
 import com.wdtt.client.VKHashSource
 import com.wdtt.client.effectiveVkHashes
 import com.wdtt.client.ProfilesStore
@@ -214,10 +217,16 @@ fun ProfilesTab(
                             obj.put("id", p.id)
                             obj.put("name", p.name)
                             obj.put("peer", p.peer)
-                            obj.put("vkHashes", p.vkHashes)
+                            obj.put("vkHashes", p.vkHashes.takeIf {
+                                p.vkHashSource == VKHashSource.PROVIDED || p.vkHashSource == VKHashSource.UNSPECIFIED
+                            }.orEmpty())
                             obj.put("workersPerHash", p.workersPerHash)
                             obj.put("listenPort", p.listenPort)
                             obj.put("password", p.password)
+                            obj.put("vkSource", p.vkHashSource.storedValue)
+                            if (p.vkHashSource == VKHashSource.SERVER && p.serverVK.endpoint.isNotBlank()) {
+                                obj.put("serverVKURL", p.serverVK.endpoint)
+                            }
                             val groupName = groups.find { it.id == p.groupId }?.name ?: ""
                             obj.put("groupName", groupName)
                             jsonArray.put(obj)
@@ -251,10 +260,16 @@ fun ProfilesTab(
                             obj.put("id", p.id)
                             obj.put("name", p.name)
                             obj.put("peer", p.peer)
-                            obj.put("vkHashes", p.vkHashes)
+                            obj.put("vkHashes", p.vkHashes.takeIf {
+                                p.vkHashSource == VKHashSource.PROVIDED || p.vkHashSource == VKHashSource.UNSPECIFIED
+                            }.orEmpty())
                             obj.put("workersPerHash", p.workersPerHash)
                             obj.put("listenPort", p.listenPort)
                             obj.put("password", p.password)
+                            obj.put("vkSource", p.vkHashSource.storedValue)
+                            if (p.vkHashSource == VKHashSource.SERVER && p.serverVK.endpoint.isNotBlank()) {
+                                obj.put("serverVKURL", p.serverVK.endpoint)
+                            }
                             jsonArray.put(obj)
                         }
                         context.contentResolver.openOutputStream(uri)?.use { os ->
@@ -304,6 +319,8 @@ fun ProfilesTab(
                                             val workers = obj.optInt("workersPerHash", 9)
                                             val port = obj.optInt("listenPort", 9000)
                                             val pass = obj.optString("password", "")
+                                            val vkSource = VKHashSource.fromStored(obj.optString("vkSource"))
+                                            val serverVkUrl = obj.optString("serverVKURL").trim()
                                             val groupName = obj.optString("groupName", "")
                                             
                                             val targetGroupId = if (groupName.isNotBlank()) {
@@ -314,7 +331,13 @@ fun ProfilesTab(
                                                 ""
                                             }
                                             
-                                            profilesStore.createProfile(name, peer, vkHashes, workers, port, pass, targetGroupId)
+                                            val created = profilesStore.createProfile(name, peer, vkHashes, workers, port, pass, targetGroupId)
+                                            profilesStore.saveProfile(created.copy(
+                                                vkHashSource = vkSource,
+                                                serverVK = ServerVKSettings(
+                                                    endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty(),
+                                                ),
+                                            ))
                                             importedCount++
                                         }
                                         break
@@ -473,7 +496,7 @@ fun ProfilesTab(
     }
 
     LaunchedEffect(profiles) {
-        val androidId = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unknown"
+        val androidId = DeviceIdentity.stableUuid(context)
         val dtlsPort = if (savedManualPortsEnabled) savedServerDtlsPort else 56000
         while (true) {
             profiles.forEach { profile ->
@@ -719,7 +742,7 @@ fun ProfilesTab(
             destructive = true,
             onDismiss = { unbindTarget = null },
             onConfirm = {
-                        val androidId = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "unknown"
+                        val androidId = DeviceIdentity.stableUuid(context)
                         val deviceIdToSend = if (unbindOnlyCurrent) androidId else ""
                         val dtlsPort = if (savedManualPortsEnabled) savedServerDtlsPort else 56000
                         deviceStatuses = deviceStatuses + (target.id to (deviceStatuses[target.id] ?: ProfileDeviceStatus()).copy(isLoading = true))
@@ -1812,6 +1835,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
             }
             val hashes = uri.getQueryParameter("hashes") ?: ""
             val vkSource = VKHashSource.fromStored(uri.getQueryParameter("vkSource"))
+            val serverVkUrl = uri.getQueryParameter("serverVKURL").orEmpty().trim()
             val workers = uri.getQueryParameter("workers")?.toIntOrNull() ?: 18
             val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 9000
             val pass = uri.getQueryParameter("pass") ?: ""
@@ -1827,6 +1851,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 diagKey = uri.getQueryParameter("dk").orEmpty().trim(),
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+                serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
             )
         } catch (e: Exception) {
             // fallback
@@ -1854,6 +1879,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
             val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
             val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
             val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
+            val serverVkUrl = jsonObj.optString("serverVKURL").trim()
             return ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -1866,6 +1892,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim(),
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+                serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
             )
         } catch (e: Exception) {
             // invalid json

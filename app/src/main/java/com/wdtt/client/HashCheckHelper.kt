@@ -208,10 +208,7 @@ object HashCheckHelper {
             "-vk-anon-path", if (vkAnonPath.equals("legacy", true)) "legacy" else "vkcalls",
             "-go-dns", goDnsArg,
             "-device-id",
-            android.provider.Settings.Secure.getString(
-                context.contentResolver,
-                android.provider.Settings.Secure.ANDROID_ID
-            ) ?: "unknown",
+            DeviceIdentity.stableUuid(context),
         )
         // DNS текущей сети — запасной (и основной для «Операторского»).
         NetworkDns.current(context).takeIf { it.isNotEmpty() }?.let {

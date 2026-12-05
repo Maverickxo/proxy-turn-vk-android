@@ -104,6 +104,7 @@ func handleConn(ctx context.Context, clientConn net.Conn, wgEndpoint string, wgD
 
 	var connDeviceID string
 	var authenticatedPassword string
+	var untrackCredential func()
 
 	// DTLS-клиенты (обратная совместимость): хендшейк перед чтением данных.
 	// Прямые (-notls) клиенты приходят уже как directConn — RTP-obfs AEAD
@@ -176,6 +177,11 @@ func handleConn(ctx context.Context, clientConn net.Conn, wgEndpoint string, wgD
 		} else if valid {
 			connDeviceID = deviceID
 			authenticatedPassword = password
+			// Register as soon as the credential is accepted.  Previously this
+			// happened only after the follow-up READY/config read, leaving a
+			// small window in which an admin revoke could not close this socket.
+			untrackCredential = trackCredentialConnection(authenticatedPassword, connDeviceID, clientConn)
+			defer untrackCredential()
 
 			// Сохраняем БД, так как canConnectAndBind мог внести привязку нового устройства
 			saveDB()
@@ -269,6 +275,9 @@ func handleConn(ctx context.Context, clientConn net.Conn, wgEndpoint string, wgD
 
 		connDeviceID = deviceID
 		authenticatedPassword = password
+		// Track before waiting for READY so a revoke also interrupts this phase.
+		untrackCredential = trackCredentialConnection(authenticatedPassword, connDeviceID, clientConn)
+		defer untrackCredential()
 
 		clientConn.SetReadDeadline(time.Now().Add(5 * time.Minute))
 		n, err = clientConn.Read(buf)
@@ -282,9 +291,6 @@ func handleConn(ctx context.Context, clientConn net.Conn, wgEndpoint string, wgD
 	if authenticatedPassword == "" {
 		return
 	}
-	untrackCredential := trackCredentialConnection(authenticatedPassword, connDeviceID, clientConn)
-	defer untrackCredential()
-
 	if firstStr == "READY" {
 		clientConn.Write([]byte("READY_OK"))
 		clientConn.SetReadDeadline(time.Now().Add(10 * time.Minute))

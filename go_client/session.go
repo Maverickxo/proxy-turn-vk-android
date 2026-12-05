@@ -461,6 +461,12 @@ func RunSession(
 	} else {
 		if authErr := SendAuth(activeConn, deviceID, password); authErr != nil {
 			log.Printf("[ВОРКЕР #%d] Ошибка авторизации: %v", sessionID, authErr)
+			// A revoked/deactivated credential is terminal for this worker.
+			// Returning the error lets WorkerGroup stop instead of retrying the
+			// same denied session forever after an administrator disconnects it.
+			if strings.Contains(authErr.Error(), "FATAL_AUTH") {
+				return false, authErr
+			}
 		}
 	}
 

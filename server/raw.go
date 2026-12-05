@@ -313,6 +313,7 @@ func handleConnRaw(ctx context.Context, clientConn net.Conn, router *rawRouter) 
 	atomic.AddInt64(&totalConns, 1)
 	atomic.AddInt32(&activeConns, 1)
 	defer atomic.AddInt32(&activeConns, -1)
+	var untrackCredential func()
 
 	buf := make([]byte, 1600)
 	if err := clientConn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
@@ -412,6 +413,10 @@ func handleConnRaw(ctx context.Context, clientConn net.Conn, router *rawRouter) 
 			clientConn.Write([]byte("NOCONF"))
 			return
 		}
+		// Register before sending RAWCONF so an administrator revoke can close
+		// the socket even while the client is waiting for its TUN setup.
+		untrackCredential = trackCredentialConnection(password, deviceID, clientConn)
+		defer untrackCredential()
 		if _, err := clientConn.Write([]byte(fmt.Sprintf("RAWCONF:%s|%s|%d", assignedIP, dns, rawMTU))); err != nil {
 			return
 		}
@@ -455,9 +460,9 @@ func handleConnRaw(ctx context.Context, clientConn net.Conn, router *rawRouter) 
 			// Устройство ещё не создано GETCONF_RAW-воркером — подождём следующей попытки.
 			return
 		}
+		untrackCredential = trackCredentialConnection(password, deviceID, clientConn)
+		defer untrackCredential()
 	}
-	untrackCredential := trackCredentialConnection(password, deviceID, clientConn)
-	defer untrackCredential()
 
 	dlWorker := router.register(assignedIP, clientConn, deviceID)
 	defer router.unregister(assignedIP, dlWorker)

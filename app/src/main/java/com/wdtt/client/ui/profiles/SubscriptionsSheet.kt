@@ -1,5 +1,6 @@
 package com.wdtt.client.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -77,15 +80,19 @@ private fun formatSyncTime(ts: Long): String {
 fun AddSubscriptionDialog(
     saving: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (url: String) -> Unit
+    onConfirm: (url: String) -> Unit,
+    errorMessage: String? = null,
 ) {
-    var urlInput by remember { mutableStateOf("") }
+    var urlInput by rememberSaveable { mutableStateOf("") }
 
     SLFullScreenSheet(title = "Новая подписка", onDismiss = { if (!saving) onDismiss() }) {
         SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 2.dp)) {
             SLLabeledField("Адрес подписки", urlInput, { urlInput = it }, placeholder = "https://example.com/sub.json", enabled = !saving)
         }
         Text("Вставьте ссылку — название и профили загрузятся автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+        errorMessage?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+        }
         SLPrimaryButton(if (saving) "Загрузка…" else "Добавить", onClick = { onConfirm(urlInput) }, enabled = !saving && urlInput.isNotBlank())
     }
 }
@@ -242,6 +249,7 @@ fun ShadowSubscriptionsScreen(
     settingsStore: SettingsStore,
     profilesStore: ProfilesStore,
     onBack: () -> Unit,
+    onOpenProfiles: (String) -> Unit = {},
 ) {
     val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -249,8 +257,8 @@ fun ShadowSubscriptionsScreen(
         initialValue = SettingsStore.DEFAULT_SUB_AUTO_REFRESH_HOURS,
     )
     val scope = rememberCoroutineScope()
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var url by remember { mutableStateOf("") }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAddForm by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var refreshingId by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<ProfileSubscription?>(null) }
@@ -258,39 +266,32 @@ fun ShadowSubscriptionsScreen(
     var showRefreshChoices by remember { mutableStateOf(false) }
     val selected = subscriptions.firstOrNull { it.id == selectedId }
 
-    ShadowLinkDetailFrame(if (selected == null) "Подписки" else "Подписка", {
-        if (selected != null) selectedId = null else onBack()
-    }) {
+    LaunchedEffect(selectedId, subscriptions) {
+        if (selectedId != null && subscriptions.none { it.id == selectedId }) selectedId = null
+    }
+
+    fun navigateBack() {
+        if (selectedId != null) selectedId = null else onBack()
+    }
+    BackHandler(enabled = !showAddForm && pendingDelete == null, onBack = ::navigateBack)
+
+    ShadowLinkDetailFrame(if (selected == null) "Подписки" else "Подписка", ::navigateBack) {
         Column(
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (selected == null) {
-                SLSectionTitle("Новая подписка", modifier = Modifier.padding(start = 0.dp))
-                SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
-                    SLFormTextField(url, { url = it }, "https://example.com/sub.json")
-                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !adding && url.isNotBlank()) {
-                            scope.launch {
-                                adding = true
-                                profilesStore.addSubscription(url).fold(
-                                    onSuccess = { url = "" },
-                                    onFailure = { error = it.message ?: "Не удалось добавить подписку" },
-                                )
-                                adding = false
-                            }
-                        }.padding(vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Outlined.AddCircle, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Text(if (adding) "Добавляем…" else "Добавить подписку", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                    }
+                SLCard {
+                    SLMenuRow(
+                        "Добавить подписку",
+                        "Профили по адресу JSON на сервере",
+                        Icons.Outlined.AddCircle,
+                        showChevron = true,
+                    ) { showAddForm = true }
                 }
                 Text(
-                    "Принимается HTTPS JSON qWDTT: profiles/servers, массив профилей, Base64 или одиночная qwdtt://config ссылка.",
+                    "Используется та же форма, что и в меню «Добавить». Рабочие профили сохраняются при ошибке обновления.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -311,6 +312,7 @@ fun ShadowSubscriptionsScreen(
                                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                                     Text(sub.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                                     Text("${subscriptionHost(sub.url)} · профилей: $count", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                    Text("Обновлено: ${formatSyncTime(sub.lastSyncAt)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                                     if (sub.lastSyncError.isNotBlank()) Text("Не удалось обновить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                                 }
                                 Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -380,10 +382,40 @@ fun ShadowSubscriptionsScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
                 }
+                if (count > 0) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onOpenProfiles(selected.groupId) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Открыть полученные профили") }
+                }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showAddForm) {
+        AddSubscriptionDialog(
+            saving = adding,
+            onDismiss = { if (!adding) showAddForm = false },
+            errorMessage = error,
+            onConfirm = { url ->
+                if (adding) return@AddSubscriptionDialog
+                adding = true
+                error = null
+                scope.launch {
+                    profilesStore.addSubscription(url).fold(
+                        onSuccess = { sub ->
+                            showAddForm = false
+                            selectedId = sub.id
+                            error = null
+                        },
+                        onFailure = { cause -> error = cause.message ?: "Не удалось добавить подписку" },
+                    )
+                    adding = false
+                }
+            },
+        )
     }
 
     pendingDelete?.let { sub ->

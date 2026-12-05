@@ -513,8 +513,8 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 	if err != nil {
 		return nil, fmt.Errorf("calls.getSettings: %w", err)
 	}
-	if e := cookieAPIError(settingsResp); e != "" {
-		return nil, fmt.Errorf("calls.getSettings: %s", e)
+	if e := cookieAPIError(settingsResp); e != nil {
+		return nil, fmt.Errorf("calls.getSettings: %w", e)
 	}
 	appKey, _ := cookieRespStr(settingsResp, "response", "settings", "public_key")
 	if appKey == "" {
@@ -530,8 +530,8 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 	if err != nil {
 		return nil, fmt.Errorf("messages.getCallToken: %w", err)
 	}
-	if e := cookieAPIError(callTokResp); e != "" {
-		return nil, fmt.Errorf("messages.getCallToken: %s", e)
+	if e := cookieAPIError(callTokResp); e != nil {
+		return nil, fmt.Errorf("messages.getCallToken: %w", e)
 	}
 	authToken, err := cookieRespStr(callTokResp, "response", "token")
 	if err != nil {
@@ -627,17 +627,28 @@ func cookieRespStr(resp map[string]interface{}, keys ...string) (string, error) 
 }
 
 // cookieAPIError extracts a VK API error ({"error":{"error_code":N,...}}).
-func cookieAPIError(resp map[string]interface{}) string {
+// Codes 5, 18 and 1117 mean that retrying the same cookie cannot recover:
+// the authorization is invalid, the account is unavailable, or the session
+// has been revoked. Preserve ErrCookieRejected through wrapping so bootstrap
+// stops immediately and Android can ask for a clean login instead of spending
+// minutes retrying the same rejected session.
+func cookieAPIError(resp map[string]interface{}) error {
 	errObj, ok := resp["error"].(map[string]interface{})
 	if !ok {
-		return ""
+		return nil
 	}
 	code, _ := errObj["error_code"].(float64)
 	msg, _ := errObj["error_msg"].(string)
 	if code == 0 && msg == "" {
-		return ""
+		return nil
 	}
-	return fmt.Sprintf("error_code=%.0f %s", code, msg)
+	detail := fmt.Sprintf("error_code=%.0f %s", code, msg)
+	switch int(code) {
+	case 5, 18, 1117:
+		return fmt.Errorf("%w: %s", ErrCookieRejected, detail)
+	default:
+		return errors.New(detail)
+	}
 }
 
 // cookieOKError extracts an OK.ru/okcdn error (top-level {"error_code":N,...}).

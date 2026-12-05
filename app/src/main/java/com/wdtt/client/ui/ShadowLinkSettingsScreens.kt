@@ -48,6 +48,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
 
 @Composable
@@ -103,6 +105,30 @@ private fun ValueRow(title: String, value: String, tint: Color = Color.Unspecifi
     ) {
         Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
         Text(value, color = if (tint == Color.Unspecified) MaterialTheme.colorScheme.onSurfaceVariant else tint, fontSize = 13.5.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun DiagnosticValueRow(title: String, value: String, monospace: Boolean = false) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            title,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+        )
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(
+                value,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontFamily = if (monospace) androidx.compose.ui.text.font.FontFamily.Monospace else null,
+            )
+        }
     }
 }
 
@@ -194,12 +220,32 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loggedIn by remember { mutableStateOf(VkAuthWebViewManager.hasVkSessionCookie()) }
+    var accountSummary by remember { mutableStateOf(VkAuthWebViewManager.savedVkAccountSummary()) }
     var busy by remember { mutableStateOf(false) }
+    var resolvingProfile by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+
+    LaunchedEffect(loggedIn, accountSummary) {
+        if (loggedIn && accountSummary == null && !resolvingProfile) {
+            resolvingProfile = true
+            VkAccountIdentityClient.refreshFromSavedSession(context)
+                .onSuccess {
+                    accountSummary = VkAuthWebViewManager.savedVkAccountSummary()
+                    message = "Профиль VK определён: ${it.label}"
+                }
+                .onFailure {
+                    message = "Вход VK сохранён. Имя профиля определится при создании личных хешей"
+                }
+            resolvingProfile = false
+        }
+    }
 
     SettingsScreen {
         FormSection("Аккаунт VK") {
             ValueRow("Статус", if (loggedIn) "Вход выполнен" else "Вход не выполнен", if (loggedIn) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (loggedIn) {
+                ValueRow("Профиль", accountSummary ?: if (resolvingProfile) "Определяем…" else "Не определён")
+            }
         }
         Text("Shadow Link сам выбирает способ подключения. Данные входа зашифрованы на этом устройстве и не входят в QR, ссылку или резервную копию.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         PrimaryAction(
@@ -210,7 +256,12 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
                 busy = true
                 message = ""
                 VkAuthWebViewManager.loginOnly(context)
-                    .onSuccess { loggedIn = VkAuthWebViewManager.hasVkSessionCookie(); message = "Вход VK сохранён на устройстве" }
+                    .onSuccess {
+                        loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+                        accountSummary = VkAuthWebViewManager.savedVkAccountSummary()
+                        message = accountSummary?.let { "Вход сохранён: $it" }
+                            ?: "Вход VK сохранён, но профиль не удалось определить"
+                    }
                     .onFailure { message = it.message ?: "Не удалось войти в VK" }
                 busy = false
             }
@@ -220,6 +271,7 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
                 onClick = {
                     VkAuthWebViewManager.clearVkAuthCookies()
                     loggedIn = false
+                    accountSummary = null
                     message = "Сохранённый вход VK удалён"
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -1393,6 +1445,19 @@ fun ShadowAboutScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val profilesStore = remember(context) { ProfilesStore(context) }
+    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
+    val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
+    val currentProfile = profiles.firstOrNull { it.id == currentProfileId }
+    val lastSyncAt = latestProfileSyncAt(currentProfile, subscriptions)
+    val lastSyncText = remember(lastSyncAt) {
+        if (lastSyncAt > 0L) {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(lastSyncAt))
+        } else {
+            "Ещё не выполнялась"
+        }
+    }
     val includeBeta by settingsStore.includeBetaUpdates.collectAsStateWithLifecycle(initialValue = false)
     val updateInterval by settingsStore.updateCheckIntervalHours.collectAsStateWithLifecycle(initialValue = DEFAULT_UPDATE_CHECK_INTERVAL_HOURS)
     var checking by remember { mutableStateOf(false) }
@@ -1426,6 +1491,25 @@ fun ShadowAboutScreen(
             Text("MAVERICK", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 16.dp))
             Text("Создатель Shadow Link", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
             Text("Концепция, архитектура, разработка приложения и серверной части, дизайн и развитие проекта.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+        }
+        FormSection("Диагностика версий") {
+            DiagnosticValueRow("Версия приложения", BuildConfig.VERSION_NAME.removePrefix("v"))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DiagnosticValueRow("Сборка", BuildConfig.VERSION_CODE.toString())
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DiagnosticValueRow("Tunnel / engine", BuildConfig.TUNNEL_ENGINE_VERSION)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DiagnosticValueRow("Модуль сервера", BuildConfig.BUNDLED_SERVER_VERSION)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DiagnosticValueRow("API выбранного сервера", serverContractLabel(currentProfile?.serverVK ?: ServerVKSettings()))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DiagnosticValueRow("Последняя синхронизация", lastSyncText)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            DiagnosticValueRow(
+                "Профиль",
+                currentProfile?.let { "${it.name}\n${it.id}" } ?: "Не выбран",
+                monospace = currentProfile != null,
+            )
         }
         FormSection("Обновления") {
             ToggleRow(

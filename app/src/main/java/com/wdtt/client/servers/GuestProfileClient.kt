@@ -122,6 +122,7 @@ object GuestProfileClient {
             VKHashSource.PERSONAL -> personalHashes
             VKHashSource.PROVIDED -> remote.hashes
             VKHashSource.SERVER -> ""
+            VKHashSource.CATALOG -> remote.hashes
             VKHashSource.UNSPECIFIED -> remote.hashes.ifBlank { profile.vkHashes }
         }
         val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
@@ -136,9 +137,16 @@ object GuestProfileClient {
             managedSubId = remote.subId,
             managedConfigRevision = remote.configRevision,
             vkHashSource = remote.vkHashSource,
+            vkAuthorizationMode = if (remote.vkHashSource == VKHashSource.CATALOG) {
+                VKAuthorizationMode.AUTHORIZED
+            } else profile.vkAuthorizationMode,
             personalVkHashes = personalHashes,
             serverVK = if (remote.serverVkUrl.isNotBlank()) {
-                profile.serverVK.copy(endpoint = remote.serverVkUrl)
+                profile.serverVK.copy(
+                    endpoint = remote.serverVkUrl,
+                    catalogHashes = if (remote.vkHashSource == VKHashSource.CATALOG) remote.hashes else profile.serverVK.catalogHashes,
+                    managedSource = remote.vkHashSource.storedValue,
+                )
             } else profile.serverVK,
         )
     }

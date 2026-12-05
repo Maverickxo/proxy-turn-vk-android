@@ -49,7 +49,41 @@ class VkSessionStore(context: Context) {
             editor.remove(KEY_CALL_TOKEN)
                 .remove(KEY_CALL_TOKEN_EXPIRY)
                 .remove(KEY_CALL_TOKEN_COOKIE)
+                .remove(LEGACY_CALL_TOKEN)
+                .remove(LEGACY_CALL_TOKEN_EXPIRY)
+                .remove(LEGACY_CALL_TOKEN_COOKIE)
+                .remove(KEY_ACCOUNT_LABEL)
+                .remove(KEY_ACCOUNT_ID)
+                .remove(KEY_ACCOUNT_COOKIE)
         }
+        editor.apply()
+        return true
+    }
+
+    /** Human-readable identity bound to the exact encrypted cookie session. */
+    fun accountLabel(): String? {
+        val savedCookie = prefs.getString(KEY_ACCOUNT_COOKIE, null)
+        val currentCookie = cookieFingerprint(cookieHeader())
+        if (savedCookie == null || currentCookie == null || savedCookie != currentCookie) return null
+        return secureStore.decrypt(prefs.getString(KEY_ACCOUNT_LABEL, null))
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+    }
+
+    fun accountId(): Long? {
+        val savedCookie = prefs.getString(KEY_ACCOUNT_COOKIE, null)
+        val currentCookie = cookieFingerprint(cookieHeader())
+        if (savedCookie == null || currentCookie == null || savedCookie != currentCookie) return null
+        return prefs.getLong(KEY_ACCOUNT_ID, 0L).takeIf { it > 0L }
+    }
+
+    fun saveAccountIdentity(id: Long?, label: String): Boolean {
+        val cookie = cookieFingerprint(cookieHeader()) ?: return false
+        val cleanLabel = label.trim().takeIf(String::isNotBlank) ?: return false
+        val editor = prefs.edit()
+            .putString(KEY_ACCOUNT_LABEL, secureStore.encrypt(cleanLabel))
+            .putString(KEY_ACCOUNT_COOKIE, cookie)
+        if (id != null && id > 0L) editor.putLong(KEY_ACCOUNT_ID, id) else editor.remove(KEY_ACCOUNT_ID)
         editor.apply()
         return true
     }
@@ -99,6 +133,9 @@ class VkSessionStore(context: Context) {
             .remove(KEY_CALL_TOKEN)
             .remove(KEY_CALL_TOKEN_EXPIRY)
             .remove(KEY_CALL_TOKEN_COOKIE)
+            .remove(LEGACY_CALL_TOKEN)
+            .remove(LEGACY_CALL_TOKEN_EXPIRY)
+            .remove(LEGACY_CALL_TOKEN_COOKIE)
             .apply()
     }
 
@@ -108,6 +145,12 @@ class VkSessionStore(context: Context) {
             .remove(KEY_CALL_TOKEN)
             .remove(KEY_CALL_TOKEN_EXPIRY)
             .remove(KEY_CALL_TOKEN_COOKIE)
+            .remove(LEGACY_CALL_TOKEN)
+            .remove(LEGACY_CALL_TOKEN_EXPIRY)
+            .remove(LEGACY_CALL_TOKEN_COOKIE)
+            .remove(KEY_ACCOUNT_LABEL)
+            .remove(KEY_ACCOUNT_ID)
+            .remove(KEY_ACCOUNT_COOKIE)
             .apply()
     }
 
@@ -128,6 +171,12 @@ class VkSessionStore(context: Context) {
         const val KEY_CALL_TOKEN = "call_token_v2_enc"
         const val KEY_CALL_TOKEN_EXPIRY = "call_token_v2_expiry"
         const val KEY_CALL_TOKEN_COOKIE = "call_token_v2_cookie"
+        const val KEY_ACCOUNT_LABEL = "account_label_enc"
+        const val KEY_ACCOUNT_ID = "account_id"
+        const val KEY_ACCOUNT_COOKIE = "account_cookie"
+        private const val LEGACY_CALL_TOKEN = "call_token_enc"
+        private const val LEGACY_CALL_TOKEN_EXPIRY = "call_token_expiry"
+        private const val LEGACY_CALL_TOKEN_COOKIE = "call_token_cookie"
 
         internal fun callTokenLifetimeMillis(expiresIn: String?): Long? {
             val seconds = expiresIn?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }

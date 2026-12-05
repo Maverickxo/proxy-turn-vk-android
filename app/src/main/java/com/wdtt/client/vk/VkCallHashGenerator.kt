@@ -78,7 +78,12 @@ object VkCallHashGenerator {
         // Match the working iOS flow: a new calls permission is granted only
         // in the visible VK page. Cookie-only HTTP redirects can return a
         // token that VK later rejects for calls.start.
-        return VkAuthWebViewManager.obtainAccessToken(context).getOrNull()
+        val token = VkAuthWebViewManager.obtainAccessToken(context).getOrNull() ?: return null
+        // Same flow as iOS: profile identity is resolved from the short-lived
+        // calls token. Failure to resolve a display name must never invalidate
+        // the independently stored remixsid+p session.
+        VkAccountIdentityClient.resolve(context, token)
+        return token
     }
 
     internal data class OAuthToken(val token: String, val expiresIn: String?)

@@ -7,6 +7,20 @@ plugins {
 }
 
 android {
+    val gitRevision = providers.exec {
+        commandLine("git", "rev-parse", "--short=12", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim().ifBlank { "unknown" }
+    val serverReleaseFile = rootProject.file("go_client/provision/server_release.py")
+    val bundledServerVersion = serverReleaseFile
+        .takeIf { it.isFile }
+        ?.readLines()
+        ?.firstOrNull { it.trimStart().startsWith("VERSION = ") }
+        ?.substringAfter('=')
+        ?.trim()
+        ?.trim('\'', '"')
+        ?.ifBlank { null }
+        ?: "unknown"
     val targetAbis = providers.gradleProperty("targetAbis")
         .orNull
         ?.split(',')
@@ -22,8 +36,10 @@ android {
         applicationId = "net.shadowlink.client"
         minSdk = 28
         targetSdk = 35
-        versionCode = 85
-        versionName = "1.6.4-shadowlink.31"
+        versionCode = 86
+        versionName = "1.6.4-shadowlink.32"
+        buildConfigField("String", "TUNNEL_ENGINE_VERSION", "\"go-core/$gitRevision\"")
+        buildConfigField("String", "BUNDLED_SERVER_VERSION", "\"$bundledServerVersion\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -40,12 +40,14 @@ enum class VKHashSource(val storedValue: String) {
     UNSPECIFIED(""),
     PROVIDED("provided"),
     SERVER("server"),
+    CATALOG("catalog"),
     PERSONAL("personal");
 
     companion object {
         fun fromStored(value: String?): VKHashSource = when (value?.trim()?.lowercase()) {
             "provided" -> PROVIDED
             "server" -> SERVER
+            "catalog" -> CATALOG
             "personal" -> PERSONAL
             else -> UNSPECIFIED
         }
@@ -286,9 +288,11 @@ class ProfilesStore(context: Context) {
             val parsed = SubscriptionImport.fetch(trimmedUrl).getOrThrow()
             val groupName = parsed.subscriptionName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return@withContext Result.failure(IllegalArgumentException("В подписке не указано название"))
-            importProfilesToGroup(groupName, parsed.profiles, fromSubscription = true)
-            val groupId = findGroupByName(groupName)?.id ?: ""
             val id = UUID.randomUUID().toString()
+            // Subscription identity is its UUID, not its display name. Give each
+            // subscription a distinct group even when labels are identical.
+            val groupId = UUID.randomUUID().toString()
+            importSubscriptionProfiles(groupId, groupName, parsed.profiles)
             val sub = ProfileSubscription(
                 id = id,
                 name = groupName,
@@ -315,8 +319,8 @@ class ProfilesStore(context: Context) {
         try {
             val parsed = SubscriptionImport.fetch(sub.url).getOrThrow()
             val groupName = parsed.subscriptionName?.trim()?.takeIf { it.isNotEmpty() } ?: sub.name
-            importProfilesToGroup(groupName, parsed.profiles, fromSubscription = true)
-            val groupId = findGroupByName(groupName)?.id ?: sub.groupId
+            val groupId = sub.groupId.ifBlank { UUID.randomUUID().toString() }
+            importSubscriptionProfiles(groupId, groupName, parsed.profiles)
             saveSubscription(
                 sub.copy(
                     name = groupName,
@@ -444,6 +448,7 @@ class ProfilesStore(context: Context) {
             if (serverVK == ServerVKSettings()) prefs.remove(serverVKKey(profile.id))
             else prefs[serverVKKey(profile.id)] = serverVK.toJson()
         }
+        VKLocalRoomArchive.record(appContext, profile)
     }
 
     /**
@@ -555,15 +560,13 @@ class ProfilesStore(context: Context) {
             findGroupByName(groupName)?.let { existingGroup ->
                 this@ProfilesStore.profiles.first()
                     .filter { it.groupId == existingGroup.id }
-                    .associateBy { "${it.peer.trim()}\u0000${it.name.trim()}" }
             }.orEmpty()
         } else {
-            emptyMap()
+            emptyList()
         }
         val groupId = resolveGroupIdForImport(groupName, fromSubscription)
         for (p in profiles) {
-            val previous = previousProfiles["${p.peer.trim()}\u0000${p.name.trim()}"]
-                ?: previousProfiles.values.singleOrNull { it.name.trim() == p.name.trim() }
+            val previous = previousSubscriptionProfile(previousProfiles, p)
             val source = p.vkHashSource.takeUnless { it == VKHashSource.UNSPECIFIED }
                 ?: previous?.vkHashSource
                 ?: VKHashSource.UNSPECIFIED
@@ -578,10 +581,83 @@ class ProfilesStore(context: Context) {
                     vkHashSource = source,
                     personalVkHashes = personalHashes,
                     serverVK = previous?.serverVK ?: ServerVKSettings(),
+                    managedSubId = p.managedSubId.ifBlank { previous?.managedSubId.orEmpty() },
+                    invitationId = p.invitationId.ifBlank { previous?.invitationId.orEmpty() },
+                    guestStatsToken = p.guestStatsToken.ifBlank { previous?.guestStatsToken.orEmpty() },
                 ),
                 fromSubscriptionSync = fromSubscription,
             )
         }
+    }
+
+    /**
+     * Synchronises profiles into the stable group owned by one subscription.
+     * The display name may collide with another subscription and may change on
+     * refresh; neither case changes identity or mixes profile records.
+     */
+    private suspend fun importSubscriptionProfiles(
+        groupId: String,
+        groupName: String,
+        incomingProfiles: List<ConnectionProfile>,
+    ) = withContext(Dispatchers.IO) {
+        require(groupId.isNotBlank()) { "Не указан идентификатор подписки" }
+        val previousProfiles = this@ProfilesStore.profiles.first()
+            .filter { it.groupId == groupId }
+
+        saveGroup(ProfileGroup(groupId, groupName.trim()))
+        deleteProfilesInGroup(groupId)
+        for (profile in incomingProfiles) {
+            val previous = previousSubscriptionProfile(previousProfiles, profile)
+            val source = profile.vkHashSource.takeUnless { it == VKHashSource.UNSPECIFIED }
+                ?: previous?.vkHashSource
+                ?: VKHashSource.UNSPECIFIED
+            val personalHashes = previous?.personalVkHashes.orEmpty()
+            saveProfile(
+                profile.copy(
+                    id = UUID.randomUUID().toString(),
+                    groupId = groupId,
+                    vkHashes = if (source == VKHashSource.PERSONAL) personalHashes else profile.vkHashes,
+                    useGlobalHashes = if (source == VKHashSource.PERSONAL) false else profile.useGlobalHashes,
+                    vkAuthorizationMode = previous?.vkAuthorizationMode ?: profile.vkAuthorizationMode,
+                    vkHashSource = source,
+                    personalVkHashes = personalHashes,
+                    serverVK = previous?.serverVK ?: ServerVKSettings(),
+                    managedSubId = profile.managedSubId.ifBlank { previous?.managedSubId.orEmpty() },
+                    invitationId = profile.invitationId.ifBlank { previous?.invitationId.orEmpty() },
+                    guestStatsToken = profile.guestStatsToken.ifBlank { previous?.guestStatsToken.orEmpty() },
+                ),
+                fromSubscriptionSync = true,
+            )
+        }
+    }
+
+    /**
+     * Subscription passwords may rotate. Preserve device-owned state by the
+     * stable managed subscription/invitation identity first, then by the
+     * public endpoint and transport ports. A display name is only a final
+     * legacy fallback and never the primary identity.
+     */
+    private fun previousSubscriptionProfile(
+        previous: List<ConnectionProfile>,
+        incoming: ConnectionProfile,
+    ): ConnectionProfile? {
+        if (incoming.managedSubId.isNotBlank()) {
+            previous.singleOrNull { it.managedSubId == incoming.managedSubId }?.let { return it }
+        }
+        if (incoming.invitationId.isNotBlank()) {
+            previous.singleOrNull { it.invitationId == incoming.invitationId }?.let { return it }
+        }
+        val endpointMatches = previous.filter {
+            it.peer.trim().equals(incoming.peer.trim(), ignoreCase = true) &&
+                it.serverWgPort == incoming.serverWgPort &&
+                it.serverRawPort == incoming.serverRawPort &&
+                it.serverDirectPort == incoming.serverDirectPort
+        }
+        if (endpointMatches.size == 1) return endpointMatches.single()
+        return previous.singleOrNull {
+            it.peer.trim().equals(incoming.peer.trim(), ignoreCase = true) &&
+                it.name.trim() == incoming.name.trim()
+        } ?: previous.singleOrNull { it.name.trim() == incoming.name.trim() }
     }
 
     suspend fun deleteGroup(id: String) = withContext(Dispatchers.IO) {

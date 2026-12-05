@@ -18,8 +18,19 @@ data class ServerVKSettings(
     val pendingRequest: String = "",
     val pendingOperation: String = "",
     val pendingEndpoint: String = "",
+    val pendingHash: String = "",
+    val catalogHashes: String = "",
+    val assignmentId: String = "",
+    val managedSource: String = "",
+    /** Last server contract observed while resolving this profile. */
+    val clientProtocol: Int = 0,
+    val bootstrapVersion: Int = 0,
+    val lastSyncAt: Long = 0L,
 ) {
     fun hashList(): List<String> = hashes.split(Regex("[,\\s\\n]+"))
+        .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
+
+    fun catalogHashList(): List<String> = catalogHashes.split(Regex("[,\\s\\n]+"))
         .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
 
     fun toJson(): String = JSONObject().apply {
@@ -30,6 +41,13 @@ data class ServerVKSettings(
         put("pendingRequest", pendingRequest)
         put("pendingOperation", pendingOperation)
         put("pendingEndpoint", pendingEndpoint)
+        put("pendingHash", pendingHash)
+        put("catalogHashes", JSONArray(catalogHashList()))
+        put("assignmentID", assignmentId)
+        put("managedSource", managedSource)
+        put("clientProtocol", clientProtocol)
+        put("bootstrapVersion", bootstrapVersion)
+        put("lastSyncAt", lastSyncAt)
     }.toString()
 
     companion object {
@@ -43,6 +61,12 @@ data class ServerVKSettings(
                         array.optString(index).trim().takeIf(String::isNotEmpty)?.let(::add)
                     }
                 }.distinct().joinToString(",")
+                val catalogHashes = buildList {
+                    val array = value.optJSONArray("catalogHashes") ?: JSONArray()
+                    for (index in 0 until minOf(array.length(), 4)) {
+                        array.optString(index).trim().takeIf(String::isNotEmpty)?.let(::add)
+                    }
+                }.distinct().joinToString(",")
                 ServerVKSettings(
                     endpoint = value.optString("endpoint"),
                     enabled = value.optBoolean("enabled") && hashes.isNotBlank(),
@@ -51,6 +75,13 @@ data class ServerVKSettings(
                     pendingRequest = value.optString("pendingRequest"),
                     pendingOperation = value.optString("pendingOperation"),
                     pendingEndpoint = value.optString("pendingEndpoint"),
+                    pendingHash = value.optString("pendingHash"),
+                    catalogHashes = catalogHashes,
+                    assignmentId = value.optString("assignmentID"),
+                    managedSource = value.optString("managedSource"),
+                    clientProtocol = value.optInt("clientProtocol"),
+                    bootstrapVersion = value.optInt("bootstrapVersion"),
+                    lastSyncAt = value.optLong("lastSyncAt"),
                 )
             }.getOrDefault(ServerVKSettings())
         }
@@ -83,22 +114,61 @@ data class ServerVKReply(
     val source: VKHashSource,
     val hashes: List<String>,
     val turn: ServerVKTurn?,
+    val catalogHashes: List<String> = emptyList(),
+    val assignedHashes: List<String> = emptyList(),
+    val assignmentId: String = "",
+    val catalogUploadSupported: Boolean = false,
+    val minimumReadySupported: Boolean = false,
+    val stage: String = "",
+    val completed: Int = 0,
+    val retryable: Boolean = false,
+    val bootstrapVersion: Int = 0,
+    val clientProtocol: Int = 0,
+    val requestState: String = "",
+    val requestOperation: String = "",
 )
 
-class ServerVKFailure(val code: String) : IllegalStateException(messageFor(code)) {
+class ServerVKFailure(
+    val code: String,
+    val stage: String = "",
+    val completed: Int = 0,
+    val retryable: Boolean = false,
+    val httpStatus: Int? = null,
+) : IllegalStateException(messageFor(code, stage, completed, retryable)) {
     companion object {
-        private fun messageFor(code: String): String = when (code) {
-            "server_vk_session_expired" -> "Сессия VK сервера устарела. Администратору нужно обновить вход VK на сервере."
-            "unauthorized" -> "Сервер не разрешил доступ. Проверьте срок действия, лимит устройств и привязку этого телефона."
+        private fun messageFor(code: String, stage: String, completed: Int, retryable: Boolean): String {
+            val progress = if (completed > 0) " Подтверждено хешей: ${completed.coerceIn(0, 4)} из 4." else ""
+            val continuation = if (retryable) " Повторите это же действие: сервер продолжит сохранённый запрос без создания дублей." else ""
+            return when (code) {
+            "server_vk_session_expired" -> if (stage == "create") {
+                "VK не принял авторизацию сервера при создании комнаты. Администратору нужно проверить вход VK сервера.$progress$continuation"
+            } else "Сессия VK сервера устарела. Администратору нужно обновить вход VK на сервере."
+            "unauthorized" -> "Сервер не разрешил доступ. Проверьте срок действия и привязку этого телефона."
+            "device_limit" -> "Достигнут лимит устройств. Администратор должен отвязать старое устройство или увеличить лимит."
+            "device_bound" -> "Этот доступ уже привязан к другому устройству."
+            "access_expired" -> "Срок действия подключения закончился."
+            "access_disabled" -> "Администратор отключил это подключение."
+            "traffic_limit" -> "Лимит трафика исчерпан."
             "rate_limited" -> "Слишком частые запросы. Подождите и повторите действие."
             "creation_unconfirmed" -> "Результат создания не подтверждён. Старые хеши сохранены; проверьте предыдущую операцию."
             "personal_vk_required" -> "Администратор выбрал личный VK. Войдите в свой VK-аккаунт."
             "invalid_source", "source_changed" -> "Источник VK изменён администратором. Повторите подключение."
             "invalid_endpoint" -> "Укажите HTTPS-адрес, заканчивающийся на /v1/vk."
             "invalid_hash", "hash_not_owned" -> "Этот VK-хеш не принадлежит данному устройству."
+            "hash_not_current" -> "Хеш уже не входит в текущий серверный набор. Обновите состояние."
+            "incomplete_pool" -> "Для точечной замены сначала нужен полный серверный набор."
+            "invalid_request" -> "Сервер не поддерживает эту операцию или запрос устарел. Обновите серверную часть."
             "request_conflict" -> "Код запроса уже использован для другой операции. Начните новую попытку вручную."
-            "busy", "cancelled" -> "Сервер ещё обрабатывает запрос. Повторите проверку предыдущей операции."
+            "busy", "creation_in_progress" -> "Сервер уже выполняет операцию. Повторите проверку позже."
+            "cancelled" -> "Операция остановлена. Старый набор сохранён."
+            "provider_timeout", "server_timeout" -> "VK не ответил вовремя. Это не подтверждает, что хеш нерабочий."
+            "provider_rejected" -> "VK отклонил запрос. Старый набор сохранён."
+            "provider_unavailable" -> "Не удалось получить TURN. Хеш не удалён и не помечен нерабочим автоматически."
+            "storage_unavailable" -> "Сервер временно не может прочитать состояние VK."
+            "pool_changed" -> "Набор уже изменился. Обновите состояние перед повторной операцией."
+            "invalid_reply" -> "Сервер вернул неполный или несовместимый ответ."
             else -> "VK сервера недоступен. Старые хеши сохранены."
+            }
         }
     }
 }
@@ -118,6 +188,8 @@ object ServerVKClient {
         operation: String,
         requestId: String = UUID.randomUUID().toString().lowercase(),
         hash: String? = null,
+        minimumReady: Boolean = false,
+        stepwise: Boolean = false,
     ): ServerVKReply = withContext(Dispatchers.IO) {
         val url = endpoint(connection.url) ?: throw ServerVKFailure("invalid_endpoint")
         require(runCatching { UUID.fromString(connection.deviceId) }.isSuccess) { "Неверный идентификатор устройства" }
@@ -128,11 +200,13 @@ object ServerVKClient {
             put("requestID", requestId.lowercase())
             put("operation", operation)
             hash?.let { put("hash", it) }
+            if (minimumReady) put("minimumReady", true)
+            if (stepwise) put("stepwise", true)
         }.toString().toByteArray(Charsets.UTF_8)
         val connectionUrl = (url.openConnection() as HttpsURLConnection).apply {
             instanceFollowRedirects = false
-            connectTimeout = 45_000
-            readTimeout = 45_000
+            connectTimeout = if (operation == "config" || operation == "archive") 10_000 else 45_000
+            readTimeout = if (operation == "config" || operation == "archive") 10_000 else 60_000
             requestMethod = "POST"
             doOutput = true
             useCaches = false
@@ -150,7 +224,13 @@ object ServerVKClient {
             val stream = if (status in 200..299) connectionUrl.inputStream else connectionUrl.errorStream
             val data = stream?.use(::readBounded) ?: ByteArray(0)
             val reply = parseReply(String(data, Charsets.UTF_8))
-            if (!reply.ok || status != 200) throw ServerVKFailure(reply.code.ifBlank { "unavailable" })
+            if (!reply.ok || status != 200) throw ServerVKFailure(
+                code = reply.code.ifBlank { "unavailable" },
+                stage = reply.stage,
+                completed = reply.completed,
+                retryable = reply.retryable,
+                httpStatus = status,
+            )
             reply
         } catch (failure: ServerVKFailure) {
             throw failure
@@ -169,14 +249,18 @@ object ServerVKClient {
 
     internal fun parseReply(raw: String): ServerVKReply {
         val value = runCatching { JSONObject(raw) }.getOrElse { throw ServerVKFailure("invalid_reply") }
-        val hashes = buildList {
-            val array = value.optJSONArray("hashes") ?: JSONArray()
+        fun hashes(name: String): List<String> = buildList {
+            val array = value.optJSONArray(name) ?: JSONArray()
             require(array.length() <= 4) { "too many hashes" }
             for (index in 0 until array.length()) add(array.getString(index).trim())
+        }.also { parsed ->
+            if (parsed.size != parsed.distinct().size || parsed.any { !hashPattern.matches(it) }) {
+                throw ServerVKFailure("invalid_reply")
+            }
         }
-        if (hashes.size != hashes.distinct().size || hashes.any { !hashPattern.matches(it) }) {
-            throw ServerVKFailure("invalid_reply")
-        }
+        val currentHashes = hashes("hashes")
+        val catalogHashes = hashes("catalogHashes")
+        val assignedHashes = hashes("assignedHashes")
         val turn = value.optJSONObject("turn")?.let { objectValue ->
             val addresses = buildList {
                 val array = objectValue.optJSONArray("addresses") ?: JSONArray()
@@ -194,9 +278,28 @@ object ServerVKClient {
             value.optBoolean("ok"),
             value.optString("code"),
             VKHashSource.fromStored(value.optString("vkSource")),
-            hashes,
+            currentHashes,
             turn,
+            catalogHashes = catalogHashes,
+            assignedHashes = assignedHashes,
+            assignmentId = value.optString("assignmentID"),
+            catalogUploadSupported = value.optBoolean("catalogUploadSupported"),
+            minimumReadySupported = value.optBoolean("minimumReadySupported"),
+            stage = value.optString("stage"),
+            completed = value.optInt("completed").coerceIn(0, 4),
+            retryable = value.optBoolean("retryable"),
+            bootstrapVersion = value.optInt("bootstrapVersion"),
+            clientProtocol = value.optInt("clientProtocol"),
+            requestState = value.optString("requestState"),
+            requestOperation = value.optString("requestOperation"),
         )
+    }
+
+    fun validSingleReplacement(old: List<String>, new: List<String>, target: String): Boolean {
+        if (old.size !in 1..4 || new.size != old.size || new.distinct().size != new.size) return false
+        val index = old.indexOf(target)
+        if (index < 0 || old.contains(new[index]) || new.any { !hashPattern.matches(it) }) return false
+        return old.indices.all { it == index || old[it] == new[it] }
     }
 
     private fun readBounded(stream: java.io.InputStream): ByteArray {

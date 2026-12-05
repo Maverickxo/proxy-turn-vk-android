@@ -198,6 +198,13 @@ object SubscriptionImport {
             serverWgPort = jsonObj.optInt("wgPort", 0).takeIf { it in 1..65535 } ?: 0,
             serverRawPort = jsonObj.optInt("rawPort", 0).takeIf { it in 1..65535 } ?: 0,
             serverDirectPort = jsonObj.optInt("directPort", 0).takeIf { it in 1..65535 } ?: 0,
+            invitationId = jsonObj.optString("invitationID", jsonObj.optString("invitationId", "")).trim(),
+            guestStatsToken = jsonObj.optString("statsToken").trim(),
+            managedSubId = jsonObj.optString(
+                "managedSubID",
+                jsonObj.optString("managedSubId", jsonObj.optString("subID", jsonObj.optString("subId", ""))),
+            ).trim(),
+            managedConfigRevision = jsonObj.optInt("configRevision", 0),
             vkHashSource = vkSource,
             personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
             serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
@@ -239,6 +246,11 @@ object SubscriptionImport {
                 serverDirectPort = (queryValue(trimmed, "direct") ?: queryValue(trimmed, "directPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                 invitationId = queryValue(trimmed, "invitationID").orEmpty().trim(),
                 guestStatsToken = queryValue(trimmed, "statsToken").orEmpty().trim(),
+                managedSubId = (queryValue(trimmed, "managedSubID")
+                    ?: queryValue(trimmed, "managedSubId")
+                    ?: queryValue(trimmed, "subID")
+                    ?: queryValue(trimmed, "subId")).orEmpty().trim(),
+                managedConfigRevision = queryValue(trimmed, "configRevision")?.toIntOrNull() ?: 0,
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
                 serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
@@ -268,7 +280,7 @@ object SubscriptionImport {
         // percent-encoded password. Server links omit them and intentionally
         // leave pass last so literal ampersands remain part of the password.
         val suffix = Regex(
-            "&(?:invitationID|statsToken|vkSource|mode|rawPort)=",
+            "&(?:invitationID|statsToken|managedSubID|managedSubId|subID|subId|configRevision|vkSource|mode|rawPort)=",
             RegexOption.IGNORE_CASE
         ).find(raw)
         val bounded = if (suffix == null) raw else raw.substring(0, suffix.range.first)

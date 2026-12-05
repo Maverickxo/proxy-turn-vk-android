@@ -49,9 +49,17 @@ object ManagedVkPolicyResolver {
                 pendingRequest = "",
                 pendingOperation = "",
                 pendingEndpoint = "",
+                pendingHash = "",
             )
         val connection = ServerVKConnection(endpoint, profile.password, deviceId, current.hashList())
-        val policy = ServerVKClient.request(connection, "config").source.let {
+        val config = ServerVKClient.request(connection, "config")
+        val syncedCurrent = current.copy(
+            endpoint = endpoint,
+            clientProtocol = config.clientProtocol,
+            bootstrapVersion = config.bootstrapVersion,
+            lastSyncAt = System.currentTimeMillis(),
+        )
+        val policy = config.source.let {
             if (it == VKHashSource.UNSPECIFIED) profile.vkHashSource else it
         }
 
@@ -60,7 +68,7 @@ object ManagedVkPolicyResolver {
                 val status = ServerVKClient.request(connection, "status")
                 val hashes = status.hashes.ifEmpty {
                     val requestId = current.pendingRequest.ifBlank { UUID.randomUUID().toString().lowercase() }
-                    val pending = current.copy(
+                    val pending = syncedCurrent.copy(
                         endpoint = endpoint,
                         deviceId = deviceId,
                         pendingRequest = requestId,
@@ -79,7 +87,7 @@ object ManagedVkPolicyResolver {
                     vkHashes = "",
                     useGlobalHashes = false,
                     vkHashSource = policy,
-                    serverVK = current.copy(
+                    serverVK = syncedCurrent.copy(
                         endpoint = endpoint,
                         // Kept only for backwards-compatible serialization.  Usage
                         // is derived exclusively from vkHashSource.
@@ -89,6 +97,9 @@ object ManagedVkPolicyResolver {
                         pendingRequest = "",
                         pendingOperation = "",
                         pendingEndpoint = "",
+                        pendingHash = "",
+                        assignmentId = config.assignmentId,
+                        managedSource = policy.storedValue,
                     ),
                 )
             }
@@ -96,25 +107,50 @@ object ManagedVkPolicyResolver {
                 vkHashes = profile.personalVkHashes,
                 useGlobalHashes = false,
                 vkHashSource = policy,
-                serverVK = current.copy(
+                serverVK = syncedCurrent.copy(
                     endpoint = endpoint,
                     enabled = false,
                     pendingRequest = "",
                     pendingOperation = "",
                     pendingEndpoint = "",
+                    pendingHash = "",
+                    managedSource = policy.storedValue,
                 ),
             )
+            VKHashSource.CATALOG -> {
+                val assigned = config.catalogHashes
+                check(assigned.isNotEmpty()) { "Администратор ещё не назначил хеши из базы этому устройству" }
+                profile.copy(
+                    vkHashes = assigned.joinToString(","),
+                    useGlobalHashes = false,
+                    vkAuthorizationMode = VKAuthorizationMode.AUTHORIZED,
+                    vkHashSource = policy,
+                    serverVK = syncedCurrent.copy(
+                        endpoint = endpoint,
+                        enabled = false,
+                        catalogHashes = assigned.joinToString(","),
+                        assignmentId = config.assignmentId,
+                        managedSource = policy.storedValue,
+                        pendingRequest = "",
+                        pendingOperation = "",
+                        pendingEndpoint = "",
+                        pendingHash = "",
+                    ),
+                )
+            }
             VKHashSource.PROVIDED -> profile.copy(
                 vkHashSource = policy,
-                serverVK = current.copy(
+                serverVK = syncedCurrent.copy(
                     endpoint = endpoint,
                     enabled = false,
                     pendingRequest = "",
                     pendingOperation = "",
                     pendingEndpoint = "",
+                    pendingHash = "",
+                    managedSource = policy.storedValue,
                 ),
             )
-            VKHashSource.UNSPECIFIED -> profile.copy(serverVK = current.copy(endpoint = endpoint))
+            VKHashSource.UNSPECIFIED -> profile.copy(serverVK = syncedCurrent)
         }
 
         if (resolved != original) profilesStore.saveProfile(resolved)

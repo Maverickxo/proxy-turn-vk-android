@@ -668,7 +668,7 @@ fun MainScreen(
                                     onOpenLogs = { settingsPage = 4; TunnelManager.clearUnreadErrors() },
                                     onOpenBackground = { settingsPage = 15 },
                                 )
-                            13 -> ShadowLinkDetailFrame("О приложении", { settingsPage = 0 }) {
+                            13 -> ShadowLinkDetailFrame("О приложении / Диагностика", { settingsPage = 0 }) {
                                 ShadowAboutScreen(settingsStore, onUpdateFound = { pendingRelease = it })
                             }
                             14 -> ShadowLinkDetailFrame("Сетевые обращения", { settingsPage = 0 }) { ShadowNetworkActivityScreen(settingsStore) }

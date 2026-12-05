@@ -786,6 +786,16 @@ object VkAuthWebViewManager {
 
     fun hasVkSessionCookie(): Boolean = VkSessionStore(WdttApplication.appContext).hasSession()
 
+    fun savedVkAccountLabel(): String? =
+        VkSessionStore(WdttApplication.appContext).accountLabel()
+
+    fun savedVkAccountSummary(): String? {
+        val store = VkSessionStore(WdttApplication.appContext)
+        val label = store.accountLabel() ?: return null
+        val id = store.accountId()
+        return if (id != null) "$label · id$id" else label
+    }
+
     /** Получить access_token для VK API (автогенерация хешей звонков). */
     suspend fun obtainAccessToken(context: Context): Result<String> {
         if (!hasVkSessionCookie()) {
@@ -912,6 +922,46 @@ object VkAuthWebViewManager {
             )
         ) ?: return false
         return VkSessionStore(WdttApplication.appContext).saveCookieHeader(header)
+    }
+
+    /** Best-effort account name capture from the already authenticated page. */
+    internal fun captureAccountIdentityFromPage(webView: WebView?, onComplete: () -> Unit) {
+        if (webView == null) {
+            onComplete()
+            return
+        }
+        val script = """
+            (function() {
+                var meta = document.querySelector('meta[property="og:title"]');
+                var metaTitle = meta ? (meta.content || '') : '';
+                var title = (document.title || '').replace(/\s*[|—-]\s*VK.*$/i, '');
+                var values = [metaTitle, title];
+                for (var i = 0; i < values.length; i++) {
+                    var value = (values[i] || '').replace(/\s+/g, ' ').trim();
+                    if (value.length >= 2 && value.length <= 120 &&
+                        !/^(VK|VK ID|ВКонтакте|Мобильная версия ВКонтакте)$/i.test(value)) {
+                        return value;
+                    }
+                }
+                return '';
+            })();
+        """.trimIndent()
+        var completed = false
+        fun finishOnce() {
+            if (completed) return
+            completed = true
+            onComplete()
+        }
+        mainHandler.postDelayed({ finishOnce() }, 1_000L)
+        webView.evaluateJavascript(script) { raw ->
+            runCatching {
+                val value = JSONObject("{\"value\":$raw}").optString("value").trim()
+                if (value.isNotBlank()) {
+                    VkSessionStore(WdttApplication.appContext).saveAccountIdentity(null, value)
+                }
+            }
+            finishOnce()
+        }
     }
 
     internal fun restoreRequiredCookiesToWebView() {
@@ -1677,8 +1727,10 @@ class VkAuthActivity : ComponentActivity() {
         if (loginHandled || screenMode != VkAuthScreenMode.LOGIN) return
         loginHandled = true
         VkAuthWebViewManager.logAuth("Вход VK выполнен", verbose = true)
-        VkAuthWebViewManager.notifyLoginSuccess()
-        finish()
+        VkAuthWebViewManager.captureAccountIdentityFromPage(webViewRef) {
+            VkAuthWebViewManager.notifyLoginSuccess()
+            finish()
+        }
     }
 
     private fun parseAndFinishTurn(json: String) {

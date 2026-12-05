@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -136,8 +137,12 @@ object TunnelManager {
     private var currentCaptchaSolveMethod = "auto" // "manual" или "auto"
     private var restartAttempts = 0
     private val maxRestartBackoffSec = 30
+    /** Survives transport reconnects, but resets on a new manual session. */
+    @Volatile private var sessionEverReady = false
 
-    private var activeProfileId = ""
+    private val _activeProfileId = MutableStateFlow("")
+    /** Profile captured when the current tunnel start began; selection may change later. */
+    val activeProfileId = _activeProfileId.asStateFlow()
     private var lastSavedTrafficMb = 0.0
     private var lastSessionTrafficMb = 0.0
 
@@ -201,6 +206,7 @@ object TunnelManager {
         isConnecting.value = false
         activeVkSource.value = currentParams?.vkSource.orEmpty()
         markRunning(true)
+        sessionEverReady = true
         restartAttempts = 0
     }
     
@@ -385,6 +391,7 @@ object TunnelManager {
         if (!isSwitching) {
             resetSessionLogs()
             lastFatalError.value = null
+            sessionEverReady = false
             diagnostics.value = DiagnosticsState(requested = pendingManualDiag)
             // Флаг обновится в startJob через first()/collect; пока — кэш.
             currentParams = params
@@ -425,7 +432,7 @@ object TunnelManager {
             forceRegenerateUA = false
             currentCaptchaMode = params.captchaMode
             currentCaptchaSolveMethod = params.captchaSolveMethod
-            activeProfileId = ""
+            _activeProfileId.value = ""
             lastSavedTrafficMb = 0.0
             lastSessionTrafficMb = 0.0
         }
@@ -461,9 +468,9 @@ object TunnelManager {
 
                 if (!isSwitching) {
                     try {
-                        activeProfileId = SettingsStore(appContext).currentProfileId.first()
+                        _activeProfileId.value = SettingsStore(appContext).currentProfileId.first()
                     } catch (_: Exception) {
-                        activeProfileId = ""
+                        _activeProfileId.value = ""
                     }
                 }
                 val targetHash = if (activeHashIndex == 0) params.vkHashes else params.secondaryVkHash
@@ -939,15 +946,11 @@ object TunnelManager {
                         android.util.Log.e("ShadowCore", lineTrim)
                     }
 
-                    // 0. FATAL AUTH — мгновенная остановка (пароль / срок / устройство)
-                    if (lineTrim.contains("FATAL_AUTH")) {
-                        val reason = when {
-                            lineTrim.contains("неверный пароль") -> "Неверный пароль подключения"
-                            lineTrim.contains("истёк") -> "Срок действия пароля истёк"
-                            lineTrim.contains("другому устройству") -> "Пароль привязан к другому устройству"
-                            else -> "Ошибка авторизации"
-                        }
-                        handleCriticalError("\uD83D\uDD12 $reason. Воркеры остановлены.")
+                    // 0. FATAL AUTH is terminal. A revoked/deleted credential must
+                    // not be handed to the watchdog for another reconnect loop.
+                    val fatalAuthMessage = fatalAuthUiMessage(lineTrim, sessionEverReady)
+                    if (fatalAuthMessage != null) {
+                        handleFatalAuthorization(fatalAuthMessage)
                         return@forEachLine
                     }
 
@@ -1020,10 +1023,10 @@ object TunnelManager {
 
                     if (lineTrim.startsWith("VK_COOKIE_REJECTED|")) {
                         VkAuthWebViewManager.clearVkAuthCookies()
-                        val message = "Сессия VK завершена. Войдите в VK повторно"
+                        val message = "Сессия VK недействительна или аккаунт недоступен. Войдите в VK повторно"
                         updateLog("vk_cookie_rejected", message, 99, true)
-                        lastFatalError.value = message
                         failConnectionPipeline(ConnectionStep.VK)
+                        handleFatalAuthorization(message)
                         return@forEachLine
                     }
 
@@ -1178,7 +1181,7 @@ object TunnelManager {
                         val currentTraffic = matchTraffic?.groupValues?.getOrNull(1)?.replace(",", ".")?.toDoubleOrNull()
                         if (currentTraffic != null) {
                             lastSessionTrafficMb = currentTraffic
-                            val profId = activeProfileId
+                            val profId = _activeProfileId.value
                             if (profId.isNotEmpty()) {
                                 val diff = currentTraffic - lastSavedTrafficMb
                                 if (diff >= 1.0) { // Каждые 1 МБ трафика
@@ -1634,6 +1637,22 @@ object TunnelManager {
         stop()
     }
 
+    private fun handleFatalAuthorization(message: String) {
+        lastFatalError.value = message
+        stats.value = message
+        updateLog("fatal_auth", "[СТОП] $message", -1, true)
+        // Clear all session-facing state before the slower process/TUN teardown.
+        // In particular, reconnectAll() must no longer see an active profile.
+        transportRestartInProgress = false
+        preserveVpnDuringReconnect = false
+        isReconnecting.value = false
+        _activeProfileId.value = ""
+        markRunning(false)
+        isConnecting.value = false
+        activeWorkers.value = 0
+        stop(force = true)
+    }
+
     private fun handleHashError() {
         val params = currentParams ?: return
         val context = lastContext?.get() ?: return
@@ -1952,7 +1971,7 @@ object TunnelManager {
     }
 
     private fun saveRemainingTraffic() {
-        val id = activeProfileId
+        val id = _activeProfileId.value
         val total = lastSessionTrafficMb
         val saved = lastSavedTrafficMb
         val diff = total - saved
@@ -1965,7 +1984,7 @@ object TunnelManager {
                 } catch (_: Exception) {}
             }
         }
-        activeProfileId = ""
+        _activeProfileId.value = ""
         lastSavedTrafficMb = 0.0
         lastSessionTrafficMb = 0.0
     }

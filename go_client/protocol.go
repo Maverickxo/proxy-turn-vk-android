@@ -39,6 +39,8 @@ func RequestConfig(conn net.Conn, localPort, deviceID, password string) (string,
 			return "", fmt.Errorf("FATAL_AUTH: срок действия пароля истёк")
 		case "device_mismatch":
 			return "", fmt.Errorf("FATAL_AUTH: пароль привязан к другому устройству")
+		case "deactivated":
+			return "", fmt.Errorf("FATAL_AUTH: доступ отозван администратором")
 		default:
 			return "", fmt.Errorf("FATAL_AUTH: доступ запрещён (%s)", reason)
 		}
@@ -89,6 +91,8 @@ func RequestRawConfig(conn net.Conn, deviceID, password string) (ip, dnsCSV stri
 			return "", "", 0, fmt.Errorf("FATAL_AUTH: срок действия пароля истёк")
 		case "device_mismatch":
 			return "", "", 0, fmt.Errorf("FATAL_AUTH: пароль привязан к другому устройству")
+		case "deactivated":
+			return "", "", 0, fmt.Errorf("FATAL_AUTH: доступ отозван администратором")
 		default:
 			return "", "", 0, fmt.Errorf("FATAL_AUTH: доступ запрещён (%s)", reason)
 		}

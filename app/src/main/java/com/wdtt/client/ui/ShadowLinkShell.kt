@@ -124,6 +124,8 @@ import com.wdtt.client.VkCallHashGenerator
 import com.wdtt.client.GuestProfileClient
 import com.wdtt.client.ServerVKClient
 import com.wdtt.client.ServerVKConnection
+import com.wdtt.client.VKCreatedRoomSync
+import com.wdtt.client.VKLocalRoomArchive
 import com.wdtt.client.PeerAddress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -192,6 +194,7 @@ fun ShadowLinkDetailFrame(
 
 private fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
     "server" -> "VK сервера"
+    "catalog" -> "Хеши из базы · личный VK"
     "personal" -> "Личный VK"
     "provided" -> "Готовое подключение"
     else -> "Не определён"
@@ -199,6 +202,7 @@ private fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
 
 private fun activeHashSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
     VKHashSource.PERSONAL.storedValue -> "Личные хеши"
+    VKHashSource.CATALOG.storedValue -> "Хеши из базы · личный VK"
     else -> "Хеши сервера"
 }
 
@@ -339,10 +343,12 @@ fun ShadowLinkHome(
             )
             Spacer(Modifier.height(18.dp))
 
+            val accessRevoked = fatalError == "Доступ отозван администратором"
             val title = when {
                 reconnecting -> "Восстанавливаем связь…"
                 connecting -> "Подключаемся…"
                 running -> "VPN подключён"
+                accessRevoked -> "Доступ отозван администратором"
                 fatalError != null -> "Не удалось подключиться"
                 else -> "Не подключено"
             }
@@ -350,6 +356,7 @@ fun ShadowLinkHome(
                 reconnecting -> "Ожидаем восстановления подключения"
                 connecting -> "Устанавливаем связь с сервером"
                 running -> activeHashSourceTitle(activeVkSource)
+                accessRevoked -> "VPN отключён"
                 fatalError != null -> "Проверьте сообщение ниже"
                 else -> "Готовы, когда понадобится"
             }
@@ -429,19 +436,31 @@ fun ShadowLinkConnections(
     val context = LocalContext.current
     val profilesStore = remember { ProfilesStore(context) }
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val groups by profilesStore.groups.collectAsStateWithLifecycle(initialValue = emptyList())
+    val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
     val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
     val running by TunnelManager.running.collectAsStateWithLifecycle()
+    val connecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
+    val activeProfileId by TunnelManager.activeProfileId.collectAsStateWithLifecycle()
+    val globalHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var inspectingProfileId by rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
     var showLatency by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var showSubscriptions by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var focusedGroupId by rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var checkingAll by remember { androidx.compose.runtime.mutableStateOf(false) }
     val inspectingProfile = profiles.firstOrNull { it.id == inspectingProfileId }
 
-    BackHandler(enabled = inspectingProfileId != null || showSubscriptions || showLatency) {
+    LaunchedEffect(inspectingProfileId, profiles) {
+        if (inspectingProfileId != null && inspectingProfile == null) inspectingProfileId = null
+    }
+
+    BackHandler(enabled = inspectingProfileId != null || showSubscriptions || showLatency || focusedGroupId != null) {
         when {
             inspectingProfileId != null -> inspectingProfileId = null
             showSubscriptions -> showSubscriptions = false
             showLatency -> showLatency = false
+            focusedGroupId != null -> focusedGroupId = null
         }
     }
 
@@ -450,6 +469,10 @@ fun ShadowLinkConnections(
             settingsStore = settingsStore,
             profilesStore = profilesStore,
             onBack = { showSubscriptions = false },
+            onOpenProfiles = { groupId ->
+                showSubscriptions = false
+                focusedGroupId = groupId
+            },
         )
         return
     }
@@ -458,7 +481,7 @@ fun ShadowLinkConnections(
         ShadowLinkConnectionDetail(
             profile = inspectingProfile,
             selected = inspectingProfile.id == currentProfileId,
-            running = running,
+            active = (running || connecting) && inspectingProfile.id == activeProfileId,
             settingsStore = settingsStore,
             profilesStore = profilesStore,
             onBack = { inspectingProfileId = null },
@@ -470,6 +493,80 @@ fun ShadowLinkConnections(
     if (showLatency) {
         ShadowLatencyComparisonScreen(settingsStore, profiles, onBack = { showLatency = false })
         return
+    }
+
+    fun checkProfile(profile: ConnectionProfile, finished: (() -> Unit)? = null) {
+        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
+        val hashes = profile.effectiveVkHashes(globalHashes)
+        TunnelManager.scope.launch {
+            com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
+            withContext(Dispatchers.Main) { finished?.invoke() }
+        }
+    }
+
+    val visibleProfiles = focusedGroupId?.let { groupId -> profiles.filter { it.groupId == groupId } } ?: profiles
+    val groupById = groups.associateBy { it.id }
+    val subscriptionByGroupId = subscriptions
+        .filter { it.groupId.isNotBlank() }
+        .associateBy { it.groupId }
+    val sections = buildConnectionsSections(profiles, groups, subscriptions, focusedGroupId)
+
+    val profileCard: @Composable (ConnectionProfile) -> Unit = { profile ->
+        val markers = connectionMarkers(profile.id, currentProfileId, activeProfileId, running, connecting)
+        val selected = markers.selectedForNextStart
+        val active = markers.activeSession
+        val state = com.wdtt.client.ProfileDiagnostics.states[profile.id]
+        val checking = state?.let { it.running || it.requested } == true
+        val rtt = state?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
+        val failed = state?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR
+        SLCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { inspectingProfileId = profile.id }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(width = 42.dp, height = 48.dp)
+                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .10f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Storage, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text(profile.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (selected) Text("Выбран", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                        if (active) Text(if (markers.sessionStarting) "Запускается" else "VPN активен", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
+                    }
+                    when {
+                        checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                        rtt != null -> Text("Установление соединения: $rtt мс", color = latencyColor(rtt), style = MaterialTheme.typography.labelSmall)
+                        failed -> Text(state?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        state?.finishedAtMs != null -> Text("Проверка завершена без ответа", color = shadowWarningColor(), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (profile.vkHashSource == VKHashSource.SERVER) "Проверка — в разделе VK сервера" else "Доступность подключения",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        if (profile.vkHashSource == VKHashSource.SERVER) inspectingProfileId = profile.id
+                        else checkProfile(profile)
+                    },
+                    enabled = !checking && !checkingAll && !running && !connecting,
+                ) { Text(if (checking) "…" else if (profile.vkHashSource == VKHashSource.SERVER) "Открыть" else "Проверить") }
+            }
+        }
     }
 
     Column(
@@ -513,52 +610,36 @@ fun ShadowLinkConnections(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
         )
 
-        SLSectionTitle("Готовые подключения · ${profiles.size}", modifier = Modifier.padding(top = 4.dp))
+        if (focusedGroupId != null) {
+            val title = subscriptionByGroupId[focusedGroupId]?.name ?: groupById[focusedGroupId]?.name ?: "Группа"
+            SLCard {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(title, fontWeight = FontWeight.SemiBold)
+                        Text("Показаны профили выбранного источника", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                    androidx.compose.material3.TextButton(onClick = { focusedGroupId = null }) { Text("Показать все") }
+                }
+            }
+        }
 
-        if (profiles.isEmpty()) {
+        SLSectionTitle("Готовые подключения · ${visibleProfiles.size}", modifier = Modifier.padding(top = 4.dp))
+
+        if (visibleProfiles.isEmpty()) {
             Text(
-                "Подключений пока нет. Импортируйте готовое подключение с помощью кнопки выше.",
+                if (focusedGroupId == null) "Подключений пока нет. Импортируйте готовое подключение с помощью кнопки выше."
+                else "В этом источнике пока нет подключений.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                profiles.forEach { profile ->
-                    val selected = profile.id == currentProfileId
-                    SLCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    inspectingProfileId = profile.id
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier.size(width = 42.dp, height = 48.dp)
-                                    .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .10f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Storage,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                                Text(profile.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (selected) Text("Выбран", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                                    if (selected && running) Text("VPN работает", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
+                sections.forEach { section ->
+                    if (section.title.isNotBlank()) {
+                        Text(section.title, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
                     }
+                    section.profiles.forEach { profileCard(it) }
                 }
             }
             Text(
@@ -568,6 +649,28 @@ fun ShadowLinkConnections(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
+
+        SLPrimaryButton(
+            title = if (checkingAll) "Проверяем подключения…" else "Проверить все",
+            enabled = profiles.isNotEmpty() && !checkingAll && !running && !connecting,
+            onClick = {
+                checkingAll = true
+                TunnelManager.scope.launch {
+                    profiles.forEach { profile ->
+                        val hashes = profile.effectiveVkHashes(globalHashes)
+                        com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
+                    }
+                    withContext(Dispatchers.Main) { checkingAll = false }
+                }
+            },
+        )
+        Text(
+            if (running || connecting) "Проверка доступна после остановки VPN."
+            else "Проверяется получение TURN-доступа и рукопожатие. Выбранное подключение не меняется.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
 
         SLSectionTitle("Инструменты", modifier = Modifier.padding(top = 4.dp))
         Surface(
@@ -579,7 +682,7 @@ fun ShadowLinkConnections(
             Column {
                 ShadowSettingsRow("Подписки", "Сохранённые источники подключений", Icons.Outlined.Refresh) { showSubscriptions = true }
                 ShadowSettingsDivider()
-                ShadowSettingsRow("Сравнение задержек", "Проверка доступности профилей", Icons.Outlined.Speed) { showLatency = true }
+                ShadowSettingsRow("Результаты проверок", "Подробности по всем подключениям", Icons.Outlined.Speed) { showLatency = true }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -590,7 +693,7 @@ fun ShadowLinkConnections(
 private fun ShadowLinkConnectionDetail(
     profile: ConnectionProfile,
     selected: Boolean,
-    running: Boolean,
+    active: Boolean,
     settingsStore: SettingsStore,
     profilesStore: ProfilesStore,
     onBack: () -> Unit,
@@ -599,15 +702,21 @@ private fun ShadowLinkConnectionDetail(
 ) {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val running by TunnelManager.running.collectAsStateWithLifecycle()
+    val connecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
+    val activeVkSource by TunnelManager.activeVkSource.collectAsStateWithLifecycle()
+    val globalHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
     val manualPorts by settingsStore.manualPortsEnabled.collectAsStateWithLifecycle(initialValue = false)
     val dtlsPort by settingsStore.serverDtlsPort.collectAsStateWithLifecycle(initialValue = 56000)
     var shareProfile by remember { androidx.compose.runtime.mutableStateOf<ConnectionProfile?>(null) }
     var confirmDelete by remember { androidx.compose.runtime.mutableStateOf(false) }
     var copyInProgress by remember { androidx.compose.runtime.mutableStateOf(false) }
     var editIdentity by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var showAccessSource by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureServerVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var editTechnical by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var technicalReturnsToAccess by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     val advancedMode by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
     val managedServers by remember { ServersStore(context) }.servers.collectAsStateWithLifecycle(initialValue = emptyList())
     // Ownership is an explicit id association created by the VPS wizard.
@@ -628,6 +737,16 @@ private fun ShadowLinkConnectionDetail(
         profile.managedSubId.isNotBlank() -> "Из подписки"
         else -> "Локальное подключение"
     }
+    val diagnosticState = com.wdtt.client.ProfileDiagnostics.states[profile.id]
+    val checking = diagnosticState?.let { it.running || it.requested } == true
+    val diagnosticRtt = diagnosticState?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
+    val diagnosticFailed = diagnosticState?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR
+
+    fun checkProfile() {
+        if (checking || running || connecting) return
+        val hashes = profile.effectiveVkHashes(globalHashes)
+        TunnelManager.scope.launch { com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes) }
+    }
 
     if (editIdentity) {
         ShadowLinkIdentityEditor(
@@ -646,12 +765,36 @@ private fun ShadowLinkConnectionDetail(
         ShadowServerVkScreen(profile, profilesStore, onBack = { configureServerVk = false })
         return
     }
+    if (showAccessSource) {
+        ShadowAccessSourceScreen(
+            profile = profile,
+            settingsStore = settingsStore,
+            active = active,
+            activeVkSource = activeVkSource,
+            advancedMode = advancedMode,
+            onBack = { showAccessSource = false },
+            onOpenPersonal = { configureVk = true },
+            onOpenServer = { configureServerVk = true },
+            onOpenTechnical = {
+                showAccessSource = false
+                technicalReturnsToAccess = true
+                editTechnical = true
+            },
+        )
+        return
+    }
     if (editTechnical) {
         ShadowTechnicalProfileScreen(
             profile = profile,
             selected = selected,
             profilesStore = profilesStore,
-            onBack = { editTechnical = false },
+            onBack = {
+                editTechnical = false
+                if (technicalReturnsToAccess) {
+                    technicalReturnsToAccess = false
+                    showAccessSource = true
+                }
+            },
         )
         return
     }
@@ -666,6 +809,98 @@ private fun ShadowLinkConnectionDetail(
                 Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = FontFamily.Monospace)
                 Text("WG через VK TURN", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Text(sourceLabel, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(if (selected) "Выбран для следующего запуска" else "Не выбран для следующего запуска", color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    when {
+                        active && connecting && !running -> "VPN запускается с этим подключением"
+                        active && running -> "VPN сейчас работает с этим подключением"
+                        running || connecting -> "VPN сейчас использует другое подключение"
+                        else -> "VPN сейчас не подключён"
+                    },
+                    color = if (active) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                when {
+                    checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                    diagnosticRtt != null -> Text("Установление соединения: $diagnosticRtt мс", color = latencyColor(diagnosticRtt), style = MaterialTheme.typography.bodySmall)
+                    diagnosticFailed -> Text(diagnosticState?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLPrimaryButton(
+                    if (active && (running || connecting)) "VPN уже использует это подключение"
+                    else if (running || connecting) "Переключиться сейчас"
+                    else "Подключиться",
+                    enabled = !(active && (running || connecting)),
+                    onClick = {
+                        scope.launch {
+                            profilesStore.applyProfile(context, profile.id)
+                            (context as? MainActivity)?.prepareVpnThen { TunnelControl.startFromSavedSettings(context) }
+                            onProfileApplied()
+                        }
+                    },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow(
+                    title = if (selected) "Выбран для следующего запуска" else "Выбрать для следующего запуска",
+                    subtitle = if (selected) "Текущий профиль" else "Не запускает VPN",
+                    icon = Icons.Outlined.CheckCircle,
+                    showChevron = false,
+                    onClick = if (selected) null else ({
+                        scope.launch {
+                            profilesStore.applyProfile(context, profile.id)
+                        }
+                    }),
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow(
+                    "Проверить доступность",
+                    when {
+                        profile.vkHashSource == VKHashSource.SERVER -> "Используйте проверку в разделе VK сервера"
+                        checking -> "Проверяется TURN и рукопожатие…"
+                        diagnosticRtt != null -> "Установление соединения: $diagnosticRtt мс"
+                        diagnosticFailed -> diagnosticState?.verdict?.title ?: "Последняя проверка неуспешна"
+                        running || connecting -> "Доступно после остановки VPN"
+                        else -> "Не меняет выбор и не запускает VPN"
+                    },
+                    Icons.Outlined.Speed,
+                    showChevron = profile.vkHashSource == VKHashSource.SERVER,
+                    onClick = if (checking || running || connecting) null else if (profile.vkHashSource == VKHashSource.SERVER) ({ configureServerVk = true }) else ::checkProfile,
+                )
+            }
+
+            SLSectionTitle("Источник доступа", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLMenuRow(
+                    "Источник доступа",
+                    "Для следующего запуска: ${vkSourceTitle(profile.vkHashSource.storedValue)}",
+                    Icons.Outlined.VpnKey,
+                    showChevron = true,
+                ) { showAccessSource = true }
+            }
+
+            SLSectionTitle("Профиль", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLMenuRow("Название и группа", "Изменить локальные метаданные", Icons.Outlined.Edit, showChevron = true) { editIdentity = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (advancedMode) {
+                    SLMenuRow("Технические параметры", "Сервер, порты и локальный туннель", Icons.Outlined.Tune, showChevron = true) {
+                        technicalReturnsToAccess = false
+                        editTechnical = true
+                    }
+                }
+            }
+
+            SLSectionTitle("Поделиться", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                if (!connectionRole.canShareConnection) {
+                    SLMenuRow("Гостевой доступ нельзя передавать другим", "Новый доступ создаёт только владелец VPS", Icons.Outlined.AccountCircle, showChevron = false)
+                } else {
+                    SLMenuRow("Поделиться подключением", "QR, ссылка или файл .qwdtt", Icons.Outlined.Share, showChevron = true) { shareProfile = profile }
+                }
             }
 
             if (connectionRole.showsServerAdministration) {
@@ -677,60 +912,8 @@ private fun ShadowLinkConnectionDetail(
                 }
             }
 
-            SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
+            SLSectionTitle("Дополнительные действия", modifier = Modifier.padding(start = 0.dp))
             SLCard {
-                SLMenuRow(
-                    title = if (selected) "Выбран для следующего запуска" else "Выбрать для следующего запуска",
-                    subtitle = if (selected) "Текущий профиль" else "Не запускает VPN",
-                    icon = Icons.Outlined.CheckCircle,
-                    showChevron = false,
-                    onClick = if (selected) null else ({
-                        scope.launch {
-                            profilesStore.applyProfile(context, profile.id)
-                            onProfileApplied()
-                        }
-                    }),
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SLPrimaryButton(if (running && selected) "VPN уже подключён" else if (running) "Переключиться сейчас" else "Подключиться", enabled = !(running && selected), onClick = {
-                    scope.launch {
-                        profilesStore.applyProfile(context, profile.id)
-                        (context as? MainActivity)?.prepareVpnThen { TunnelControl.startFromSavedSettings(context) }
-                        onProfileApplied()
-                    }
-                })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SLMenuRow("Личный VK", "Вход, создание и проверка личных ссылок", Icons.Outlined.VpnKey, showChevron = true) { configureVk = true }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SLMenuRow(
-                    "VK сервера",
-                    when (profile.vkHashSource) {
-                        VKHashSource.SERVER -> "Используется автоматически · ${profile.serverVK.hashList().size} из 4"
-                        VKHashSource.PERSONAL -> "Не используется · выбран личный VK"
-                        VKHashSource.PROVIDED -> "Не используется · готовое подключение"
-                        VKHashSource.UNSPECIFIED -> "Источник ещё не синхронизирован"
-                    },
-                    Icons.Outlined.Storage,
-                    showChevron = true,
-                ) { configureServerVk = true }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (!connectionRole.canShareConnection) {
-                    SLMenuRow(
-                        "Гостевой доступ нельзя передавать другим",
-                        "Новый доступ создаёт только владелец VPS",
-                        Icons.Outlined.AccountCircle,
-                        showChevron = false,
-                    )
-                } else {
-                    SLMenuRow("Поделиться", "Ссылка, QR-код или файл .qwdtt", Icons.Outlined.Share, showChevron = true) { shareProfile = profile }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SLMenuRow("Название и группа", "Изменить локальное подключение", Icons.Outlined.Edit, showChevron = true) { editIdentity = true }
-                if (advancedMode) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SLMenuRow("Технические параметры", "Адрес, порты, VK-хеши и пароль", Icons.Outlined.Tune, showChevron = true) { editTechnical = true }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SLMenuRow(
                     "Создать копию подключения",
                     if (copyInProgress) "Сохраняем…" else "Независимая локальная копия",
@@ -755,13 +938,10 @@ private fun ShadowLinkConnectionDetail(
                         }
                     }),
                 )
-            }
-
-            SLSectionTitle("Удаление", modifier = Modifier.padding(start = 0.dp))
-            SLCard {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SLMenuRow(
                     "Удалить подключение",
-                    if (running && selected) {
+                    if (active && (running || connecting)) {
                         "Сначала отключите работающий VPN"
                     } else if (isManagedByThisApp) {
                         "Сам VPS и его настройка останутся без изменений"
@@ -771,7 +951,7 @@ private fun ShadowLinkConnectionDetail(
                     Icons.Outlined.Delete,
                     tint = MaterialTheme.colorScheme.error,
                     showChevron = false,
-                    onClick = if (running && selected) null else ({ confirmDelete = true }),
+                    onClick = if (active && (running || connecting)) null else ({ confirmDelete = true }),
                 )
             }
             Spacer(Modifier.height(24.dp))
@@ -801,6 +981,99 @@ private fun ShadowLinkConnectionDetail(
                 scope.launch { profilesStore.deleteProfile(profile.id); onBack() }
             },
         )
+    }
+}
+
+@Composable
+private fun ShadowAccessSourceScreen(
+    profile: ConnectionProfile,
+    settingsStore: SettingsStore,
+    active: Boolean,
+    activeVkSource: String,
+    advancedMode: Boolean,
+    onBack: () -> Unit,
+    onOpenPersonal: () -> Unit,
+    onOpenServer: () -> Unit,
+    onOpenTechnical: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val globalHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
+    val personalCount = profile.personalVkHashes.split(Regex("[,;\\s]+"))
+        .count { it.isNotBlank() }
+    val profileCount = profile.vkHashes.split(Regex("[,;\\s]+"))
+        .count { it.isNotBlank() }
+    val globalCount = globalHashes.split(Regex("[,;\\s]+"))
+        .count { it.isNotBlank() }
+    val serverCount = profile.serverVK.hashList().size
+
+    ShadowLinkDetailFrame("Источник доступа", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLCard {
+                Text("Транспорт", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                Text("VK TURN", fontWeight = FontWeight.SemiBold)
+                Text("VPN-сервер: ${profile.peer}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Для следующего запуска: ${vkSourceTitle(profile.vkHashSource.storedValue)}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (active) "Активная сессия: ${vkSourceTitle(activeVkSource)}"
+                    else "Этот профиль сейчас не используется активной сессией",
+                    color = if (active) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            SLSectionTitle("Доступные источники", modifier = Modifier.padding(start = 0.dp))
+            SLCard {
+                SLMenuRow(
+                    "Личный VK",
+                    "Сохранено личных ссылок: $personalCount из 4",
+                    Icons.Outlined.VpnKey,
+                    showChevron = true,
+                    onClick = onOpenPersonal,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow(
+                    "VK сервера",
+                    when {
+                        profile.vkHashSource == VKHashSource.SERVER -> "Назначен для подключения · $serverCount из 4"
+                        serverCount > 0 -> "Сохранено для устройства: $serverCount из 4"
+                        else -> "Набор устройства ещё не создан"
+                    },
+                    Icons.Outlined.Storage,
+                    showChevron = true,
+                    onClick = onOpenServer,
+                )
+                if (!profile.useGlobalHashes || profile.vkHashSource == VKHashSource.PROVIDED) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLMenuRow(
+                        "Ссылки профиля",
+                        "Сохранено в подключении: $profileCount",
+                        Icons.Outlined.DataObject,
+                        showChevron = advancedMode,
+                        onClick = if (advancedMode) onOpenTechnical else null,
+                    )
+                }
+                if (profile.useGlobalHashes) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLMenuRow(
+                        "Общий список",
+                        "Используется общий список · сохранено: $globalCount",
+                        Icons.Outlined.Refresh,
+                        showChevron = false,
+                    )
+                }
+            }
+            Text(
+                "Личные ссылки, серверные хеши и данные готового профиля хранятся раздельно. Изменения применяются при следующем подключении.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -1171,6 +1444,7 @@ private fun ShadowPersonalVkScreen(
                             val keepManagedSource = managedSource && latest.vkHashSource in setOf(
                                 VKHashSource.SERVER,
                                 VKHashSource.PROVIDED,
+                                VKHashSource.CATALOG,
                             )
                             val savedProfile = if (keepManagedSource) {
                                 latest.copy(personalVkHashes = newPersonalHashes)
@@ -1183,6 +1457,10 @@ private fun ShadowPersonalVkScreen(
                                 )
                             }
                             profilesStore.saveProfile(savedProfile)
+                            created.forEach { hash ->
+                                VKLocalRoomArchive.record(context, listOf(hash), "android-created:${profile.id}")
+                            }
+                            VKCreatedRoomSync.capture(context, savedProfile, created)
                             effectiveSource = savedProfile.vkHashSource
                             personalHashes = newPersonalHashes
                             val successMessage = when {
@@ -1286,6 +1564,8 @@ private fun ShadowPersonalVkScreen(
                             latest.copy(personalVkHashes = newPersonalHashes)
                         }
                         profilesStore.saveProfile(savedProfile)
+                        VKLocalRoomArchive.record(context, listOf(replacement), "android-created:${profile.id}")
+                        VKCreatedRoomSync.capture(context, savedProfile, listOf(replacement))
                         effectiveSource = savedProfile.vkHashSource
                         personalHashes = newPersonalHashes
                         val successMessage = "Личная ссылка $slot пересоздана"
@@ -1550,6 +1830,7 @@ private fun ShadowServerVkScreen(
                 Text(
                     when (profile.vkHashSource) {
                         VKHashSource.PERSONAL -> "Администратор выбрал личный VK. Серверный набор сохранён отдельно, но не используется новым подключением."
+                        VKHashSource.CATALOG -> "Администратор выбрал хеши из базы и личный вход VK пользователя. Серверный набор сохранён отдельно."
                         else -> "Администратор выбрал готовое подключение. Серверный набор сохранён отдельно, но не используется новым подключением."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2175,7 +2456,9 @@ fun ShadowLinkSettingsMenu(
         ShadowSettingsSection("Аккаунт") {
             ShadowSettingsRow(
                 "Аккаунт VK",
-                if (VkAuthWebViewManager.hasVkSessionCookie()) "Вход сохранён на Android" else "Вход не выполнен",
+                if (VkAuthWebViewManager.hasVkSessionCookie()) {
+                    VkAuthWebViewManager.savedVkAccountSummary() ?: "Вход сохранён, профиль не определён"
+                } else "Вход не выполнен",
                 Icons.Outlined.AccountCircle,
             ) { onOpenPage(5) }
         }
@@ -2199,7 +2482,7 @@ fun ShadowLinkSettingsMenu(
             ShadowSettingsRow("Расширенный режим", "Технические инструменты", Icons.Outlined.Tune) { onOpenPage(12) }
         }
         ShadowSettingsSection("О приложении") {
-            ShadowSettingsRow("Shadow Link", "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}", Icons.Outlined.Info) { onOpenPage(13) }
+            ShadowSettingsRow("О приложении / Диагностика", "${BuildConfig.VERSION_NAME.removePrefix("v")} · сборка ${BuildConfig.VERSION_CODE}", Icons.Outlined.Info) { onOpenPage(13) }
         }
         Spacer(Modifier.height(32.dp))
     }

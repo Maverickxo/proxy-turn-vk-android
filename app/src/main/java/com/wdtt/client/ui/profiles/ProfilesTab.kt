@@ -646,8 +646,14 @@ fun ProfilesTab(
     if (showAddSubscriptionDialog) {
         AddSubscriptionDialog(
             saving = savingSubscription,
-            onDismiss = { if (!savingSubscription) showAddSubscriptionDialog = false },
+            onDismiss = {
+                if (!savingSubscription) {
+                    showAddSubscriptionDialog = false
+                    onCreateFlowFinished()
+                }
+            },
             onConfirm = { url ->
+                if (savingSubscription) return@AddSubscriptionDialog
                 savingSubscription = true
                 scope.launch {
                     val result = profilesStore.addSubscription(url)
@@ -768,7 +774,7 @@ fun ProfilesTab(
 
     if (scannedProfile != null) {
         val profile = scannedProfile!!
-        SLFullScreenSheet(title = "Импорт профиля", onDismiss = { scannedProfile = null }) {
+        SLFullScreenSheet(title = "Импорт профиля", onDismiss = { scannedProfile = null; onCreateFlowFinished() }) {
             SLCard {
                 SLMenuRow(profile.name, profile.peer, Icons.Filled.Download, tint = MaterialTheme.colorScheme.primary)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -788,7 +794,7 @@ fun ProfilesTab(
                     onCreateFlowFinished()
                 }
             })
-            SLSecondaryButton("Отмена", onClick = { scannedProfile = null })
+            SLSecondaryButton("Отмена", onClick = { scannedProfile = null; onCreateFlowFinished() })
         }
     }
 
@@ -798,7 +804,7 @@ fun ProfilesTab(
         var folderNameInput by remember { mutableStateOf(parsed.suggestedName ?: "Новая группа") }
         val importBlocked = groups.find { it.name.equals(folderNameInput.trim(), ignoreCase = true) }
             ?.let { subscriptionGroupIds.contains(it.id) } == true
-        SLFullScreenSheet(title = "Импорт группы", onDismiss = { scannedMultipleProfiles = null }) {
+        SLFullScreenSheet(title = "Импорт группы", onDismiss = { scannedMultipleProfiles = null; onCreateFlowFinished() }) {
             SLCard {
                 SLMenuRow("Найдено профилей: ${list.size}", parsed.description, Icons.Filled.Folder)
                 if (parsed.trafficUsedMb > 0 || parsed.trafficLimitMb > 0) {
@@ -849,7 +855,7 @@ fun ProfilesTab(
                             onCreateFlowFinished()
                         }
                     }, enabled = !importBlocked && folderNameInput.trim().isNotEmpty())
-            SLSecondaryButton("Отмена", onClick = { scannedMultipleProfiles = null })
+            SLSecondaryButton("Отмена", onClick = { scannedMultipleProfiles = null; onCreateFlowFinished() })
         }
     }
 

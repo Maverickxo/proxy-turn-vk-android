@@ -8,6 +8,7 @@ package com.wdtt.client
 fun ConnectionProfile.effectiveVkHashes(globalVkHashes: String): String = when (vkHashSource) {
     VKHashSource.SERVER -> serverVK.hashes
     VKHashSource.PERSONAL -> personalVkHashes.ifBlank { vkHashes }
+    VKHashSource.CATALOG -> serverVK.catalogHashes.ifBlank { vkHashes }
     VKHashSource.PROVIDED -> if (useGlobalHashes) globalVkHashes else vkHashes
     VKHashSource.UNSPECIFIED -> when {
         // Compatibility with profiles saved before vkHashSource existed.
@@ -40,6 +41,10 @@ fun ConnectionProfile.connectionValidationIssue(
         if (serverVK.hashList().size != 4) return "Сервер не подготовил 4 VK-хеша для этого телефона."
         return null
     }
+
+    if (vkHashSource == VKHashSource.CATALOG &&
+        vkAuthorizationMode == VKAuthorizationMode.ANONYMOUS
+    ) return "Для хешей из базы нужен вход в личный VK."
 
     val source = effectiveVkHashes(globalVkHashes)
     val hashes = source

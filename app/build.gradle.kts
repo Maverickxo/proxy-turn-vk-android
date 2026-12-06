@@ -36,8 +36,8 @@ android {
         applicationId = "net.shadowlink.client"
         minSdk = 28
         targetSdk = 35
-        versionCode = 87
-        versionName = "1.6.4-shadowlink.33"
+        versionCode = 88
+        versionName = "1.6.4-shadowlink.34"
         buildConfigField("String", "TUNNEL_ENGINE_VERSION", "\"go-core/$gitRevision\"")
         buildConfigField("String", "BUNDLED_SERVER_VERSION", "\"$bundledServerVersion\"")
 

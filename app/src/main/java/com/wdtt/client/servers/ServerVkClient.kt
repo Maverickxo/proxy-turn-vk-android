@@ -126,6 +126,10 @@ data class ServerVKReply(
     val clientProtocol: Int = 0,
     val requestState: String = "",
     val requestOperation: String = "",
+    val enrollmentToken: String = "",
+    val enrollmentExpiresAt: Long = 0L,
+    val enrollmentPassword: String = "",
+    val enrollmentPayload: String = "",
 )
 
 class ServerVKFailure(
@@ -145,6 +149,9 @@ class ServerVKFailure(
             } else "Сессия VK сервера устарела. Администратору нужно обновить вход VK на сервере."
             "unauthorized" -> "Сервер не разрешил доступ. Проверьте срок действия и привязку этого телефона."
             "device_limit" -> "Достигнут лимит устройств. Администратор должен отвязать старое устройство или увеличить лимит."
+            "enrollment_expired" -> "Одноразовый QR истёк. Создайте новый QR на первом устройстве."
+            "enrollment_used" -> "Этот одноразовый QR уже использован другим устройством."
+            "unsupported" -> "Сервер ещё не поддерживает добавление устройства. Обновите серверную часть."
             "device_bound" -> "Этот доступ уже привязан к другому устройству."
             "access_expired" -> "Срок действия подключения закончился."
             "access_disabled" -> "Администратор отключил это подключение."
@@ -183,6 +190,13 @@ object ServerVKClient {
         uri.toURL()
     }.getOrNull()
 
+    /** Enrollment links may only point back to the managed server in the profile. */
+    fun managedEndpoint(raw: String, peer: String): URL? {
+        val url = endpoint(raw) ?: return null
+        val peerHost = PeerAddress.host(peer).takeIf(String::isNotBlank) ?: return null
+        return url.takeIf { it.host.equals(peerHost, ignoreCase = true) && it.port == 8443 }
+    }
+
     suspend fun request(
         connection: ServerVKConnection,
         operation: String,
@@ -190,6 +204,8 @@ object ServerVKClient {
         hash: String? = null,
         minimumReady: Boolean = false,
         stepwise: Boolean = false,
+        enrollmentToken: String? = null,
+        enrollmentPayload: String? = null,
     ): ServerVKReply = withContext(Dispatchers.IO) {
         val url = endpoint(connection.url) ?: throw ServerVKFailure("invalid_endpoint")
         require(runCatching { UUID.fromString(connection.deviceId) }.isSuccess) { "Неверный идентификатор устройства" }
@@ -200,6 +216,11 @@ object ServerVKClient {
             put("requestID", requestId.lowercase())
             put("operation", operation)
             hash?.let { put("hash", it) }
+            enrollmentToken?.let { put("enrollmentToken", it) }
+            enrollmentPayload?.let {
+                require(it.length <= 128 * 1024 && it.matches(Regex("^[A-Za-z0-9_-]+$"))) { "Неверный зашифрованный пакет VK" }
+                put("enrollmentPayload", it)
+            }
             if (minimumReady) put("minimumReady", true)
             if (stepwise) put("stepwise", true)
         }.toString().toByteArray(Charsets.UTF_8)
@@ -297,6 +318,10 @@ object ServerVKClient {
             clientProtocol = value.optInt("clientProtocol"),
             requestState = value.optString("requestState"),
             requestOperation = value.optString("requestOperation"),
+            enrollmentToken = value.optString("enrollmentToken"),
+            enrollmentExpiresAt = value.optLong("enrollmentExpiresAt"),
+            enrollmentPassword = value.optString("enrollmentPassword"),
+            enrollmentPayload = value.optString("enrollmentPayload"),
         )
     }
 

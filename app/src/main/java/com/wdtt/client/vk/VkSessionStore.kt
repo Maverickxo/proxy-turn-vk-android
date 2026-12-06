@@ -36,15 +36,22 @@ class VkSessionStore(context: Context) {
     private val secureStore = SecureStringStore(context.applicationContext)
 
     fun cookieHeader(): String {
+        val expiry = prefs.getLong(KEY_COOKIE_EXPIRY, 0L)
+        if (expiry > 0L && expiry <= System.currentTimeMillis()) {
+            clear()
+            return ""
+        }
         val decrypted = secureStore.decrypt(prefs.getString(KEY_COOKIE_HEADER, null))
         return VkCookieHeader.fromCookieStrings(listOf(decrypted)).orEmpty()
     }
 
     fun hasSession(): Boolean = cookieHeader().isNotBlank()
 
-    fun saveCookieHeader(header: String): Boolean {
+    fun saveCookieHeader(header: String, expiresAtSeconds: Long = 0L): Boolean {
         val normalized = VkCookieHeader.fromCookieStrings(listOf(header)) ?: return false
         val editor = prefs.edit().putString(KEY_COOKIE_HEADER, secureStore.encrypt(normalized))
+        if (expiresAtSeconds > 0L) editor.putLong(KEY_COOKIE_EXPIRY, expiresAtSeconds * 1_000L)
+        else editor.remove(KEY_COOKIE_EXPIRY)
         if (normalized != cookieHeader()) {
             editor.remove(KEY_CALL_TOKEN)
                 .remove(KEY_CALL_TOKEN_EXPIRY)
@@ -59,6 +66,67 @@ class VkSessionStore(context: Context) {
         editor.apply()
         return true
     }
+
+    data class TransferredCallToken(val token: String, val expiresAtSeconds: Long)
+
+    /** A conservative expiry is used for legacy WebView sessions whose cookie jar omitted Expires. */
+    fun exportCookieExpirySeconds(nowMillis: Long = System.currentTimeMillis()): Long? {
+        if (cookieHeader().isBlank()) return null
+        val stored = prefs.getLong(KEY_COOKIE_EXPIRY, 0L)
+        return if (stored - nowMillis > TOKEN_SAFETY_MILLIS) stored / 1_000L
+        else (nowMillis + LEGACY_COOKIE_TRANSFER_LIFETIME_MILLIS) / 1_000L
+    }
+
+    fun exportCallToken(nowMillis: Long = System.currentTimeMillis()): TransferredCallToken? {
+        val token = validCallToken(nowMillis) ?: return null
+        val expiry = prefs.getLong(KEY_CALL_TOKEN_EXPIRY, 0L)
+        return TransferredCallToken(token, expiry / 1_000L)
+    }
+
+    /** Stores a transferred session in one SharedPreferences transaction. */
+    fun restoreTransferred(
+        cookieHeader: String,
+        cookieExpiresAtSeconds: Long,
+        callToken: String?,
+        callTokenExpiresAtSeconds: Long?,
+        accountLabel: String?,
+        accountId: Long?,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean = runCatching {
+        val normalized = VkCookieHeader.fromCookieStrings(listOf(cookieHeader)) ?: return false
+        require(cookieExpiresAtSeconds * 1_000L - nowMillis > TOKEN_SAFETY_MILLIS)
+        val fingerprint = cookieFingerprint(normalized) ?: return false
+        val label = accountLabel?.trim()?.takeIf(String::isNotBlank)
+        require(label == null || label.length in 2..120)
+        require(accountId == null || accountId > 0L)
+        val tokenExpiry = callTokenExpiresAtSeconds?.times(1_000L)
+        require((callToken == null) == (tokenExpiry == null))
+        if (callToken != null) {
+            require(callToken.isNotBlank() && callToken.toByteArray().size <= 16_384)
+            require(tokenExpiry!! - nowMillis > TOKEN_SAFETY_MILLIS)
+        }
+        val editor = prefs.edit()
+            .putString(KEY_COOKIE_HEADER, secureStore.encrypt(normalized))
+            .putLong(KEY_COOKIE_EXPIRY, cookieExpiresAtSeconds * 1_000L)
+            .remove(LEGACY_CALL_TOKEN)
+            .remove(LEGACY_CALL_TOKEN_EXPIRY)
+            .remove(LEGACY_CALL_TOKEN_COOKIE)
+        if (callToken != null) {
+            editor.putString(KEY_CALL_TOKEN, secureStore.encrypt(callToken))
+                .putLong(KEY_CALL_TOKEN_EXPIRY, tokenExpiry!!)
+                .putString(KEY_CALL_TOKEN_COOKIE, fingerprint)
+        } else {
+            editor.remove(KEY_CALL_TOKEN).remove(KEY_CALL_TOKEN_EXPIRY).remove(KEY_CALL_TOKEN_COOKIE)
+        }
+        if (label != null) {
+            editor.putString(KEY_ACCOUNT_LABEL, secureStore.encrypt(label))
+                .putString(KEY_ACCOUNT_COOKIE, fingerprint)
+            if (accountId != null) editor.putLong(KEY_ACCOUNT_ID, accountId) else editor.remove(KEY_ACCOUNT_ID)
+        } else {
+            editor.remove(KEY_ACCOUNT_LABEL).remove(KEY_ACCOUNT_ID).remove(KEY_ACCOUNT_COOKIE)
+        }
+        editor.commit()
+    }.getOrDefault(false)
 
     /** Human-readable identity bound to the exact encrypted cookie session. */
     fun accountLabel(): String? {
@@ -142,6 +210,7 @@ class VkSessionStore(context: Context) {
     fun clear() {
         prefs.edit()
             .remove(KEY_COOKIE_HEADER)
+            .remove(KEY_COOKIE_EXPIRY)
             .remove(KEY_CALL_TOKEN)
             .remove(KEY_CALL_TOKEN_EXPIRY)
             .remove(KEY_CALL_TOKEN_COOKIE)
@@ -166,6 +235,7 @@ class VkSessionStore(context: Context) {
         private const val TOKEN_SAFETY_MILLIS = 30_000L
         const val PREFS = "vk_session_secure"
         const val KEY_COOKIE_HEADER = "cookie_header_enc"
+        const val KEY_COOKIE_EXPIRY = "cookie_expiry"
         // v2 deliberately invalidates tokens acquired by the old silent HTTP
         // flow, which VK could accept at OAuth and reject at calls.start.
         const val KEY_CALL_TOKEN = "call_token_v2_enc"
@@ -177,6 +247,7 @@ class VkSessionStore(context: Context) {
         private const val LEGACY_CALL_TOKEN = "call_token_enc"
         private const val LEGACY_CALL_TOKEN_EXPIRY = "call_token_expiry"
         private const val LEGACY_CALL_TOKEN_COOKIE = "call_token_cookie"
+        private const val LEGACY_COOKIE_TRANSFER_LIFETIME_MILLIS = 86_400_000L
 
         internal fun callTokenLifetimeMillis(expiresIn: String?): Long? {
             val seconds = expiresIn?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }

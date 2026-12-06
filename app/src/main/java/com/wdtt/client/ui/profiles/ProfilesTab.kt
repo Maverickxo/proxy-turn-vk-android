@@ -48,6 +48,8 @@ import androidx.compose.ui.text.PlatformTextStyle
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.ConnectionProfile
 import com.wdtt.client.DeviceIdentity
+import com.wdtt.client.DeviceEnrollmentClient
+import com.wdtt.client.DeviceEnrollmentLink
 import com.wdtt.client.ServerVKClient
 import com.wdtt.client.ServerVKSettings
 import com.wdtt.client.VKHashSource
@@ -393,6 +395,9 @@ fun ProfilesTab(
     var pendingDeletes by remember { mutableStateOf(setOf<String>()) }
     var scannedProfile by remember { mutableStateOf<ConnectionProfile?>(null) }
     var scannedMultipleProfiles by remember { mutableStateOf<ParsedSubscription?>(null) }
+    var pendingEnrollment by remember { mutableStateOf<DeviceEnrollmentLink?>(null) }
+    var enrollmentImporting by remember { mutableStateOf(false) }
+    var enrollmentImportError by remember { mutableStateOf<String?>(null) }
     var showFormatsInfoDialog by rememberSaveable { mutableStateOf(false) }
     var deviceStatuses by remember { mutableStateOf<Map<String, ProfileDeviceStatus>>(emptyMap()) }
     var unbindTarget by remember { mutableStateOf<ConnectionProfile?>(null) }
@@ -402,6 +407,18 @@ fun ProfilesTab(
     val advancedMode by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
 
     fun prepareImport(rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.startsWith("qwdtt://enroll", ignoreCase = true)) {
+            val link = DeviceEnrollmentLink.parse(trimmed)
+            if (link == null) {
+                Toast.makeText(context, "QR добавления устройства повреждён или истёк", Toast.LENGTH_LONG).show()
+                return
+            }
+            showCreateSheet = false
+            enrollmentImportError = null
+            pendingEnrollment = link
+            return
+        }
         val parsed = parseMultipleConfigs(rawText)
         if (parsed == null) {
             Toast.makeText(context, "Ссылка или файл не распознаны", Toast.LENGTH_LONG).show()
@@ -452,16 +469,7 @@ fun ProfilesTab(
         if (uri != null) {
             try {
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                val parsed = parseMultipleConfigs(text)
-                if (parsed != null) {
-                    if (parsed.profiles.size == 1) {
-                        scannedProfile = parsed.profiles.first()
-                    } else {
-                        scannedMultipleProfiles = parsed
-                    }
-                } else {
-                    Toast.makeText(context, "Неверный формат файла", Toast.LENGTH_LONG).show()
-                }
+                prepareImport(text)
             } catch (e: Exception) {
                 Toast.makeText(context, "Ошибка чтения файла: ${e.message}", Toast.LENGTH_SHORT).show()
             }
@@ -479,16 +487,7 @@ fun ProfilesTab(
             } else {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
             }
-            val parsed = parseMultipleConfigs(text)
-            if (parsed != null) {
-                if (parsed.profiles.size == 1) {
-                    scannedProfile = parsed.profiles.first()
-                } else {
-                    scannedMultipleProfiles = parsed
-                }
-            } else {
-                Toast.makeText(context, "Неверный формат файла", Toast.LENGTH_LONG).show()
-            }
+            prepareImport(text)
         } catch (e: Exception) {
             Toast.makeText(context, "Ошибка чтения файла: ${e.message}", Toast.LENGTH_SHORT).show()
         }
@@ -795,6 +794,75 @@ fun ProfilesTab(
                 }
             })
             SLSecondaryButton("Отмена", onClick = { scannedProfile = null; onCreateFlowFinished() })
+        }
+    }
+
+    if (pendingEnrollment != null) {
+        val link = pendingEnrollment!!
+        SLFullScreenSheet(
+            title = "Добавить моё устройство",
+            onDismiss = {
+                if (!enrollmentImporting) {
+                    pendingEnrollment = null
+                    enrollmentImportError = null
+                    onCreateFlowFinished()
+                }
+            },
+        ) {
+            SLCard {
+                SLMenuRow(link.name, link.peer, Icons.Filled.Download, tint = MaterialTheme.colorScheme.primary)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLValueRow("Источник VK", when (link.vkSource) {
+                    VKHashSource.SERVER -> "Хеши сервера"
+                    VKHashSource.PERSONAL -> "Личные хеши"
+                    VKHashSource.CATALOG -> "Каталог сервера"
+                    else -> "Готовые хеши"
+                })
+            }
+            Text(
+                link.confirmationMessage,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            enrollmentImportError?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            SLPrimaryButton(
+                title = if (enrollmentImporting) "Добавляем…" else "Добавить это устройство",
+                enabled = !enrollmentImporting,
+                onClick = {
+                    enrollmentImporting = true
+                    enrollmentImportError = null
+                    scope.launch {
+                        try {
+                            val existing = DeviceEnrollmentClient.findExisting(profiles, link)
+                            // Even a stale local profile must redeem: the server returns the
+                            // credential and device binding for this exact phone.
+                            val result = DeviceEnrollmentClient.redeem(context, link, existing)
+                            DeviceEnrollmentClient.storeResult(context, profilesStore, result, existing)
+                            profilesStore.applyProfile(context, result.profile.id)
+                            onProfileApplied()
+                            Toast.makeText(context, "Устройство добавлено. VPN-профиль и вход VK перенесены безопасно.", Toast.LENGTH_LONG).show()
+                            pendingEnrollment = null
+                            onCreateFlowFinished()
+                        } catch (failure: Exception) {
+                            enrollmentImportError = failure.message ?: "Не удалось добавить устройство"
+                        } finally {
+                            enrollmentImporting = false
+                        }
+                    }
+                },
+            )
+            SLSecondaryButton(
+                "Отмена",
+                onClick = {
+                    pendingEnrollment = null
+                    enrollmentImportError = null
+                    onCreateFlowFinished()
+                },
+                enabled = !enrollmentImporting,
+            )
         }
     }
 

@@ -71,6 +71,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="qwdtt" android:host="config" />
             </intent-filter>
+            <!-- Одноразовое добавление второго устройства к существующему пользователю. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="qwdtt" android:host="enroll" />
+            </intent-filter>
         </activity>
 
         <activity

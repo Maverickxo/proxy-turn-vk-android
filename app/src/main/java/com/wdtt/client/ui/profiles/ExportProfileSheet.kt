@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,6 +66,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.DeviceEnrollmentClient
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.VKHashSource
 import kotlinx.coroutines.Dispatchers
@@ -83,12 +85,17 @@ fun ExportProfileSheet(
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showLink by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf("") }
+    var enrollmentError by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var enrollmentExpiry by remember { mutableStateOf(0L) }
+    var reload by remember { mutableStateOf(0) }
     val warningColor = if (MaterialTheme.colorScheme.background.luminance() > .5f) Color(0xFF9B6500) else Color(0xFFF4BC67)
 
     val exportPeer = remember(profile.peer, serverDtlsPort) {
         PeerAddress.ensurePort(profile.peer, serverDtlsPort)
     }
-    val link = remember(profile, exportPeer) {
+    val legacyLink = remember(profile, exportPeer) {
         val nameEsc = URLEncoder.encode(profile.name, "UTF-8")
         val peerEsc = URLEncoder.encode(exportPeer, "UTF-8")
         val exportedHashes = profile.vkHashes.takeIf {
@@ -105,9 +112,29 @@ fun ExportProfileSheet(
         }.orEmpty()
         "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart&pass=$passEsc$dkPart"
     }
+    val enrollmentMode = profile.invitationId.isNotBlank()
 
-    LaunchedEffect(link) {
-        qrBitmap = withContext(Dispatchers.Default) { generateQrCode(link, 600) }
+    LaunchedEffect(profile.id, reload) {
+        copied = false
+        showLink = false
+        enrollmentError = null
+        qrBitmap = null
+        link = ""
+        enrollmentExpiry = 0L
+        if (enrollmentMode) {
+            loading = true
+            runCatching { DeviceEnrollmentClient.create(context, profile, serverDtlsPort) }
+                .onSuccess {
+                    link = DeviceEnrollmentClient.buildUri(it)
+                    enrollmentExpiry = it.expiresAt
+                }
+                .onFailure { enrollmentError = it.message ?: "Не удалось создать одноразовый QR" }
+            loading = false
+        } else {
+            link = legacyLink
+            enrollmentExpiry = 0L
+        }
+        if (link.isNotBlank()) qrBitmap = withContext(Dispatchers.Default) { generateQrCode(link, 600) }
     }
 
     Dialog(
@@ -129,7 +156,7 @@ fun ExportProfileSheet(
                         modifier = Modifier.clickable(onClick = onDismissRequest).padding(vertical = 12.dp, horizontal = 4.dp),
                     )
                     Text(
-                        "Поделиться",
+                        if (enrollmentMode) "Добавить моё устройство" else "Поделиться",
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -152,36 +179,50 @@ fun ExportProfileSheet(
                         style = MaterialTheme.typography.bodyMedium,
                     )
 
-                    Box(
-                        modifier = Modifier.size(244.dp).background(Color.White, RoundedCornerShape(24.dp)).padding(14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        qrBitmap?.let {
-                            Image(it.asImageBitmap(), "QR-код профиля ${profile.name}", Modifier.fillMaxSize())
+                    if (loading) {
+                        CircularProgressIndicator()
+                        Text("Создаём одноразовый QR…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Box(
+                            modifier = Modifier.size(244.dp).background(Color.White, RoundedCornerShape(24.dp)).padding(14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            qrBitmap?.let {
+                                Image(it.asImageBitmap(), "QR-код профиля ${profile.name}", Modifier.fillMaxSize())
+                            }
                         }
                     }
 
-                    Row(
+                    enrollmentError?.let { message ->
+                        Text(message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                        SLSecondaryAction("Создать новый QR", Icons.Outlined.WarningAmber) { reload++ }
+                    }
+
+                    if (link.isNotBlank()) Row(
                         modifier = Modifier.fillMaxWidth().background(Color(0xFF9B6500).copy(alpha = .20f), RoundedCornerShape(14.dp)).padding(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Icon(Icons.Outlined.WarningAmber, null, tint = warningColor)
                         Text(
-                            "В ссылке, QR и файле находятся отдельный пароль пользователя и VK-хеши. Передавайте их только тому, кому доверяете.",
+                            if (enrollmentMode) {
+                                "QR одноразовый и действует 10 минут. Он передаёт вход VK и личные хеши в сквозном шифровании: человек с QR сможет получить эту VK-сессию. Пароль VPN в QR не записывается."
+                            } else {
+                                "В ссылке, QR и файле находятся отдельный пароль пользователя и VK-хеши. Передавайте их только тому, кому доверяете."
+                            },
                             color = warningColor,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
                     }
 
-                    SLPrimaryButton(
+                    if (link.isNotBlank()) SLPrimaryButton(
                         title = "Поделиться ссылкой",
                         onClick = { shareText(context, link) },
                         icon = Icons.Outlined.Share,
                     )
 
-                    SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
+                    if (link.isNotBlank()) SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { showLink = !showLink }.padding(vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -205,7 +246,7 @@ fun ExportProfileSheet(
                         }
                     }
 
-                    SLSecondaryAction(
+                    if (link.isNotBlank()) SLSecondaryAction(
                         title = if (copied) "Ссылка скопирована" else "Копировать ссылку",
                         icon = if (copied) Icons.Outlined.CheckCircle else Icons.Outlined.ContentCopy,
                     ) {
@@ -215,12 +256,18 @@ fun ExportProfileSheet(
                         Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
                     }
 
-                    SLSecondaryAction("Поделиться файлом .qwdtt", Icons.Outlined.Description) {
-                        shareProfileFile(context, profile, exportPeer)
+                    if (!enrollmentMode) {
+                        SLSecondaryAction("Поделиться файлом .qwdtt", Icons.Outlined.Description) {
+                            shareProfileFile(context, profile, exportPeer)
+                        }
                     }
 
                     Text(
-                        "Откройте QR, ссылку или файл приложением Shadow Link. Android понимает ту же ссылку и до четырёх VK-хешей.",
+                        if (enrollmentMode && enrollmentExpiry > 0) {
+                            "Откройте Shadow Link на другом iPhone или Android и отсканируйте QR. Новый пользователь не создаётся."
+                        } else {
+                            "Откройте QR, ссылку или файл приложением Shadow Link. Android понимает ту же ссылку и до четырёх VK-хешей."
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,

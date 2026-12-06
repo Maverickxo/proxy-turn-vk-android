@@ -32,6 +32,16 @@ class ServerVkClientTest {
         assertEquals(VKHashSource.SERVER, reply.source)
     }
 
+    @Test
+    fun parsesEnrollmentPayloadWithoutLoggingOrTransformingIt() {
+        val reply = ServerVKClient.parseReply(
+            """{"ok":true,"enrollmentToken":"${"T".repeat(32)}","enrollmentExpiresAt":4102444800,"enrollmentPassword":"vpn-secret","enrollmentPayload":"AAECAwQFBgcICQoL"}"""
+        )
+
+        assertEquals("AAECAwQFBgcICQoL", reply.enrollmentPayload)
+        assertEquals("vpn-secret", reply.enrollmentPassword)
+    }
+
     @Test(expected = ServerVKFailure::class)
     fun rejectsDuplicateHashes() {
         ServerVKClient.parseReply("""{"ok":true,"hashes":["hashAAAA","hashAAAA"]}""")

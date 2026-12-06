@@ -1,0 +1,496 @@
+package com.wdtt.client
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/** Cross-platform one-time link for adding another device to the same VPN user. */
+data class DeviceEnrollmentLink(
+    val name: String,
+    val peer: String,
+    val workers: Int,
+    val rawMode: Boolean,
+    val rawPort: Int,
+    val vkSource: VKHashSource,
+    val hashes: List<String>,
+    val brokerUrl: String,
+    val invitationId: String,
+    val statsToken: String,
+    val token: String,
+    val expiresAt: Long,
+    val vkKey: ByteArray,
+) {
+    val confirmationMessage: String
+        get() = "Добавить это устройство к профилю «$name»? QR одноразовый, действует 10 минут и передаст этому устройству вход VK и личные хеши в сквозном шифровании. Будет занят один свободный слот существующего пользователя."
+
+    companion object {
+        private val tokenPattern = Regex("^[A-Za-z0-9_-]{32,128}$")
+        private val hashPattern = Regex("^[A-Za-z0-9_-]{8,512}$")
+
+        fun parse(raw: String): DeviceEnrollmentLink? = runCatching {
+            val uri = URI(raw.trim())
+            require(uri.scheme.equals("qwdtt", true) && uri.host.equals("enroll", true))
+            require(uri.userInfo == null && uri.fragment == null && uri.path.orEmpty().isEmpty())
+            val fields = parseQuery(uri.rawQuery.orEmpty())
+            fun value(name: String): String = fields.entries
+                .firstOrNull { it.key.equals(name, true) }?.value.orEmpty().trim()
+
+            val peer = value("peer")
+            val broker = value("broker")
+            val invitation = value("invitationID").lowercase()
+            val stats = value("statsToken")
+            val token = value("token")
+            val expiry = value("expiresAt").toLong()
+            val source = VKHashSource.fromStored(value("vkSource"))
+            val hashes = value("hashes").split(Regex("[,\\s]+"))
+                .map(String::trim).filter(String::isNotEmpty).distinct()
+            val key = decodeBase64Url(value("vkKey"))
+            require(PeerAddress.host(peer).isNotBlank() && ServerVKClient.managedEndpoint(broker, peer) != null)
+            require(runCatching { UUID.fromString(invitation) }.isSuccess)
+            require(tokenPattern.matches(stats) && tokenPattern.matches(token))
+            require(expiry > System.currentTimeMillis() / 1_000L - 30L)
+            require(source in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED))
+            require(hashes.size <= 4 && hashes.all(hashPattern::matches))
+            require(source != VKHashSource.PROVIDED || hashes.isNotEmpty())
+            require(key.size == 32)
+            DeviceEnrollmentLink(
+                name = value("name").ifBlank { "Shadow Link" }.take(100),
+                peer = peer,
+                workers = (value("workers").toIntOrNull() ?: 30).coerceIn(1, 128),
+                rawMode = value("mode").equals("raw", true),
+                rawPort = (value("rawPort").toIntOrNull() ?: 56003).coerceIn(1, 65535),
+                vkSource = source,
+                hashes = hashes,
+                brokerUrl = broker,
+                invitationId = invitation,
+                statsToken = stats,
+                token = token,
+                expiresAt = expiry,
+                vkKey = key,
+            )
+        }.getOrNull()
+
+        private fun parseQuery(query: String): Map<String, String> = query.split('&')
+            .filter(String::isNotBlank)
+            .associate { item ->
+                val parts = item.split('=', limit = 2)
+                decode(parts[0]) to decode(parts.getOrElse(1) { "" })
+            }
+
+        private fun decode(value: String): String = URLDecoder.decode(value, Charsets.UTF_8.name())
+    }
+}
+
+class DeviceEnrollmentFailure(
+    val reason: Reason,
+    cause: Throwable? = null,
+) : IllegalStateException(messageFor(reason), cause) {
+    enum class Reason { UNAVAILABLE, INVALID_LINK, INVALID_REPLY, EXPIRED, USED, LIMIT, DENIED, UNSUPPORTED, VK_TRANSFER }
+
+    companion object {
+        private fun messageFor(reason: Reason): String = when (reason) {
+            Reason.UNAVAILABLE -> "Сервер добавления устройства недоступен. Проверьте интернет и повторите."
+            Reason.INVALID_LINK -> "QR добавления устройства повреждён или содержит неподдерживаемые параметры."
+            Reason.INVALID_REPLY -> "Сервер вернул некорректный ответ. Устройство не добавлено."
+            Reason.EXPIRED -> "Срок действия QR истёк. Создайте новый QR на уже подключённом устройстве."
+            Reason.USED -> "Этот QR уже использован другим устройством. Создайте новый."
+            Reason.LIMIT -> "Свободных мест нет. Администратору нужно увеличить лимит устройств или отвязать старое."
+            Reason.DENIED -> "Сервер не разрешил добавление устройства. Проверьте доступ профиля у администратора."
+            Reason.UNSUPPORTED -> "Сервер ещё не поддерживает добавление устройства. Обновите серверную часть."
+            Reason.VK_TRANSFER -> "Не удалось безопасно перенести вход VK и личные хеши. Создайте новый QR на исходном устройстве."
+        }
+
+        internal fun fromServer(failure: ServerVKFailure): DeviceEnrollmentFailure = DeviceEnrollmentFailure(
+            when (failure.code) {
+                "enrollment_expired" -> Reason.EXPIRED
+                "enrollment_used" -> Reason.USED
+                "device_limit" -> Reason.LIMIT
+                "unauthorized", "device_bound", "access_expired", "access_disabled", "traffic_limit" -> Reason.DENIED
+                "unsupported", "invalid_request" -> Reason.UNSUPPORTED
+                "invalid_reply" -> Reason.INVALID_REPLY
+                else -> Reason.UNAVAILABLE
+            },
+            failure,
+        )
+    }
+}
+
+internal data class VKEnrollmentBundle(
+    val version: Int,
+    val personalHashes: List<String>,
+    val cookie: Cookie?,
+    val callToken: CallToken?,
+    val identity: Identity?,
+    val browserProfile: BrowserProfile?,
+) {
+    data class Cookie(val header: String, val expiresAt: Long)
+    data class CallToken(val token: String, val expiresAt: Long)
+    data class Identity(val displayName: String, val userID: String?)
+    data class BrowserProfile(val device: String, val browserFP: String, val userAgent: String, val capturedAt: Long)
+
+    fun toJson(): ByteArray = JSONObject().apply {
+        put("version", version)
+        put("personalHashes", org.json.JSONArray(personalHashes))
+        put("cookie", cookie?.let { JSONObject().put("header", it.header).put("expiresAt", it.expiresAt) } ?: JSONObject.NULL)
+        put("callToken", callToken?.let { JSONObject().put("token", it.token).put("expiresAt", it.expiresAt) } ?: JSONObject.NULL)
+        put("identity", identity?.let { JSONObject().put("displayName", it.displayName).put("userID", it.userID ?: JSONObject.NULL) } ?: JSONObject.NULL)
+        put("browserProfile", browserProfile?.let {
+            JSONObject().put("device", it.device).put("browserFP", it.browserFP)
+                .put("userAgent", it.userAgent).put("capturedAt", it.capturedAt)
+        } ?: JSONObject.NULL)
+    }.toString().toByteArray(Charsets.UTF_8)
+
+    fun validated(nowSeconds: Long = System.currentTimeMillis() / 1_000L): VKEnrollmentBundle {
+        val hashPattern = Regex("^[A-Za-z0-9_-]{8,512}$")
+        if (version != 1 || personalHashes.size > 4 || personalHashes.distinct().size != personalHashes.size ||
+            personalHashes.any { !hashPattern.matches(it) }
+        ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        cookie?.let {
+            if (!VkCookieHeader.isComplete(it.header) || it.header.toByteArray().size > 32_768 || it.expiresAt <= nowSeconds + 30L) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            }
+        }
+        if (cookie == null && (callToken != null || identity != null)) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        callToken?.let {
+            if (it.token.isBlank() || it.token.toByteArray().size > 16_384 || it.expiresAt <= nowSeconds + 30L) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            }
+        }
+        identity?.let {
+            val name = it.displayName.trim()
+            if (name.length !in 2..120 || (it.userID?.length ?: 0) > 64 || it.userID?.toLongOrNull()?.let { id -> id <= 0L } == true) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            }
+        }
+        browserProfile?.let {
+            if (it.device.toByteArray().size > 32_768 || it.browserFP.toByteArray().size > 32_768 ||
+                it.userAgent.toByteArray().size > 2_048
+            ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
+        return this
+    }
+
+    companion object {
+        fun current(context: Context, profile: ConnectionProfile): VKEnrollmentBundle {
+            val hashes = profile.personalVkHashes.ifBlank {
+                profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
+            }.split(Regex("[,\\s]+"))
+                .map(String::trim).filter(String::isNotBlank).distinct()
+                .filter { it.matches(Regex("^[A-Za-z0-9_-]{8,512}$")) }.take(4)
+            val store = VkSessionStore(context)
+            val header = store.cookieHeader()
+            val expiry = store.exportCookieExpirySeconds()
+            val cookie = if (header.isNotBlank() && expiry != null) Cookie(header, expiry) else null
+            val storedToken = cookie?.let { store.exportCallToken() }
+            val token = storedToken?.let { CallToken(it.token, it.expiresAtSeconds) }
+            val identity = cookie?.let {
+                store.accountLabel()?.let { label -> Identity(label, store.accountId()?.toString()) }
+            }
+            return VKEnrollmentBundle(1, hashes, cookie, token, identity, VKTransferBrowserProfileStore.load(context)).validated()
+        }
+
+        fun fromJson(clear: ByteArray): VKEnrollmentBundle {
+            if (clear.size > 96 * 1024) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            try {
+                val value = JSONObject(clear.toString(Charsets.UTF_8))
+                val array = value.getJSONArray("personalHashes")
+                val hashes = (0 until array.length()).map { array.getString(it) }
+                val cookie = value.optJSONObject("cookie")?.let { Cookie(it.getString("header"), it.getLong("expiresAt")) }
+                val token = value.optJSONObject("callToken")?.let { CallToken(it.getString("token"), it.getLong("expiresAt")) }
+                val identity = value.optJSONObject("identity")?.let {
+                    Identity(it.getString("displayName"), it.optString("userID").takeIf(String::isNotBlank))
+                }
+                val browser = value.optJSONObject("browserProfile")?.let {
+                    BrowserProfile(it.getString("device"), it.getString("browserFP"), it.getString("userAgent"), it.getLong("capturedAt"))
+                }
+                return VKEnrollmentBundle(value.getInt("version"), hashes, cookie, token, identity, browser).validated()
+            } catch (failure: DeviceEnrollmentFailure) {
+                throw failure
+            } catch (_: Exception) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            }
+        }
+    }
+}
+
+internal object VKEnrollmentCrypto {
+    private const val AAD_PREFIX = "shadowlink-vk-transfer-v1:"
+    data class Sealed(val payload: String, val key: ByteArray)
+
+    fun seal(
+        bundle: VKEnrollmentBundle,
+        invitationId: String,
+        key: ByteArray = ByteArray(32).also(SecureRandom()::nextBytes),
+        nonce: ByteArray = ByteArray(12).also(SecureRandom()::nextBytes),
+    ): Sealed {
+        if (key.size != 32 || nonce.size != 12) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        val clear = bundle.validated().toJson()
+        if (clear.size > 95 * 1024) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad(invitationId))
+            Sealed(encodeBase64Url(nonce + cipher.doFinal(clear)), key.copyOf())
+        } catch (_: Exception) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
+    }
+
+    fun open(payload: String, key: ByteArray, invitationId: String): VKEnrollmentBundle {
+        if (key.size != 32 || payload.length > 128 * 1024) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        return try {
+            val combined = decodeBase64Url(payload)
+            if (combined.size !in 28..131_072) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
+            cipher.updateAAD(aad(invitationId))
+            VKEnrollmentBundle.fromJson(cipher.doFinal(combined, 12, combined.size - 12))
+        } catch (failure: DeviceEnrollmentFailure) {
+            throw failure
+        } catch (_: Exception) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
+    }
+
+    private fun aad(invitationId: String): ByteArray {
+        val normalized = UUID.fromString(invitationId).toString().lowercase()
+        return "$AAD_PREFIX$normalized".toByteArray(Charsets.UTF_8)
+    }
+}
+
+private object VKTransferBrowserProfileStore {
+    private const val FILE_NAME = "vk_profile.json"
+
+    fun load(context: Context): VKEnrollmentBundle.BrowserProfile? = runCatching {
+        val file = File(context.filesDir, FILE_NAME)
+        if (!file.isFile || file.length() !in 1..65_536) return null
+        val value = JSONObject(file.readText())
+        val device = value.optString("device").ifBlank { value.optString("device_json") }
+        val fp = value.optString("browserFP").ifBlank { value.optString("browser_fp") }
+        val ua = value.optString("userAgent").ifBlank { value.optString("user_agent") }
+        if (device.isBlank() && fp.isBlank() && ua.isBlank()) return null
+        VKEnrollmentBundle.BrowserProfile(device, fp, ua, value.optLong("capturedAt", System.currentTimeMillis() / 1_000L))
+    }.getOrNull()
+
+    fun save(context: Context, profile: VKEnrollmentBundle.BrowserProfile?): Boolean {
+        if (profile == null) return true
+        return runCatching {
+            val destination = File(context.filesDir, FILE_NAME)
+            val temp = File(context.filesDir, "$FILE_NAME.enrollment.tmp")
+            val value = JSONObject().put("device_json", profile.device).put("browser_fp", profile.browserFP)
+                .put("user_agent", profile.userAgent).put("captured_at", profile.capturedAt)
+            temp.writeText(value.toString())
+            if (!temp.renameTo(destination)) {
+                destination.writeText(temp.readText())
+                temp.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun snapshot(context: Context): ByteArray? = runCatching {
+        File(context.filesDir, FILE_NAME).takeIf { it.isFile && it.length() <= 65_536 }?.readBytes()
+    }.getOrNull()
+
+    fun restore(context: Context, snapshot: ByteArray?) {
+        runCatching {
+            val file = File(context.filesDir, FILE_NAME)
+            if (snapshot == null) file.delete() else file.writeBytes(snapshot)
+        }
+    }
+}
+
+internal data class DeviceEnrollmentResult(val profile: ConnectionProfile, val bundle: VKEnrollmentBundle)
+
+internal object DeviceEnrollmentClient {
+    private val tokenPattern = Regex("^[A-Za-z0-9_-]{32,128}$")
+
+    fun brokerUrl(profile: ConnectionProfile): String? {
+        profile.serverVK.endpoint.takeIf { ServerVKClient.managedEndpoint(it, profile.peer) != null }?.let { return it }
+        val host = PeerAddress.host(profile.peer).takeIf(String::isNotBlank) ?: return null
+        return runCatching { URI("https", null, host, 8443, "/v1/vk", null, null).toString() }
+            .getOrNull()?.takeIf { ServerVKClient.managedEndpoint(it, profile.peer) != null }
+    }
+
+    suspend fun create(context: Context, profile: ConnectionProfile, serverDtlsPort: Int): DeviceEnrollmentLink {
+        if (profile.invitationId.isBlank() || profile.guestStatsToken.isBlank() || profile.password.isBlank()) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.DENIED)
+        }
+        val endpoint = brokerUrl(profile) ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.DENIED)
+        val deviceId = profile.serverVK.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
+            ?: DeviceIdentity.stableUuid(context)
+        val transfer = VKEnrollmentCrypto.seal(VKEnrollmentBundle.current(context, profile), profile.invitationId)
+        val reply = try {
+            ServerVKClient.request(
+                ServerVKConnection(endpoint, profile.password, deviceId, profile.serverVK.hashList()),
+                operation = "enroll_create",
+                enrollmentPayload = transfer.payload,
+            )
+        } catch (failure: ServerVKFailure) {
+            throw DeviceEnrollmentFailure.fromServer(failure)
+        }
+        if (!tokenPattern.matches(reply.enrollmentToken) || reply.enrollmentExpiresAt <= System.currentTimeMillis() / 1_000L) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        }
+        val source = VKHashSource.fromStored(profile.serverVK.managedSource)
+            .takeUnless { it == VKHashSource.UNSPECIFIED }
+            ?: profile.vkHashSource.takeUnless { it == VKHashSource.UNSPECIFIED }
+            ?: VKHashSource.PROVIDED
+        val hashes = if (source == VKHashSource.PROVIDED) {
+            profile.vkHashes.split(Regex("[,\\s]+"))
+                .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
+        } else emptyList()
+        val link = DeviceEnrollmentLink(
+            name = profile.name,
+            peer = PeerAddress.ensurePort(profile.peer, serverDtlsPort),
+            workers = profile.workersPerHash,
+            rawMode = profile.serverRawPort > 0,
+            rawPort = profile.serverRawPort.takeIf { it > 0 } ?: 56003,
+            vkSource = source,
+            hashes = hashes,
+            brokerUrl = endpoint,
+            invitationId = profile.invitationId.lowercase(),
+            statsToken = profile.guestStatsToken,
+            token = reply.enrollmentToken,
+            expiresAt = reply.enrollmentExpiresAt,
+            vkKey = transfer.key,
+        )
+        return DeviceEnrollmentLink.parse(buildUri(link))
+            ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+    }
+
+    suspend fun redeem(context: Context, link: DeviceEnrollmentLink, existing: ConnectionProfile? = null): DeviceEnrollmentResult =
+        redeemWithDevice(link, DeviceIdentity.stableUuid(context), existing) { connection ->
+            ServerVKClient.request(connection, operation = "enroll_redeem", enrollmentToken = link.token)
+        }
+
+    internal suspend fun redeemWithDevice(
+        link: DeviceEnrollmentLink,
+        deviceId: String,
+        existing: ConnectionProfile? = null,
+        requester: suspend (ServerVKConnection) -> ServerVKReply,
+    ): DeviceEnrollmentResult {
+        if (link.expiresAt <= System.currentTimeMillis() / 1_000L) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.EXPIRED)
+        if (ServerVKClient.managedEndpoint(link.brokerUrl, link.peer) == null || runCatching { UUID.fromString(deviceId) }.isFailure) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_LINK)
+        }
+        val reply = try {
+            requester(ServerVKConnection(link.brokerUrl, "", deviceId, emptyList()))
+        } catch (failure: DeviceEnrollmentFailure) {
+            throw failure
+        } catch (failure: ServerVKFailure) {
+            throw DeviceEnrollmentFailure.fromServer(failure)
+        }
+        val payload = reply.enrollmentPayload.takeIf(String::isNotBlank)
+            ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        val bundle = VKEnrollmentCrypto.open(payload, link.vkKey, link.invitationId)
+        return DeviceEnrollmentResult(profileFromReply(link, deviceId, reply, bundle, existing), bundle)
+    }
+
+    internal fun profileFromReply(
+        link: DeviceEnrollmentLink,
+        deviceId: String,
+        reply: ServerVKReply,
+        bundle: VKEnrollmentBundle,
+        existing: ConnectionProfile? = null,
+    ): ConnectionProfile {
+        val password = reply.enrollmentPassword
+        if (password.isBlank() || password.length > 128) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        val source = reply.source.takeUnless { it == VKHashSource.UNSPECIFIED } ?: link.vkSource
+        if (source !in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED)) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        }
+        val hashes = when (source) {
+            VKHashSource.CATALOG -> reply.catalogHashes
+            VKHashSource.PROVIDED -> link.hashes
+            VKHashSource.PERSONAL -> bundle.personalHashes
+            else -> emptyList()
+        }
+        if (source == VKHashSource.CATALOG && hashes.size !in 1..4) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        val serverHashes = reply.assignedHashes.takeIf { source == VKHashSource.SERVER }.orEmpty()
+        return ConnectionProfile(
+            id = existing?.id ?: UUID.randomUUID().toString(), name = link.name, peer = link.peer,
+            vkHashes = hashes.joinToString(","), workersPerHash = link.workers,
+            listenPort = existing?.listenPort ?: 9000, password = password,
+            trafficMb = existing?.trafficMb ?: 0.0, groupId = existing?.groupId.orEmpty(), useGlobalHashes = false,
+            serverRawPort = link.rawPort.takeIf { link.rawMode } ?: 0,
+            invitationId = link.invitationId, guestStatsToken = link.statsToken,
+            vkAuthorizationMode = if (source == VKHashSource.CATALOG || source == VKHashSource.PERSONAL) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.AUTOMATIC,
+            vkHashSource = source, personalVkHashes = bundle.personalHashes.joinToString(","),
+            serverVK = ServerVKSettings(
+                endpoint = link.brokerUrl, enabled = source == VKHashSource.SERVER && serverHashes.size == 4,
+                hashes = serverHashes.joinToString(","), deviceId = deviceId,
+                catalogHashes = hashes.takeIf { source == VKHashSource.CATALOG }.orEmpty().joinToString(","),
+                assignmentId = reply.assignmentId, managedSource = source.storedValue,
+                clientProtocol = reply.clientProtocol, bootstrapVersion = reply.bootstrapVersion,
+                lastSyncAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun storeResult(context: Context, profilesStore: ProfilesStore, result: DeviceEnrollmentResult, previous: ConnectionProfile?) {
+        val session = VkSessionStore(context)
+        val oldCookie = session.cookieHeader()
+        val oldCookieExpiry = session.exportCookieExpirySeconds()
+        val oldToken = session.exportCallToken()
+        val oldLabel = session.accountLabel()
+        val oldAccountId = session.accountId()
+        val oldBrowser = VKTransferBrowserProfileStore.snapshot(context)
+        profilesStore.saveProfile(result.profile)
+        val cookie = result.bundle.cookie
+        val restored = if (cookie == null) true else session.restoreTransferred(
+            cookieHeader = cookie.header, cookieExpiresAtSeconds = cookie.expiresAt,
+            callToken = result.bundle.callToken?.token, callTokenExpiresAtSeconds = result.bundle.callToken?.expiresAt,
+            accountLabel = result.bundle.identity?.displayName, accountId = result.bundle.identity?.userID?.toLongOrNull(),
+        )
+        if (!restored || !VKTransferBrowserProfileStore.save(context, result.bundle.browserProfile)) {
+            if (previous != null) profilesStore.saveProfile(previous) else profilesStore.deleteProfile(result.profile.id)
+            if (oldCookie.isNotBlank() && oldCookieExpiry != null) {
+                session.restoreTransferred(
+                    cookieHeader = oldCookie, cookieExpiresAtSeconds = oldCookieExpiry,
+                    callToken = oldToken?.token, callTokenExpiresAtSeconds = oldToken?.expiresAtSeconds,
+                    accountLabel = oldLabel, accountId = oldAccountId,
+                )
+            } else if (cookie != null) {
+                session.clear()
+            }
+            VKTransferBrowserProfileStore.restore(context, oldBrowser)
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
+    }
+
+    fun findExisting(profiles: List<ConnectionProfile>, link: DeviceEnrollmentLink): ConnectionProfile? = profiles.firstOrNull {
+        it.invitationId.equals(link.invitationId, ignoreCase = true) && PeerAddress.host(it.peer).equals(PeerAddress.host(link.peer), ignoreCase = true)
+    }
+
+    fun buildUri(link: DeviceEnrollmentLink): String {
+        val fields = mutableListOf(
+            "v" to "1", "name" to link.name, "peer" to link.peer,
+            "workers" to link.workers.toString(), "mode" to if (link.rawMode) "raw" else "wg",
+            "vkSource" to link.vkSource.storedValue, "broker" to link.brokerUrl,
+            "invitationID" to link.invitationId, "statsToken" to link.statsToken,
+            "token" to link.token, "expiresAt" to link.expiresAt.toString(), "vkKey" to encodeBase64Url(link.vkKey),
+        )
+        if (link.rawMode) fields += "rawPort" to link.rawPort.toString()
+        if (link.hashes.isNotEmpty()) fields += "hashes" to link.hashes.joinToString(",")
+        return "qwdtt://enroll?" + fields.joinToString("&") { (key, value) -> encode(key) + "=" + encode(value) }
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+}
+
+internal fun encodeBase64Url(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
+
+internal fun decodeBase64Url(value: String): ByteArray {
+    if (value.isBlank() || !value.matches(Regex("^[A-Za-z0-9_-]+$"))) return ByteArray(0)
+    return runCatching { Base64.getUrlDecoder().decode(value) }.getOrDefault(ByteArray(0))
+}

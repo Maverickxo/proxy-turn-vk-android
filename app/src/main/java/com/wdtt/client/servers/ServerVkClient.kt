@@ -212,6 +212,11 @@ object ServerVKClient {
             useCaches = false
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
+            // Optional headers are compatible with older strict broker JSON schemas.
+            setRequestProperty("X-ShadowLink-Platform", "android")
+            setRequestProperty("X-ShadowLink-App", "qWDTT")
+            setRequestProperty("X-ShadowLink-Version", BuildConfig.VERSION_NAME)
+            setRequestProperty("X-ShadowLink-Build", BuildConfig.VERSION_CODE.toString())
             // Broker authentication is profile-password/device based. Never
             // let a process-wide CookieHandler attach the user's VK session.
             setRequestProperty("Cookie", "")

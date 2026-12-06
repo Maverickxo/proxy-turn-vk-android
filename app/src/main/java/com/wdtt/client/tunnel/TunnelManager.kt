@@ -265,6 +265,11 @@ object TunnelManager {
         updateLog("startup_prepare_failed", safeMessage, 99, true)
     }
 
+    /** Terminal access denial confirmed by the authenticated server heartbeat. */
+    fun handleServerAccessDenied(message: String) {
+        handleFatalAuthorization(message.trim().ifEmpty { "Доступ запрещён сервером" })
+    }
+
     /** Вызывается из настроек при выключении схемы. */
     fun hideConnectionPipelineForSettings() {
         isConnectionPipelineEnabled = false

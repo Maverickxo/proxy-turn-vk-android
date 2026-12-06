@@ -38,6 +38,7 @@ class TunnelService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var updateJob: Job? = null
+    private var accessHeartbeatJob: Job? = null
     private var cardObserverJob: Job? = null
     private var lastNotificationText: String? = null
     @Volatile private var cardRuntime = VpnCardRuntime()
@@ -129,6 +130,9 @@ class TunnelService : Service() {
                             activeProfile?.vkHashSource == VKHashSource.SERVER &&
                                 it.hashList().size == 4 && ServerVKClient.endpoint(it.endpoint) != null &&
                                 runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
+                        }
+                        val accessHeartbeat = activeProfile?.let {
+                            AccessHeartbeatConfig.fromProfile(appContext, it)
                         }
                         val profileHashes = activeProfile?.let { profile ->
                             profile.effectiveVkHashes(globalHashes)
@@ -246,6 +250,7 @@ class TunnelService : Service() {
                         launch(Dispatchers.Main) {
                             startTunnel(
                                 params,
+                                accessHeartbeat = accessHeartbeat,
                                 forceStart = intent.action == "START_FORCED" || intent.action == "START_SAVED"
                             )
                         }
@@ -305,6 +310,9 @@ class TunnelService : Service() {
                     activeProfile?.vkHashSource == VKHashSource.SERVER &&
                         it.hashList().size == 4 && ServerVKClient.endpoint(it.endpoint) != null &&
                         runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
+                }
+                val accessHeartbeat = activeProfile?.let {
+                    AccessHeartbeatConfig.fromProfile(appContext, it)
                 }
                 val basePeer = activeProfile?.peer ?: store.peer.first()
                 val hasManagedProfilePorts = activeProfile?.let {
@@ -374,7 +382,7 @@ class TunnelService : Service() {
                 )
                 if (params.peer.isNotEmpty() && params.vkHashes.isNotEmpty()) {
                     launch(Dispatchers.Main) {
-                        startTunnel(params)
+                        startTunnel(params, accessHeartbeat = accessHeartbeat)
                     }
                 } else {
                     launch(Dispatchers.Main) { failStartup("В подключении отсутствуют адрес сервера или VK-хеши.") }
@@ -389,7 +397,11 @@ class TunnelService : Service() {
         }
     }
 
-    private fun startTunnel(params: TunnelParams, forceStart: Boolean = false) {
+    private fun startTunnel(
+        params: TunnelParams,
+        accessHeartbeat: AccessHeartbeatConfig? = null,
+        forceStart: Boolean = false,
+    ) {
         // Учитываем и невалидированный Wi‑Fi: иначе через секунду VALIDATED
         // выглядит как «переход на Wi‑Fi» и стоп по опции убивает ручной старт.
         wasOnWifi = isUnderlyingWifiActive() || isUnderlyingWifiPresent()
@@ -402,10 +414,58 @@ class TunnelService : Service() {
         CaptchaWebViewManager.onTunnelStart(applicationContext)
 
         TunnelManager.start(this, params, isSwitching = false, forceStart = forceStart)
+        startAccessHeartbeat(accessHeartbeat)
         startStatsUpdater()
     }
 
+    private fun startAccessHeartbeat(config: AccessHeartbeatConfig?) {
+        accessHeartbeatJob?.cancel()
+        accessHeartbeatJob = null
+        if (config == null) return
+        accessHeartbeatJob = TunnelManager.scope.launch {
+            // iOS starts only after the TUN is attached. Do the same here so a
+            // failed/cancelled connection never reports itself as an active client.
+            while (isActive && TunnelManager.isConnecting.value && !TunnelManager.running.value) {
+                delay(250)
+            }
+            if (!isActive || !TunnelManager.running.value) return@launch
+            while (isActive) {
+                val denial = AccessHeartbeatClient.check(config)
+                if (denial != null) {
+                    launch(Dispatchers.Main) { handleAccessHeartbeatDenial(denial) }
+                    return@launch
+                }
+                delay(15_000)
+                if (!TunnelManager.running.value &&
+                    !TunnelManager.isConnecting.value &&
+                    !TunnelManager.isReconnecting.value
+                ) return@launch
+            }
+        }
+    }
+
+    private fun stopAccessHeartbeat() {
+        accessHeartbeatJob?.cancel()
+        accessHeartbeatJob = null
+    }
+
+    private fun handleAccessHeartbeatDenial(message: String) {
+        stopAccessHeartbeat()
+        TunnelManager.addNetworkLog("[ДОСТУП] Сервер подтвердил отзыв доступа")
+        TunnelManager.handleServerAccessDenied(message)
+        updateJob?.cancel()
+        releaseWakeLock()
+        releaseWifiLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(TUNNEL_NOTIFICATION_ID)
+        TunnelWidgetProvider.updateWidgetState(applicationContext, false, message)
+        QuickToggleTileService.requestTileUpdate(applicationContext)
+        AppShortcuts.refreshAsync(applicationContext)
+        stopSelf()
+    }
+
     private fun failStartup(message: String) {
+        stopAccessHeartbeat()
         TunnelManager.failStartup(message)
         updateJob?.cancel()
         releaseWakeLock()
@@ -437,6 +497,7 @@ class TunnelService : Service() {
             launch(Dispatchers.Main) {
                 val title = if (mode == SettingsStore.CONNECTION_MODE_RAWTUN) "Raw" else "WG"
                 updateJob?.cancel()
+                stopAccessHeartbeat()
                 TunnelManager.stop(force = true)
                 TunnelManager.beginConnecting("Переключаемся на $title…")
                 updateNotification("Переключаемся на $title…")
@@ -447,6 +508,7 @@ class TunnelService : Service() {
 
     private fun stopTunnel() {
         updateJob?.cancel()
+        stopAccessHeartbeat()
 
         // Уничтожаем текущий WebView (если капча решается) и чистим контекст
         CaptchaWebViewManager.onTunnelStop()

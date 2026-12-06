@@ -878,6 +878,19 @@ object TunnelManager {
         RawTunEngine.onVpnRevoked()
     }
 
+    /**
+     * RawTunVpnService can be killed independently by aggressive OEM power
+     * management. Detect that immediately instead of waiting 90 seconds for
+     * the zero-worker watchdog, then rebuild both TUN and transport.
+     */
+    fun onRawTunServiceLost() {
+        val shouldRecover = running.value && isRawTunModeActive() && !isReconnecting.value
+        RawTunEngine.onVpnServiceLost()
+        if (!shouldRecover) return
+        addNetworkLog("[RAW] VPN-интерфейс остановлен системой. Восстанавливаем соединение.")
+        reconnectAll("VPN-интерфейс остановлен системой", force = true, preserveVpn = false)
+    }
+
     private fun handleReconnectFailed(reason: String) {
         transportRestartInProgress = false
         isReconnecting.value = false

@@ -51,9 +51,14 @@ class RawTunVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        val unexpectedlyLost = RawTunEngine.running
         closeTun()
         instance = null
         super.onDestroy()
+        if (unexpectedlyLost) {
+            Log.e(TAG, "Raw VPN service destroyed while tunnel was active")
+            TunnelManager.onRawTunServiceLost()
+        }
     }
 
     /** Поднимает TUN с параметрами из RAWCONF. */

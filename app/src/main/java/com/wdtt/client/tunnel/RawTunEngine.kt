@@ -151,6 +151,15 @@ object RawTunEngine {
         TunnelManager.addNetworkLog("[RAW] VPN отозван системой")
     }
 
+    fun onVpnServiceLost() {
+        running = false
+        reuseTunOnNextStart = false
+        activeIp = ""
+        activeDnsCsv = ""
+        activeMtu = 0
+        diag("RawTunVpnService потерян системой во время активного туннеля", isError = true)
+    }
+
     private fun stopLocked(context: Context) {
         running = false
         reuseTunOnNextStart = false

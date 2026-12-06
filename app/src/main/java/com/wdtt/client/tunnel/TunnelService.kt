@@ -5,8 +5,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -60,6 +63,34 @@ class TunnelService : Service() {
     private var recoveringFromNetworkLoss = false
     private var lastVpnReconnectAttemptMs = 0L
     private var wasOnWifi = false
+    private var rawVpnServiceBound = false
+    private var keepRawVpnServiceBound = false
+    private val rawVpnServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            rawVpnServiceBound = true
+            Log.i("TunnelService", "RawTunVpnService привязан к foreground-службе")
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            // VpnService may deliberately expose no application binder. The
+            // lifecycle binding is still active and is all we need here.
+            rawVpnServiceBound = true
+            Log.i("TunnelService", "RawTunVpnService привязан (null binder)")
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            rawVpnServiceBound = false
+            if (keepRawVpnServiceBound) ensureRawVpnServiceBound()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            rawVpnServiceBound = false
+            if (keepRawVpnServiceBound) {
+                runCatching { unbindService(this) }
+                ensureRawVpnServiceBound()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -409,6 +440,14 @@ class TunnelService : Service() {
         acquireWakeLock()
         acquireWifiLock()
 
+        // RawTunVpnService owns the real Android TUN. Keeping it bound to this
+        // foreground service prevents Xiaomi/MIUI from stopping only the TUN
+        // holder while leaving the controller and its notification alive.
+        if (!params.isSocksMode) {
+            keepRawVpnServiceBound = true
+            ensureRawVpnServiceBound()
+        }
+
         // Подготавливаем CaptchaWebViewManager (не создаёт WebView — просто сохраняет контекст)
         // Вызываем всегда — дёшево, а WebView создаётся на лету при каждом запросе капчи
         CaptchaWebViewManager.onTunnelStart(applicationContext)
@@ -514,6 +553,7 @@ class TunnelService : Service() {
         CaptchaWebViewManager.onTunnelStop()
 
         TunnelManager.stop()
+        releaseRawVpnServiceBinding()
         releaseWakeLock()
         releaseWifiLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -638,9 +678,10 @@ class TunnelService : Service() {
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("eth")
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("vpn")
         }.joinToString("+")
-        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        val internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        return "$transports|validated=$validated|internet=$internet"
+        // VALIDATED and link properties can flap several times without an
+        // actual handover (especially on MIUI). Restart only when the physical
+        // transport changes, not when Android re-validates the same network.
+        return transports
     }
 
     private fun rememberNetworkFingerprint(network: Network): String {
@@ -656,8 +697,8 @@ class TunnelService : Service() {
         return activeNetworks.mapNotNull { network ->
             val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return@mapNotNull null
-            "$network:${networkCapabilityFingerprint(caps)}"
-        }.sorted().joinToString("|")
+            networkCapabilityFingerprint(caps).takeIf { it.isNotBlank() }
+        }.distinct().sorted().joinToString("|")
     }
 
     private fun noteUnderlyingNetworkChange() {
@@ -825,6 +866,26 @@ class TunnelService : Service() {
             setReferenceCounted(false)
             acquire() 
         }
+    }
+
+    private fun ensureRawVpnServiceBound() {
+        if (rawVpnServiceBound || !keepRawVpnServiceBound) return
+        val intent = Intent(this, RawTunVpnService::class.java).apply {
+            action = android.net.VpnService.SERVICE_INTERFACE
+        }
+        rawVpnServiceBound = runCatching {
+            bindService(intent, rawVpnServiceConnection, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+        }.onFailure {
+            Log.w("TunnelService", "Не удалось привязать RawTunVpnService", it)
+            TunnelManager.addNetworkLog("[RAW] Не удалось закрепить VPN-службу: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    private fun releaseRawVpnServiceBinding() {
+        keepRawVpnServiceBound = false
+        if (!rawVpnServiceBound) return
+        runCatching { unbindService(rawVpnServiceConnection) }
+        rawVpnServiceBound = false
     }
 
     @Suppress("DEPRECATION")
@@ -1033,7 +1094,6 @@ class TunnelService : Service() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         networkRecoveryJob?.cancel()
         wakeRecoveryJob?.cancel()
         cardObserverJob?.cancel()
@@ -1042,6 +1102,7 @@ class TunnelService : Service() {
             connectivityManager?.unregisterNetworkCallback(it)
         }
         stopTunnel()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

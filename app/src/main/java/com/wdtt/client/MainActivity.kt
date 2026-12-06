@@ -78,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.platform.LocalContext
 import com.wdtt.client.ui.AppUpdateDialog
 import com.wdtt.client.ui.ProfilesTab
@@ -112,6 +113,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
+    private var profileSyncJob: kotlinx.coroutines.Job? = null
 
     private val batteryLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         // Диалог оптимизации батареи закрыт — VPN-разрешение запрашиваем только при подключении.
@@ -197,6 +199,13 @@ class MainActivity : ComponentActivity() {
         currentActivity = this
         ManlCaptchaWebViewManager.checkAndShowPendingCaptcha(this)
         VkAuthWebViewManager.checkAndShowPendingAuth(this)
+        profileSyncJob?.cancel()
+        profileSyncJob = lifecycleScope.launch {
+            while (isActive) {
+                runCatching { ProfileSyncCoordinator.synchronizeActive(applicationContext) }
+                delay(20_000L)
+            }
+        }
     }
 
     override fun onResume() {
@@ -206,6 +215,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        ProfileSyncCoordinator.captureOnBackground(applicationContext)
+        profileSyncJob?.cancel()
+        profileSyncJob = null
         super.onStop()
         activeActivities--
         if (currentActivity == this) {
@@ -249,6 +261,7 @@ class MainActivity : ComponentActivity() {
                         scope.launch { settingsStore.saveThemePalette(palette) }
                     }
                 )
+                ProfileSyncConflictDialog()
             }
         }
     }
@@ -312,6 +325,30 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+private fun ProfileSyncConflictDialog() {
+    val context = LocalContext.current
+    val conflicts by ProfileSyncCoordinator.conflicts.collectAsStateWithLifecycle()
+    val conflict = conflicts.values.firstOrNull() ?: return
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Изменения на двух устройствах") },
+        text = {
+            Text("Профиль «${conflict.profileName}» изменён на двух устройствах. Выберите данные, которые нужно сохранить для связанных устройств.")
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                ProfileSyncCoordinator.resolveConflict(context, conflict.profileID, useLocal = true)
+            }) { Text("Использовать данные этого устройства") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                ProfileSyncCoordinator.resolveConflict(context, conflict.profileID, useLocal = false)
+            }) { Text("Получить с другого устройства") }
+        },
+    )
 }
 
 // ═══ Навигация ═══

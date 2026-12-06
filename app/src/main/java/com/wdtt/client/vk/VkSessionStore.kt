@@ -32,8 +32,9 @@ internal object VkCookieHeader {
  * AES-GCM key used by [SecureStringStore] lives in Android Keystore.
  */
 class VkSessionStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val secureStore = SecureStringStore(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val secureStore = SecureStringStore(appContext)
 
     fun cookieHeader(): String {
         val expiry = prefs.getLong(KEY_COOKIE_EXPIRY, 0L)
@@ -64,6 +65,7 @@ class VkSessionStore(context: Context) {
                 .remove(KEY_ACCOUNT_COOKIE)
         }
         editor.apply()
+        ProfileSyncCoordinator.captureSessionChange(appContext)
         return true
     }
 
@@ -125,7 +127,9 @@ class VkSessionStore(context: Context) {
         } else {
             editor.remove(KEY_ACCOUNT_LABEL).remove(KEY_ACCOUNT_ID).remove(KEY_ACCOUNT_COOKIE)
         }
-        editor.commit()
+        editor.commit().also { saved ->
+            if (saved) ProfileSyncCoordinator.captureSessionChange(appContext)
+        }
     }.getOrDefault(false)
 
     /** Human-readable identity bound to the exact encrypted cookie session. */
@@ -153,6 +157,7 @@ class VkSessionStore(context: Context) {
             .putString(KEY_ACCOUNT_COOKIE, cookie)
         if (id != null && id > 0L) editor.putLong(KEY_ACCOUNT_ID, id) else editor.remove(KEY_ACCOUNT_ID)
         editor.apply()
+        ProfileSyncCoordinator.captureSessionChange(appContext)
         return true
     }
 
@@ -193,6 +198,7 @@ class VkSessionStore(context: Context) {
             .putLong(KEY_CALL_TOKEN_EXPIRY, nowMillis + lifetime)
             .putString(KEY_CALL_TOKEN_COOKIE, cookie)
             .apply()
+        ProfileSyncCoordinator.captureSessionChange(appContext)
         return true
     }
 
@@ -221,6 +227,7 @@ class VkSessionStore(context: Context) {
             .remove(KEY_ACCOUNT_ID)
             .remove(KEY_ACCOUNT_COOKIE)
             .apply()
+        ProfileSyncCoordinator.captureSessionChange(appContext)
     }
 
     private fun cookieFingerprint(cookie: String): String? {

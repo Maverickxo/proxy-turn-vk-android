@@ -1,0 +1,662 @@
+package com.wdtt.client
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+internal enum class ProfileSyncFailureReason { CONFLICT, KEY_REQUIRED, STORAGE, INVALID }
+
+internal class ProfileSyncFailure(
+    val reason: ProfileSyncFailureReason,
+    cause: Throwable? = null,
+) : IllegalStateException(
+    when (reason) {
+        ProfileSyncFailureReason.CONFLICT -> "Профиль изменён на двух устройствах. Выберите нужные данные."
+        ProfileSyncFailureReason.KEY_REQUIRED -> "На этом устройстве нет ключа синхронизации. Добавьте его через QR с уже связанного устройства."
+        ProfileSyncFailureReason.STORAGE -> "Не удалось сохранить синхронизацию. Разблокируйте устройство и повторите."
+        ProfileSyncFailureReason.INVALID -> "Не удалось проверить данные синхронизации. Сохранённый профиль не изменён."
+    },
+    cause,
+)
+
+internal object ProfileSyncCodec {
+    private const val AAD_PREFIX = "shadowlink-profile-sync-v1:"
+
+    fun seal(
+        bundle: VKEnrollmentBundle,
+        key: ByteArray,
+        invitationID: String,
+        syncID: String,
+        revision: Long,
+        nonce: ByteArray = ByteArray(12).also(SecureRandom()::nextBytes),
+    ): String {
+        val normalizedInvitation = normalizedUUID(invitationID) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        val normalizedSyncID = normalizedUUID(syncID) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        if (key.size != 32 || nonce.size != 12 || revision <= 0L) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        val clear = encodeSnapshot(bundle.withoutSyncFields().validated())
+        if (clear.size > 96 * 1024) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad(normalizedInvitation, normalizedSyncID, revision))
+            encodeBase64Url(nonce + cipher.doFinal(clear))
+        } catch (failure: ProfileSyncFailure) {
+            throw failure
+        } catch (failure: Exception) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID, failure)
+        }
+    }
+
+    fun open(
+        payload: String,
+        key: ByteArray,
+        invitationID: String,
+        syncID: String,
+        revision: Long,
+        nowSeconds: Long = System.currentTimeMillis() / 1_000L,
+    ): VKEnrollmentBundle {
+        val normalizedInvitation = normalizedUUID(invitationID) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        val normalizedSyncID = normalizedUUID(syncID) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        if (key.size != 32 || revision <= 0L || payload.length > 128 * 1024) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        }
+        return try {
+            val combined = decodeBase64Url(payload)
+            if (combined.size !in 28..131_072) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
+            cipher.updateAAD(aad(normalizedInvitation, normalizedSyncID, revision))
+            val bundle = VKEnrollmentBundle.fromJson(
+                cipher.doFinal(combined, 12, combined.size - 12),
+                requireFreshSession = false,
+            )
+            if (bundle.syncID != null || bundle.syncKey != null) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            bundle.syncNormalized(nowSeconds)
+        } catch (failure: ProfileSyncFailure) {
+            throw failure
+        } catch (failure: Exception) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID, failure)
+        }
+    }
+
+    fun merge(
+        base: VKEnrollmentBundle,
+        local: VKEnrollmentBundle,
+        remote: VKEnrollmentBundle,
+        chooseLocalOnConflict: Boolean? = null,
+    ): VKEnrollmentBundle {
+        fun <T> choose(b: T, l: T, r: T): T = when {
+            l == b -> r
+            r == b || l == r -> l
+            chooseLocalOnConflict == true -> l
+            chooseLocalOnConflict == false -> r
+            else -> throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
+        }
+        val hashes = choose(base.personalHashes, local.personalHashes, remote.personalHashes)
+        return choose(base.sessionOnly(), local.sessionOnly(), remote.sessionOnly()).replacingHashes(hashes)
+    }
+
+    private fun aad(invitationID: String, syncID: String, revision: Long): ByteArray =
+        "$AAD_PREFIX$invitationID:$syncID:$revision".toByteArray(Charsets.UTF_8)
+
+    /** Stable field order matches the shared CryptoKit interoperability vector. */
+    private fun encodeSnapshot(bundle: VKEnrollmentBundle): ByteArray {
+        val json = StringBuilder()
+            .append("{\"version\":").append(bundle.version)
+            .append(",\"personalHashes\":[")
+        bundle.personalHashes.forEachIndexed { index, hash ->
+            if (index > 0) json.append(',')
+            json.append(quoted(hash))
+        }
+        json.append(']')
+        bundle.cookie?.let {
+            json.append(",\"cookie\":{\"header\":").append(quoted(it.header))
+                .append(",\"expiresAt\":").append(it.expiresAt).append('}')
+        }
+        bundle.callToken?.let {
+            json.append(",\"callToken\":{\"token\":").append(quoted(it.token))
+                .append(",\"expiresAt\":").append(it.expiresAt).append('}')
+        }
+        bundle.identity?.let {
+            json.append(",\"identity\":{\"displayName\":").append(quoted(it.displayName))
+            it.userID?.let { id -> json.append(",\"userID\":").append(quoted(id)) }
+            json.append('}')
+        }
+        bundle.browserProfile?.let {
+            json.append(",\"browserProfile\":{\"device\":").append(quoted(it.device))
+                .append(",\"browserFP\":").append(quoted(it.browserFP))
+                .append(",\"userAgent\":").append(quoted(it.userAgent))
+                .append(",\"capturedAt\":").append(it.capturedAt).append('}')
+        }
+        return json.append('}').toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun quoted(value: String): String = buildString(value.length + 2) {
+        append('"')
+        value.forEach { character ->
+            when (character) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000c' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (character.code < 0x20) append("\\u%04x".format(character.code)) else append(character)
+            }
+        }
+        append('"')
+    }
+
+    private fun normalizedUUID(value: String): String? =
+        runCatching { UUID.fromString(value).toString().lowercase() }.getOrNull()?.takeIf { it == value.lowercase() }
+}
+
+internal data class ProfileSyncRecord(
+    val syncID: String,
+    val key: String,
+    val revision: Long,
+    val baseline: VKEnrollmentBundle,
+    val pendingSession: VKEnrollmentBundle? = null,
+    val conflictLocal: VKEnrollmentBundle? = null,
+    val conflictRemote: VKEnrollmentBundle? = null,
+)
+
+internal object ProfileSyncVault {
+    private const val PREFS = "profile_sync_secure_v1"
+    private const val OWNER = "working_session_owner_enc"
+    private const val RECORD_PREFIX = "record_"
+
+    fun account(profile: ConnectionProfile): String {
+        val scope = profile.peer.lowercase() + ":" + profile.invitationId.lowercase()
+        return MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    fun load(context: Context, profile: ConnectionProfile): ProfileSyncRecord? {
+        val encrypted = prefs(context).getString(RECORD_PREFIX + account(profile), null) ?: return null
+        val clear = SecureStringStore(context).decrypt(encrypted) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+        return try {
+            val value = JSONObject(clear)
+            fun bundle(name: String): VKEnrollmentBundle? = value.optJSONObject(name)?.let {
+                VKEnrollmentBundle.fromJson(it.toString().toByteArray(), requireFreshSession = false)
+            }
+            val syncID = value.getString("syncID")
+            val key = value.getString("key")
+            val revision = value.getLong("revision")
+            if (runCatching { UUID.fromString(syncID).toString().lowercase() }.getOrNull() != syncID ||
+                decodeBase64Url(key).size != 32 || revision < 0L
+            ) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+            ProfileSyncRecord(
+                syncID = syncID,
+                key = key,
+                revision = revision,
+                baseline = bundle("baseline") ?: throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE),
+                pendingSession = bundle("pendingSession"),
+                conflictLocal = bundle("conflictLocal"),
+                conflictRemote = bundle("conflictRemote"),
+            )
+        } catch (failure: ProfileSyncFailure) {
+            throw failure
+        } catch (failure: Exception) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE, failure)
+        }
+    }
+
+    fun save(context: Context, profile: ConnectionProfile, record: ProfileSyncRecord) {
+        if (runCatching { UUID.fromString(record.syncID).toString().lowercase() }.getOrNull() != record.syncID ||
+            decodeBase64Url(record.key).size != 32 || record.revision < 0L
+        ) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+        val value = JSONObject().apply {
+            put("syncID", record.syncID)
+            put("key", record.key)
+            put("revision", record.revision)
+            put("baseline", JSONObject(record.baseline.withoutSyncFields().toJson(false).toString(Charsets.UTF_8)))
+            record.pendingSession?.let { put("pendingSession", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
+            record.conflictLocal?.let { put("conflictLocal", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
+            record.conflictRemote?.let { put("conflictRemote", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
+        }
+        val saved = prefs(context).edit().putString(
+            RECORD_PREFIX + account(profile),
+            SecureStringStore(context).encrypt(value.toString()),
+        ).commit()
+        if (!saved) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+    }
+
+    fun delete(context: Context, profile: ConnectionProfile) {
+        prefs(context).edit().remove(RECORD_PREFIX + account(profile)).apply()
+    }
+
+    fun sessionOwner(context: Context): String? =
+        SecureStringStore(context).decrypt(prefs(context).getString(OWNER, null))?.takeIf(String::isNotBlank)
+
+    fun setSessionOwner(context: Context, owner: String?) {
+        val editor = prefs(context).edit()
+        if (owner.isNullOrBlank()) editor.remove(OWNER)
+        else editor.putString(OWNER, SecureStringStore(context).encrypt(owner))
+        if (!editor.commit()) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}
+
+internal data class ProfileSyncConflict(val profileID: String, val profileName: String)
+
+internal object ProfileSyncCoordinator {
+    private val mutex = Mutex()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutableConflicts = MutableStateFlow<Map<String, ProfileSyncConflict>>(emptyMap())
+    val conflicts: StateFlow<Map<String, ProfileSyncConflict>> = mutableConflicts.asStateFlow()
+
+    @Volatile private var editingProfileID: String? = null
+    @Volatile private var applyingSession = false
+
+    suspend fun synchronizeActive(context: Context) {
+        if (editingProfileID != null) return
+        val store = ProfilesStore(context)
+        val id = SettingsStore(context).currentProfileId.first().takeIf(String::isNotBlank) ?: return
+        val profile = store.getProfileOnce(id) ?: return
+        synchronize(context, store, profile)
+    }
+
+    suspend fun synchronize(
+        context: Context,
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+        resolutionUseLocal: Boolean? = null,
+    ): ConnectionProfile = mutex.withLock {
+        activateWorkingCopyLocked(context, profilesStore, profile)
+        performLocked(context, profilesStore, profile, resolutionUseLocal)
+    }
+
+    suspend fun beforeConnect(
+        context: Context,
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+    ): ConnectionProfile = synchronize(context, profilesStore, profile)
+
+    suspend fun activateSelected(
+        context: Context,
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+    ) = mutex.withLock {
+        activateWorkingCopyLocked(context, profilesStore, profile)
+    }
+
+    suspend fun prepareEnrollment(
+        context: Context,
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+    ): ProfileSyncRecord = mutex.withLock {
+        var record = ProfileSyncVault.load(context, profile)
+        if (record == null) {
+            val remote = request(context, profile, "sync_get")
+            if (remote.syncRevision != 0L || remote.syncPayload.isNotBlank()) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED)
+            }
+            val currentID = SettingsStore(context).currentProfileId.first()
+            val currentOwner = ProfileSyncVault.sessionOwner(context)
+            val targetOwner = ProfileSyncVault.account(profile)
+            val safeBundle = if (currentID == profile.id && (currentOwner == null || currentOwner == targetOwner)) {
+                if (currentOwner == null) {
+                    ProfileSyncVault.setSessionOwner(context, ProfileSyncVault.account(profile))
+                }
+                VKEnrollmentBundle.current(context, profile).syncNormalized()
+            } else {
+                if (currentOwner == targetOwner) ProfileSyncVault.setSessionOwner(context, null)
+                VKEnrollmentBundle.current(context, profile).copy(
+                    cookie = null,
+                    callToken = null,
+                    identity = null,
+                    browserProfile = null,
+                ).syncNormalized()
+            }
+            record = ProfileSyncRecord(
+                syncID = UUID.randomUUID().toString().lowercase(),
+                key = encodeBase64Url(ByteArray(32).also(SecureRandom()::nextBytes)),
+                revision = 0L,
+                baseline = safeBundle,
+                pendingSession = safeBundle.sessionOnly(),
+            )
+            // Persist the group key before the first network publication.
+            ProfileSyncVault.save(context, profile, record)
+        }
+        activateWorkingCopyLocked(context, profilesStore, profile)
+        performLocked(context, profilesStore, profile, null)
+        ProfileSyncVault.load(context, profile) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+    }
+
+    fun acceptEnrollment(context: Context, profile: ConnectionProfile, bundle: VKEnrollmentBundle) {
+        if ((bundle.syncID == null) != (bundle.syncKey == null)) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        bundle.syncID?.let { id ->
+            val key = bundle.syncKey ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            if (runCatching { UUID.fromString(id).toString().lowercase() }.getOrNull() != id || decodeBase64Url(key).size != 32) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            }
+            val baseline = bundle.withoutSyncFields().syncNormalized()
+            ProfileSyncVault.save(
+                context,
+                profile,
+                ProfileSyncRecord(id, key, 0L, baseline, baseline.sessionOnly()),
+            )
+        }
+        applyingSession = true
+        try {
+            applySession(context, profile, bundle.withoutSyncFields().syncNormalized())
+            ProfileSyncVault.setSessionOwner(context, ProfileSyncVault.account(profile))
+        } finally {
+            applyingSession = false
+        }
+    }
+
+    suspend fun <T> withSessionEditing(
+        context: Context,
+        profileID: String?,
+        block: suspend () -> T,
+    ): T {
+        if (profileID.isNullOrBlank()) return block()
+        beginSessionEditing(context, profileID)
+        return try { block() } finally { endSessionEditing(context, profileID) }
+    }
+
+    suspend fun beginSessionEditing(context: Context, profileID: String) = mutex.withLock {
+        val profilesStore = ProfilesStore(context)
+        val profile = profilesStore.getProfileOnce(profileID) ?: return@withLock
+        editingProfileID = profileID
+        activateWorkingCopyLocked(context, profilesStore, profile)
+        ProfileSyncVault.setSessionOwner(context, ProfileSyncVault.account(profile))
+    }
+
+    suspend fun endSessionEditing(context: Context, profileID: String) = mutex.withLock {
+        val profilesStore = ProfilesStore(context)
+        profilesStore.getProfileOnce(profileID)?.let { captureWorkingCopyLocked(context, it) }
+        if (editingProfileID == profileID) editingProfileID = null
+        val activeID = SettingsStore(context).currentProfileId.first()
+        profilesStore.getProfileOnce(activeID)?.let { activateWorkingCopyLocked(context, profilesStore, it) }
+    }
+
+    fun captureSessionChange(context: Context, profileID: String? = editingProfileID) {
+        if (applyingSession) return
+        appScope.launch {
+            mutex.withLock {
+                val store = ProfilesStore(context)
+                val id = profileID ?: SettingsStore(context).currentProfileId.first()
+                store.getProfileOnce(id)?.let { captureWorkingCopyLocked(context, it) }
+            }
+        }
+    }
+
+    fun resolveConflict(context: Context, profileID: String, useLocal: Boolean) {
+        appScope.launch {
+            runCatching {
+                val store = ProfilesStore(context)
+                val profile = store.getProfileOnce(profileID) ?: return@runCatching
+                synchronize(context, store, profile, useLocal)
+            }
+        }
+    }
+
+    fun captureOnBackground(context: Context) {
+        captureSessionChange(context)
+    }
+
+    private suspend fun performLocked(
+        context: Context,
+        profilesStore: ProfilesStore,
+        initialProfile: ConnectionProfile,
+        resolutionUseLocal: Boolean?,
+    ): ConnectionProfile {
+        var profile = profilesStore.getProfileOnce(initialProfile.id) ?: initialProfile
+        var record = ProfileSyncVault.load(context, profile) ?: return profile
+        val key = decodeBase64Url(record.key)
+        if (key.size != 32 || profile.invitationId.isBlank()) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        val now = System.currentTimeMillis() / 1_000L
+        var local = localSnapshot(context, profile, record, now)
+        record = record.copy(pendingSession = local.sessionOnly())
+        ProfileSyncVault.save(context, profile, record)
+
+        repeat(3) { attempt ->
+            val remoteReply = request(context, profile, "sync_get")
+            val revision = remoteReply.syncRevision
+            if (revision < record.revision) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            val remote = if (revision == 0L) {
+                record.baseline.syncNormalized(now)
+            } else {
+                if (remoteReply.syncID != record.syncID || remoteReply.syncPayload.isBlank()) {
+                    throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED)
+                }
+                ProfileSyncCodec.open(
+                    remoteReply.syncPayload,
+                    key,
+                    profile.invitationId,
+                    record.syncID,
+                    revision,
+                    now,
+                )
+            }
+            val base = record.baseline.syncNormalized(now)
+            val merged = try {
+                ProfileSyncCodec.merge(base, local, remote, resolutionUseLocal)
+            } catch (failure: ProfileSyncFailure) {
+                if (failure.reason == ProfileSyncFailureReason.CONFLICT) {
+                    ProfileSyncVault.save(
+                        context,
+                        profile,
+                        record.copy(conflictLocal = local, conflictRemote = remote),
+                    )
+                    mutableConflicts.value = mutableConflicts.value +
+                        (profile.id to ProfileSyncConflict(profile.id, profile.name))
+                }
+                throw failure
+            }
+
+            val latest = profilesStore.getProfileOnce(profile.id) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            val latestLocal = localSnapshot(context, latest, record, now)
+            if (latestLocal != local) throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
+
+            var committedRevision = revision
+            if (revision == 0L || merged != remote) {
+                val payload = ProfileSyncCodec.seal(
+                    merged,
+                    key,
+                    profile.invitationId,
+                    record.syncID,
+                    revision + 1L,
+                )
+                try {
+                    val saved = request(
+                        context,
+                        profile,
+                        "sync_put",
+                        syncID = record.syncID,
+                        syncRevision = revision,
+                        syncPayload = payload,
+                    )
+                    if (saved.syncID != record.syncID || saved.syncRevision != revision + 1L) {
+                        throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+                    }
+                    committedRevision = saved.syncRevision
+                } catch (failure: ServerVKFailure) {
+                    if (failure.code == "sync_conflict" && attempt < 2) return@repeat
+                    if (failure.code == "sync_key_required") throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED, failure)
+                    throw failure
+                }
+            }
+
+            profile = applyMerged(context, profilesStore, latest, merged)
+            record = record.copy(
+                revision = committedRevision,
+                baseline = merged,
+                pendingSession = null,
+                conflictLocal = null,
+                conflictRemote = null,
+            )
+            ProfileSyncVault.save(context, profile, record)
+            mutableConflicts.value = mutableConflicts.value - profile.id
+            return profile
+        }
+        throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
+    }
+
+    private fun localSnapshot(
+        context: Context,
+        profile: ConnectionProfile,
+        record: ProfileSyncRecord,
+        now: Long,
+    ): VKEnrollmentBundle {
+        val current = VKEnrollmentBundle.current(context, profile).syncNormalized(now)
+        val session = if (ProfileSyncVault.sessionOwner(context) == ProfileSyncVault.account(profile)) {
+            current.sessionOnly()
+        } else {
+            (record.pendingSession ?: record.baseline).sessionOnly().syncNormalized(now)
+        }
+        val ownsPersonalHashes = ownsPersonalHashes(profile)
+        val hashes = if (ownsPersonalHashes) current.personalHashes else record.baseline.personalHashes
+        return session.replacingHashes(hashes).syncNormalized(now)
+    }
+
+    private suspend fun applyMerged(
+        context: Context,
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+        merged: VKEnrollmentBundle,
+    ): ConnectionProfile {
+        val hashText = merged.personalHashes.joinToString(",")
+        val personalActive = ownsPersonalHashes(profile)
+        val updated = profile.copy(
+            personalVkHashes = hashText,
+            vkHashes = if (personalActive) hashText else profile.vkHashes,
+        )
+        if (updated != profile) profilesStore.saveProfile(updated)
+        val activeID = SettingsStore(context).currentProfileId.first()
+        if (activeID == profile.id && editingProfileID == null) {
+            applyingSession = true
+            try {
+                applySession(context, updated, merged)
+                ProfileSyncVault.setSessionOwner(context, ProfileSyncVault.account(updated))
+            } finally {
+                applyingSession = false
+            }
+        } else if (ProfileSyncVault.sessionOwner(context) == ProfileSyncVault.account(profile)) {
+            // A pull for an inactive profile updated its encrypted scoped state,
+            // not the global working cookie.  Do not let that stale working
+            // copy look like a fresh local login during the next sync.
+            ProfileSyncVault.setSessionOwner(context, null)
+        }
+        return updated
+    }
+
+    private suspend fun activateWorkingCopyLocked(
+        context: Context,
+        profilesStore: ProfilesStore,
+        profile: ConnectionProfile,
+    ) {
+        val targetOwner = ProfileSyncVault.account(profile)
+        val currentOwner = ProfileSyncVault.sessionOwner(context)
+        val targetRecord = ProfileSyncVault.load(context, profile)
+        if (targetRecord == null) {
+            if (currentOwner != null && currentOwner != targetOwner) {
+                profilesStore.profiles.first().firstOrNull { ProfileSyncVault.account(it) == currentOwner }
+                    ?.let { captureWorkingCopyLocked(context, it) }
+            }
+            if (currentOwner != null) ProfileSyncVault.setSessionOwner(context, null)
+            return
+        }
+        if (currentOwner == targetOwner) return
+
+        if (currentOwner != null) {
+            profilesStore.profiles.first().firstOrNull { ProfileSyncVault.account(it) == currentOwner }
+                ?.let { captureWorkingCopyLocked(context, it) }
+        }
+        val scoped = (targetRecord.pendingSession ?: targetRecord.baseline).sessionOnly().syncNormalized()
+        applyingSession = true
+        try {
+            applySession(context, profile, scoped)
+            ProfileSyncVault.setSessionOwner(context, targetOwner)
+        } finally {
+            applyingSession = false
+        }
+    }
+
+    private fun captureWorkingCopyLocked(context: Context, profile: ConnectionProfile) {
+        val record = ProfileSyncVault.load(context, profile) ?: return
+        if (ProfileSyncVault.sessionOwner(context) != ProfileSyncVault.account(profile)) return
+        val session = VKEnrollmentBundle.current(context, profile).sessionOnly().syncNormalized()
+        ProfileSyncVault.save(context, profile, record.copy(pendingSession = session))
+    }
+
+    private fun applySession(context: Context, profile: ConnectionProfile, bundle: VKEnrollmentBundle) {
+        val session = VkSessionStore(context)
+        val cookie = bundle.cookie
+        if (cookie == null) {
+            session.clear()
+        } else {
+            val current = runCatching { VKEnrollmentBundle.current(context, profile).sessionOnly().syncNormalized() }.getOrNull()
+            if (current != bundle.sessionOnly()) {
+                val restored = session.restoreTransferred(
+                    cookieHeader = cookie.header,
+                    cookieExpiresAtSeconds = cookie.expiresAt,
+                    callToken = bundle.callToken?.token,
+                    callTokenExpiresAtSeconds = bundle.callToken?.expiresAt,
+                    accountLabel = bundle.identity?.displayName,
+                    accountId = bundle.identity?.userID?.toLongOrNull(),
+                )
+                if (!restored) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+            }
+        }
+        if (!VKTransferBrowserProfileStore.save(context, bundle.browserProfile)) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+        }
+    }
+
+    private suspend fun request(
+        context: Context,
+        profile: ConnectionProfile,
+        operation: String,
+        syncID: String? = null,
+        syncRevision: Long? = null,
+        syncPayload: String? = null,
+    ): ServerVKReply {
+        val endpoint = DeviceEnrollmentClient.brokerUrl(profile) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        val deviceID = profile.serverVK.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
+            ?: DeviceIdentity.stableUuid(context)
+        return try {
+            ServerVKClient.request(
+                connection = ServerVKConnection(endpoint, profile.password, deviceID, profile.serverVK.hashList()),
+                operation = operation,
+                syncID = syncID,
+                syncRevision = syncRevision,
+                syncPayload = syncPayload,
+            )
+        } catch (failure: ServerVKFailure) {
+            when (failure.code) {
+                "sync_conflict" -> throw failure
+                "sync_key_required" -> throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED, failure)
+                else -> throw failure
+            }
+        }
+    }
+
+    /** A live managed policy overrides legacy/local flags left on the profile. */
+    private fun ownsPersonalHashes(profile: ConnectionProfile): Boolean {
+        val managed = VKHashSource.fromStored(profile.serverVK.managedSource)
+        return if (managed != VKHashSource.UNSPECIFIED) managed == VKHashSource.PERSONAL
+        else profile.vkHashSource == VKHashSource.PERSONAL
+    }
+}

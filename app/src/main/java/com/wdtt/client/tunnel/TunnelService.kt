@@ -152,6 +152,9 @@ class TunnelService : Service() {
                         activeProfile = activeProfile?.let { profile ->
                             ManagedVkPolicyResolver.refresh(appContext, profilesStore, profile)
                         }
+                        activeProfile = activeProfile?.let { profile ->
+                            ProfileSyncCoordinator.beforeConnect(appContext, profilesStore, profile)
+                        }
                         val globalHashes = store.globalVkHashes.first()
                         activeProfile?.connectionValidationIssue(
                             globalHashes,
@@ -331,6 +334,9 @@ class TunnelService : Service() {
                     ?.let { profilesStore.getProfileOnce(it) }
                 activeProfile = activeProfile?.let {
                     ManagedVkPolicyResolver.refresh(appContext, profilesStore, it)
+                }
+                activeProfile = activeProfile?.let {
+                    ProfileSyncCoordinator.beforeConnect(appContext, profilesStore, it)
                 }
                 val globalHashes = store.globalVkHashes.first()
                 activeProfile?.connectionValidationIssue(

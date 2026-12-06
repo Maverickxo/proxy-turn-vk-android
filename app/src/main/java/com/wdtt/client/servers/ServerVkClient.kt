@@ -130,6 +130,9 @@ data class ServerVKReply(
     val enrollmentExpiresAt: Long = 0L,
     val enrollmentPassword: String = "",
     val enrollmentPayload: String = "",
+    val syncID: String = "",
+    val syncRevision: Long = 0L,
+    val syncPayload: String = "",
 )
 
 class ServerVKFailure(
@@ -173,6 +176,8 @@ class ServerVKFailure(
             "provider_unavailable" -> "Не удалось получить TURN. Хеш не удалён и не помечен нерабочим автоматически."
             "storage_unavailable" -> "Сервер временно не может прочитать состояние VK."
             "pool_changed" -> "Набор уже изменился. Обновите состояние перед повторной операцией."
+            "sync_conflict" -> "Профиль изменён на другом устройстве. Обновите данные и выберите нужную версию."
+            "sync_key_required" -> "На этом устройстве нет ключа синхронизации. Добавьте его через QR с уже связанного устройства."
             "invalid_reply" -> "Сервер вернул неполный или несовместимый ответ."
             else -> "VK сервера недоступен. Старые хеши сохранены."
             }
@@ -206,6 +211,9 @@ object ServerVKClient {
         stepwise: Boolean = false,
         enrollmentToken: String? = null,
         enrollmentPayload: String? = null,
+        syncID: String? = null,
+        syncRevision: Long? = null,
+        syncPayload: String? = null,
     ): ServerVKReply = withContext(Dispatchers.IO) {
         val url = endpoint(connection.url) ?: throw ServerVKFailure("invalid_endpoint")
         require(runCatching { UUID.fromString(connection.deviceId) }.isSuccess) { "Неверный идентификатор устройства" }
@@ -221,9 +229,25 @@ object ServerVKClient {
                 require(it.length <= 128 * 1024 && it.matches(Regex("^[A-Za-z0-9_-]+$"))) { "Неверный зашифрованный пакет VK" }
                 put("enrollmentPayload", it)
             }
+            syncID?.let {
+                val normalized = runCatching { UUID.fromString(it).toString().lowercase() }.getOrNull()
+                require(normalized == it) { "Неверный идентификатор синхронизации" }
+                put("syncID", it)
+            }
+            syncRevision?.let {
+                require(it >= 0L) { "Неверная ревизия синхронизации" }
+                put("syncRevision", it)
+            }
+            syncPayload?.let {
+                require(it.length <= 128 * 1024 && it.matches(Regex("^[A-Za-z0-9_-]+$"))) {
+                    "Неверный зашифрованный снимок профиля"
+                }
+                put("syncPayload", it)
+            }
             if (minimumReady) put("minimumReady", true)
             if (stepwise) put("stepwise", true)
         }.toString().toByteArray(Charsets.UTF_8)
+        require(body.size <= 196_608) { "Запрос синхронизации слишком большой" }
         val connectionUrl = (url.openConnection() as HttpsURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = if (operation == "config" || operation == "archive") 10_000 else 45_000
@@ -287,6 +311,14 @@ object ServerVKClient {
         val currentHashes = hashes("hashes")
         val catalogHashes = hashes("catalogHashes")
         val assignedHashes = hashes("assignedHashes")
+        val syncID = value.optString("syncID")
+        val syncRevision = value.optLong("syncRevision")
+        val syncPayload = value.optString("syncPayload")
+        if (syncRevision < 0L || (syncID.isNotBlank() &&
+                runCatching { UUID.fromString(syncID).toString().lowercase() }.getOrNull() != syncID) ||
+            (syncPayload.isNotBlank() && (syncPayload.length > 128 * 1024 ||
+                !syncPayload.matches(Regex("^[A-Za-z0-9_-]+$"))))
+        ) throw ServerVKFailure("invalid_reply")
         val turn = value.optJSONObject("turn")?.let { objectValue ->
             val addresses = buildList {
                 val array = objectValue.optJSONArray("addresses") ?: JSONArray()
@@ -322,6 +354,9 @@ object ServerVKClient {
             enrollmentExpiresAt = value.optLong("enrollmentExpiresAt"),
             enrollmentPassword = value.optString("enrollmentPassword"),
             enrollmentPayload = value.optString("enrollmentPayload"),
+            syncID = syncID,
+            syncRevision = syncRevision,
+            syncPayload = syncPayload,
         )
     }
 
@@ -340,7 +375,7 @@ object ServerVKClient {
             val count = stream.read(buffer)
             if (count < 0) break
             total += count
-            if (total > 65_536) throw ServerVKFailure("invalid_reply")
+            if (total > 196_608) throw ServerVKFailure("invalid_reply")
             output.write(buffer, 0, count)
         }
         return output.toByteArray()

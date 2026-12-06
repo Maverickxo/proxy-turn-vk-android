@@ -131,37 +131,72 @@ internal data class VKEnrollmentBundle(
     val callToken: CallToken?,
     val identity: Identity?,
     val browserProfile: BrowserProfile?,
+    val syncID: String? = null,
+    val syncKey: String? = null,
 ) {
     data class Cookie(val header: String, val expiresAt: Long)
     data class CallToken(val token: String, val expiresAt: Long)
     data class Identity(val displayName: String, val userID: String?)
     data class BrowserProfile(val device: String, val browserFP: String, val userAgent: String, val capturedAt: Long)
 
-    fun toJson(): ByteArray = JSONObject().apply {
+    fun toJson(includeSyncFields: Boolean = true): ByteArray = JSONObject().apply {
         put("version", version)
         put("personalHashes", org.json.JSONArray(personalHashes))
-        put("cookie", cookie?.let { JSONObject().put("header", it.header).put("expiresAt", it.expiresAt) } ?: JSONObject.NULL)
-        put("callToken", callToken?.let { JSONObject().put("token", it.token).put("expiresAt", it.expiresAt) } ?: JSONObject.NULL)
-        put("identity", identity?.let { JSONObject().put("displayName", it.displayName).put("userID", it.userID ?: JSONObject.NULL) } ?: JSONObject.NULL)
-        put("browserProfile", browserProfile?.let {
+        cookie?.let { put("cookie", JSONObject().put("header", it.header).put("expiresAt", it.expiresAt)) }
+        callToken?.let { put("callToken", JSONObject().put("token", it.token).put("expiresAt", it.expiresAt)) }
+        identity?.let { put("identity", JSONObject().put("displayName", it.displayName).apply {
+            it.userID?.let { value -> put("userID", value) }
+        }) }
+        browserProfile?.let { put("browserProfile",
             JSONObject().put("device", it.device).put("browserFP", it.browserFP)
                 .put("userAgent", it.userAgent).put("capturedAt", it.capturedAt)
-        } ?: JSONObject.NULL)
+        ) }
+        if (includeSyncFields) {
+            syncID?.let { put("syncID", it) }
+            syncKey?.let { put("syncKey", it) }
+        }
     }.toString().toByteArray(Charsets.UTF_8)
 
-    fun validated(nowSeconds: Long = System.currentTimeMillis() / 1_000L): VKEnrollmentBundle {
+    fun withoutSyncFields(): VKEnrollmentBundle = copy(syncID = null, syncKey = null)
+
+    fun replacingHashes(hashes: List<String>): VKEnrollmentBundle =
+        copy(personalHashes = hashes, syncID = null, syncKey = null)
+
+    fun sessionOnly(): VKEnrollmentBundle = replacingHashes(emptyList())
+
+    /** Expiry is not a user logout; normalize all merge inputs at the same instant. */
+    fun syncNormalized(nowSeconds: Long = System.currentTimeMillis() / 1_000L): VKEnrollmentBundle {
+        val validCookie = cookie?.takeIf { it.expiresAt > nowSeconds + 30L }
+        val validToken = callToken?.takeIf { validCookie != null && it.expiresAt > nowSeconds + 30L }
+        return copy(
+            cookie = validCookie,
+            callToken = validToken,
+            identity = identity.takeIf { validCookie != null },
+            syncID = null,
+            syncKey = null,
+        ).validated(nowSeconds)
+    }
+
+    fun validated(
+        nowSeconds: Long = System.currentTimeMillis() / 1_000L,
+        requireFreshSession: Boolean = true,
+    ): VKEnrollmentBundle {
         val hashPattern = Regex("^[A-Za-z0-9_-]{8,512}$")
         if (version != 1 || personalHashes.size > 4 || personalHashes.distinct().size != personalHashes.size ||
             personalHashes.any { !hashPattern.matches(it) }
         ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
         cookie?.let {
-            if (!VkCookieHeader.isComplete(it.header) || it.header.toByteArray().size > 32_768 || it.expiresAt <= nowSeconds + 30L) {
+            if (!VkCookieHeader.isComplete(it.header) || it.header.toByteArray().size > 32_768 ||
+                it.expiresAt <= if (requireFreshSession) nowSeconds + 30L else 0L
+            ) {
                 throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
             }
         }
         if (cookie == null && (callToken != null || identity != null)) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
         callToken?.let {
-            if (it.token.isBlank() || it.token.toByteArray().size > 16_384 || it.expiresAt <= nowSeconds + 30L) {
+            if (it.token.isBlank() || it.token.toByteArray().size > 16_384 ||
+                it.expiresAt <= if (requireFreshSession) nowSeconds + 30L else 0L
+            ) {
                 throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
             }
         }
@@ -174,6 +209,12 @@ internal data class VKEnrollmentBundle(
         browserProfile?.let {
             if (it.device.toByteArray().size > 32_768 || it.browserFP.toByteArray().size > 32_768 ||
                 it.userAgent.toByteArray().size > 2_048
+            ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
+        if ((syncID == null) != (syncKey == null)) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        syncID?.let { id ->
+            if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id.lowercase() || id != id.lowercase() ||
+                decodeBase64Url(syncKey.orEmpty()).size != 32
             ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
         }
         return this
@@ -198,7 +239,10 @@ internal data class VKEnrollmentBundle(
             return VKEnrollmentBundle(1, hashes, cookie, token, identity, VKTransferBrowserProfileStore.load(context)).validated()
         }
 
-        fun fromJson(clear: ByteArray): VKEnrollmentBundle {
+        fun fromJson(
+            clear: ByteArray,
+            requireFreshSession: Boolean = true,
+        ): VKEnrollmentBundle {
             if (clear.size > 96 * 1024) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
             try {
                 val value = JSONObject(clear.toString(Charsets.UTF_8))
@@ -212,7 +256,11 @@ internal data class VKEnrollmentBundle(
                 val browser = value.optJSONObject("browserProfile")?.let {
                     BrowserProfile(it.getString("device"), it.getString("browserFP"), it.getString("userAgent"), it.getLong("capturedAt"))
                 }
-                return VKEnrollmentBundle(value.getInt("version"), hashes, cookie, token, identity, browser).validated()
+                return VKEnrollmentBundle(
+                    value.getInt("version"), hashes, cookie, token, identity, browser,
+                    value.optString("syncID").takeIf(String::isNotBlank),
+                    value.optString("syncKey").takeIf(String::isNotBlank),
+                ).validated(requireFreshSession = requireFreshSession)
             } catch (failure: DeviceEnrollmentFailure) {
                 throw failure
             } catch (_: Exception) {
@@ -267,7 +315,7 @@ internal object VKEnrollmentCrypto {
     }
 }
 
-private object VKTransferBrowserProfileStore {
+internal object VKTransferBrowserProfileStore {
     private const val FILE_NAME = "vk_profile.json"
 
     fun load(context: Context): VKEnrollmentBundle.BrowserProfile? = runCatching {
@@ -328,10 +376,20 @@ internal object DeviceEnrollmentClient {
         val endpoint = brokerUrl(profile) ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.DENIED)
         val deviceId = profile.serverVK.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
             ?: DeviceIdentity.stableUuid(context)
-        val transfer = VKEnrollmentCrypto.seal(VKEnrollmentBundle.current(context, profile), profile.invitationId)
+        val connection = ServerVKConnection(endpoint, profile.password, deviceId, profile.serverVK.hashList())
+        try {
+            ServerVKClient.request(connection, operation = "enroll_check")
+        } catch (failure: ServerVKFailure) {
+            throw DeviceEnrollmentFailure.fromServer(failure)
+        }
+        val sync = ProfileSyncCoordinator.prepareEnrollment(context, ProfilesStore(context), profile)
+        val transfer = VKEnrollmentCrypto.seal(
+            sync.baseline.copy(syncID = sync.syncID, syncKey = sync.key),
+            profile.invitationId,
+        )
         val reply = try {
             ServerVKClient.request(
-                ServerVKConnection(endpoint, profile.password, deviceId, profile.serverVK.hashList()),
+                connection,
                 operation = "enroll_create",
                 enrollmentPayload = transfer.payload,
             )
@@ -445,24 +503,27 @@ internal object DeviceEnrollmentClient {
         val oldLabel = session.accountLabel()
         val oldAccountId = session.accountId()
         val oldBrowser = VKTransferBrowserProfileStore.snapshot(context)
+        val oldOwner = ProfileSyncVault.sessionOwner(context)
         profilesStore.saveProfile(result.profile)
-        val cookie = result.bundle.cookie
-        val restored = if (cookie == null) true else session.restoreTransferred(
-            cookieHeader = cookie.header, cookieExpiresAtSeconds = cookie.expiresAt,
-            callToken = result.bundle.callToken?.token, callTokenExpiresAtSeconds = result.bundle.callToken?.expiresAt,
-            accountLabel = result.bundle.identity?.displayName, accountId = result.bundle.identity?.userID?.toLongOrNull(),
-        )
-        if (!restored || !VKTransferBrowserProfileStore.save(context, result.bundle.browserProfile)) {
+        val restored = runCatching {
+            ProfileSyncCoordinator.acceptEnrollment(context, result.profile, result.bundle)
+            // The one-time QR snapshot can already be stale. Pull the shared
+            // record before reporting a successful import.
+            ProfileSyncCoordinator.synchronize(context, profilesStore, result.profile)
+        }.isSuccess
+        if (!restored) {
             if (previous != null) profilesStore.saveProfile(previous) else profilesStore.deleteProfile(result.profile.id)
+            ProfileSyncVault.delete(context, result.profile)
             if (oldCookie.isNotBlank() && oldCookieExpiry != null) {
                 session.restoreTransferred(
                     cookieHeader = oldCookie, cookieExpiresAtSeconds = oldCookieExpiry,
                     callToken = oldToken?.token, callTokenExpiresAtSeconds = oldToken?.expiresAtSeconds,
                     accountLabel = oldLabel, accountId = oldAccountId,
                 )
-            } else if (cookie != null) {
+            } else {
                 session.clear()
             }
+            ProfileSyncVault.setSessionOwner(context, oldOwner)
             VKTransferBrowserProfileStore.restore(context, oldBrowser)
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
         }

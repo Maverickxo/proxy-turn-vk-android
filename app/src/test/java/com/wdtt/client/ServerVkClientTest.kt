@@ -42,6 +42,17 @@ class ServerVkClientTest {
         assertEquals("vpn-secret", reply.enrollmentPassword)
     }
 
+    @Test
+    fun parsesOpaqueProfileSyncSnapshot() {
+        val reply = ServerVKClient.parseReply(
+            """{"ok":true,"syncID":"22222222-2222-4222-8222-222222222222","syncRevision":7,"syncPayload":"AwMDAwMDAwMDAwMD"}"""
+        )
+
+        assertEquals("22222222-2222-4222-8222-222222222222", reply.syncID)
+        assertEquals(7L, reply.syncRevision)
+        assertEquals("AwMDAwMDAwMDAwMD", reply.syncPayload)
+    }
+
     @Test(expected = ServerVKFailure::class)
     fun rejectsDuplicateHashes() {
         ServerVKClient.parseReply("""{"ok":true,"hashes":["hashAAAA","hashAAAA"]}""")

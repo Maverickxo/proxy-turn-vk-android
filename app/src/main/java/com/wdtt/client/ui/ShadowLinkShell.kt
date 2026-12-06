@@ -127,6 +127,7 @@ import com.wdtt.client.ServerVKConnection
 import com.wdtt.client.VKCreatedRoomSync
 import com.wdtt.client.VKLocalRoomArchive
 import com.wdtt.client.PeerAddress
+import com.wdtt.client.ProfileSyncCoordinator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1422,6 +1423,7 @@ private fun ShadowPersonalVkScreen(
                         message = ""
                         messageIsError = false
                         runCatching {
+                            ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
                             val hadVkSession = VkAuthWebViewManager.hasVkSessionCookie()
                             if (!hadVkSession) {
                                 VkAuthWebViewManager.loginOnly(context).getOrThrow()
@@ -1474,6 +1476,7 @@ private fun ShadowPersonalVkScreen(
                             }
                             message = successMessage
                             Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
+                            }
                         }.onFailure {
                             messageIsError = true
                             message = it.message ?: "Не удалось настроить VK"
@@ -1494,13 +1497,15 @@ private fun ShadowPersonalVkScreen(
                 onClick = {
                     busy = true
                     scope.launch {
-                        personalResults = HashCheckHelper.checkHashes(
-                            context,
-                            personalHashList.mapIndexed { index, hash -> index + 1 to hash },
-                            vkAnonPath = vkPath,
-                            authorizationMode = VKAuthorizationMode.AUTHORIZED,
-                        ) { slot, result ->
-                            scope.launch(Dispatchers.Main) { personalResults = personalResults + (slot to result) }
+                        ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
+                            personalResults = HashCheckHelper.checkHashes(
+                                context,
+                                personalHashList.mapIndexed { index, hash -> index + 1 to hash },
+                                vkAnonPath = vkPath,
+                                authorizationMode = VKAuthorizationMode.AUTHORIZED,
+                            ) { slot, result ->
+                                scope.launch(Dispatchers.Main) { personalResults = personalResults + (slot to result) }
+                            }
                         }
                         busy = false
                     }
@@ -1535,6 +1540,7 @@ private fun ShadowPersonalVkScreen(
                     message = ""
                     messageIsError = false
                     runCatching {
+                        ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
                         if (!VkAuthWebViewManager.hasVkSessionCookie()) {
                             VkAuthWebViewManager.loginOnly(context).getOrThrow()
                         }
@@ -1572,6 +1578,7 @@ private fun ShadowPersonalVkScreen(
                         personalResults = personalResults + (
                             slot to HashCheckResult(replacement, "ok", successMessage)
                         )
+                        }
                     }.onFailure { error ->
                         val errorMessage = error.message ?: "Не удалось пересоздать личную ссылку $slot"
                         personalResults = personalResults + (

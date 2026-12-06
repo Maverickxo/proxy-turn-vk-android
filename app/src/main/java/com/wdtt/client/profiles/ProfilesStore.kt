@@ -490,6 +490,7 @@ class ProfilesStore(context: Context) {
     }
 
     suspend fun deleteProfile(id: String) = withContext(Dispatchers.IO) {
+        val removedProfile = getProfileOnce(id)
         val wasCurrent = settings.currentProfileId.first() == id
         dataStore.edit { prefs ->
             val idsRaw = prefs[idsKey()] ?: ""
@@ -517,6 +518,13 @@ class ProfilesStore(context: Context) {
             prefs.remove(vkHashSourceKey(id))
             prefs.remove(personalVkHashesKey(id))
             prefs.remove(serverVKKey(id))
+        }
+        removedProfile?.let { profile ->
+            if (ProfileSyncVault.sessionOwner(appContext) == ProfileSyncVault.account(profile)) {
+                VkSessionStore(appContext).clear()
+                ProfileSyncVault.setSessionOwner(appContext, null)
+            }
+            ProfileSyncVault.delete(appContext, profile)
         }
         if (wasCurrent) settings.saveCurrentProfile("", "")
     }
@@ -957,5 +965,6 @@ class ProfilesStore(context: Context) {
         settings.saveConnectionPassword(p.password)
         settings.saveDiagKey(p.diagKey)
         settings.saveCurrentProfile(p.id, p.name)
+        ProfileSyncCoordinator.activateSelected(context.applicationContext, this, p)
     }
 }

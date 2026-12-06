@@ -1774,6 +1774,19 @@ object TunnelManager {
         reconnectAll(reason, force = force, preserveVpn = true)
     }
 
+    /**
+     * Передаёт смену физического пути самому Shadow Core. Движок сохраняет
+     * процесс и TUN, но меняет поколение группы и пересоздаёт только старые
+     * TURN-сессии. Это основной путь восстановления при Wi-Fi/LTE handover.
+     */
+    fun notifyNetworkPathChanged(): Boolean = writeGoCommand("PATH_CHANGED")
+
+    /** Настоящая потеря сети: гасим сетевые сессии, не убивая core и VPN. */
+    fun pauseForNetworkLoss(): Boolean = writeGoCommand("PAUSE")
+
+    /** Возврат сети после PAUSE: свежие сессии внутри прежнего процесса/TUN. */
+    fun resumeAfterNetworkLoss(): Boolean = writeGoCommand("NETWORK_RESUME")
+
     fun isRawTunModeActive(): Boolean = currentParams?.isRawTunMode == true || usingShadowCore
 
     fun hasRecentTransportActivity(maxAgeMs: Long = 25_000L): Boolean {
@@ -1866,16 +1879,6 @@ object TunnelManager {
                 }
             }
         }
-    }
-
-    fun pause() {
-        if (!running.value) return
-        killProcess() // Не ставим running=false, чтоб сервис не умер
-        activeWorkers.value = 0
-    }
-
-    fun resume() {
-        restartTransport("сеть появилась", force = true)
     }
 
     private fun resetTransportTrafficHealth() {
@@ -2260,8 +2263,8 @@ object TunnelManager {
     }
 
     /**
-     * Экран выключился/включился. При выключенном экране Go шлёт keepalive
-     * реже, чтобы радио спало; при включении сразу проверяет все потоки.
+     * Экран выключился/включился. Выключение больше не останавливает сетевые
+     * сессии; при включении core активно проверяет уже работающие потоки.
      */
     fun setScreenOn(on: Boolean) {
         if (screenOn == on) return

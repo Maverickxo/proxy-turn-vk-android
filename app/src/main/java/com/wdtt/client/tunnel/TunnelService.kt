@@ -610,7 +610,9 @@ class TunnelService : Service() {
                     recoveringFromNetworkLoss = true
                     lastUnderlyingFingerprint = ""
                     Log.d("TunnelService", "Сеть потеряна, приостанавливаем туннель")
-                    TunnelManager.pause()
+                    if (!TunnelManager.pauseForNetworkLoss()) {
+                        TunnelManager.addNetworkLog("[СЕТЬ] Core недоступен при потере сети; восстановим транспорт после возврата сети.")
+                    }
                     updateNotification("Ожидание сети...")
                 } else {
                     noteUnderlyingNetworkChange()
@@ -751,7 +753,7 @@ class TunnelService : Service() {
             if (!TunnelManager.running.value || isTunnelPaused || !hasValidatedUnderlyingNetwork()) return@launch
             recoveringFromNetworkLoss = false
             wasOnWifi = isUnderlyingWifiActive()
-            performNetworkRecovery("сеть появилась")
+            resumeAfterNetworkLoss()
         }
     }
 
@@ -763,16 +765,28 @@ class TunnelService : Service() {
             delay(4_000)
             if (!TunnelManager.running.value || isTunnelPaused ||
                 System.currentTimeMillis() < wakeGraceUntilMs || !hasValidatedUnderlyingNetwork()) return@launch
-            performNetworkRecovery("смена сети")
+            applyNetworkPathChange()
         }
     }
 
-    private suspend fun performNetworkRecovery(reason: String) {
+    private fun applyNetworkPathChange() {
         if (!TunnelManager.running.value || isTunnelPaused || !hasValidatedUnderlyingNetwork()) return
         lastNetworkRecoveryAttemptMs = System.currentTimeMillis()
-        updateNotification("Переподключение...")
-        TunnelManager.addNetworkLog("[СЕТЬ] Пересоздаём VPN и транспорт для новой сети.")
-        TunnelManager.reconnectAll(reason, force = true)
+        TunnelManager.addNetworkLog("[СЕТЬ] Физический путь изменился. Обновляем TURN-потоки без остановки VPN.")
+        if (!TunnelManager.notifyNetworkPathChanged()) {
+            TunnelManager.addNetworkLog("[СЕТЬ] Core не принял смену пути. Мягко перезапускаем транспорт с сохранением VPN.")
+            TunnelManager.restartTransport("смена сети", force = true)
+        }
+    }
+
+    private fun resumeAfterNetworkLoss() {
+        if (!TunnelManager.running.value || isTunnelPaused || !hasValidatedUnderlyingNetwork()) return
+        lastNetworkRecoveryAttemptMs = System.currentTimeMillis()
+        TunnelManager.addNetworkLog("[СЕТЬ] Сеть вернулась. Возобновляем TURN-потоки без остановки VPN.")
+        if (!TunnelManager.resumeAfterNetworkLoss()) {
+            TunnelManager.addNetworkLog("[СЕТЬ] Core не принял возобновление. Мягко перезапускаем транспорт с сохранением VPN.")
+            TunnelManager.restartTransport("сеть появилась", force = true)
+        }
     }
 
     private fun hasValidatedUnderlyingNetwork(): Boolean {

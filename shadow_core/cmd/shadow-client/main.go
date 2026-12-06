@@ -536,9 +536,33 @@ func readCommands(ctx context.Context, cancel context.CancelFunc, p *proxy.Proxy
 		case line == "STOP":
 			cancel()
 			return
-		case line == "PAUSE" || line == "SCREEN_OFF":
+		case line == "PAUSE":
 			p.Pause()
-		case line == "RESUME" || line == "SCREEN_ON":
+		case line == "RESUME":
+			p.Resume()
+		case line == "SCREEN_OFF":
+			// Android may keep forwarding traffic with the display off.  Do
+			// not treat this lifecycle hint as loss of the physical network:
+			// cancelling every TURN session here made Samsung disconnect on
+			// every lock.  The proxy's normal keepalives remain authoritative.
+		case line == "SCREEN_ON":
+			// Probe the existing sessions after a possible process freeze.  A
+			// dead session is replaced by the proxy's health machinery; healthy
+			// sessions and the VPN stay untouched.
+			p.WakeHealthCheck()
+		case line == "PATH_CHANGED":
+			// Android's ConnectivityManager has reported a stable physical
+			// handover.  Keep the TUN and this process alive: rotate the group
+			// and restart only the TURN sessions that belong to the old path,
+			// exactly like the iOS NWPathMonitor bridge does.
+			p.OnPathChange()
+			p.OnPathUp()
+		case line == "NETWORK_RESUME":
+			// A real no-network interval cancels the sessions with PAUSE.  On
+			// return, mark the old credentials/path first, then bring up fresh
+			// sessions without replacing the process or the Android VPN.
+			p.OnPathChange()
+			p.OnPathUp()
 			p.Resume()
 		case line == "DIAG":
 			emitDiagnostics(p)

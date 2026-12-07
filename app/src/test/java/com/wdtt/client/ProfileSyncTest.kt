@@ -2,6 +2,7 @@ package com.wdtt.client
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -96,6 +97,131 @@ class ProfileSyncTest {
         assertNull(normalized.cookie)
         assertNull(normalized.callToken)
         assertNull(normalized.identity)
+    }
+
+    @Test
+    fun iosV2FixtureUsesSwiftReferenceDateAndNeverMilliseconds() {
+        val clear = """{
+            "version":2,
+            "personalHashes":["synthetic_room_a"],
+            "identity":{"displayName":"QR Identity","userID":"42"},
+            "apiSession":{
+              "token":"synthetic-api-token",
+              "userID":"42",
+              "displayName":"QR Identity",
+              "expiresAt":1121692800.5,
+              "verifiedAt":1021692800.25
+            }
+        }""".trimIndent().toByteArray()
+
+        val decoded = VKEnrollmentBundle.fromJson(clear, requireFreshSession = false)
+        val stored = decoded.apiSession!!.toStored()
+
+        assertEquals(2, decoded.version)
+        assertEquals(2_100_000_000.5, stored.expiresAtSeconds!!, 0.0001)
+        assertEquals(2_000_000_000.25, stored.verifiedAtSeconds, 0.0001)
+        assertNull(decoded.cookie)
+        assertNull(decoded.callToken)
+        assertNull(decoded.browserProfile)
+    }
+
+    @Test
+    fun androidV2FixtureRoundTripsToSwiftFieldNames() {
+        val api = VKEnrollmentBundle.ApiSession(
+            token = "synthetic-api-token",
+            userID = "42",
+            displayName = "QR Identity",
+            expiresAt = 1121692800.5,
+            verifiedAt = 1021692800.25,
+        )
+        val bundle = VKEnrollmentBundle(
+            version = 2,
+            personalHashes = listOf("synthetic_room_a"),
+            cookie = null,
+            callToken = null,
+            identity = VKEnrollmentBundle.Identity("QR Identity", "42"),
+            browserProfile = null,
+            apiSession = api,
+        )
+
+        val json = org.json.JSONObject(bundle.validated(requireFreshSession = false).toJson(false).toString(Charsets.UTF_8))
+        val encoded = json.getJSONObject("apiSession")
+        assertEquals("synthetic-api-token", encoded.getString("token"))
+        assertEquals("42", encoded.getString("userID"))
+        assertEquals(1121692800.5, encoded.getDouble("expiresAt"), 0.0001)
+        assertEquals(1021692800.25, encoded.getDouble("verifiedAt"), 0.0001)
+        assertFalse(json.has("cookie"))
+        assertFalse(json.has("callToken"))
+        assertFalse(json.has("browserProfile"))
+
+        val payload = ProfileSyncCodec.seal(
+            bundle, ByteArray(32) { 7 }, invitation, syncID, 2L, ByteArray(12) { 4 },
+        )
+        assertEquals(
+            bundle,
+            ProfileSyncCodec.open(payload, ByteArray(32) { 7 }, invitation, syncID, 2L, nowSeconds = 2_000_000_000),
+        )
+    }
+
+    @Test
+    fun expiredTypedSessionIsSyncableButNotUsableOrFreshEnrollment() {
+        val expired = typedBundle(expiresAtUnix = 1_900_000_000.0)
+        val normalized = expired.syncNormalized(nowSeconds = 2_000_000_000)
+
+        assertEquals(expired, normalized)
+        assertFalse(normalized.apiSession!!.toStored().isUsable(2_000_000_000))
+        assertEnrollmentFailure { expired.validated(nowSeconds = 2_000_000_000, requireFreshSession = true) }
+    }
+
+    @Test
+    fun v2RejectsMixedCredentialsAndOldBrokerExport() {
+        val typed = typedBundle()
+        assertEnrollmentFailure {
+            typed.copy(cookie = VKEnrollmentBundle.Cookie("remixsid=sid; p=pval", 4_102_444_800)).validated(requireFreshSession = false)
+        }
+        var upgradeRequired = false
+        try {
+            ProfileSyncCodec.requireExportCompatibility(typed, supportedSchema = 1)
+        } catch (failure: ProfileSyncFailure) {
+            upgradeRequired = failure.reason == ProfileSyncFailureReason.UPGRADE_REQUIRED
+        }
+        assertTrue(upgradeRequired)
+        ProfileSyncCodec.requireExportCompatibility(typed, supportedSchema = 2)
+    }
+
+    @Test
+    fun explicitLogoutWinsWithoutResurrectingTypedCredential() {
+        val base = typedBundle()
+        val logout = emptyBundle(base.personalHashes)
+        assertEquals(logout, ProfileSyncCodec.merge(base, base, logout))
+    }
+
+    private fun typedBundle(expiresAtUnix: Double? = 2_100_000_000.0): VKEnrollmentBundle {
+        val api = VkApiSession(
+            token = "synthetic-api-token",
+            userID = "42",
+            displayName = "QR Identity",
+            expiresAtSeconds = expiresAtUnix,
+            verifiedAtSeconds = 2_000_000_000.0,
+        )
+        return VKEnrollmentBundle(
+            version = 2,
+            personalHashes = listOf("synthetic_room_a"),
+            cookie = null,
+            callToken = null,
+            identity = VKEnrollmentBundle.Identity(api.displayName, api.userID),
+            browserProfile = null,
+            apiSession = VKEnrollmentBundle.ApiSession.fromStored(api),
+        ).validated(requireFreshSession = false)
+    }
+
+    private fun assertEnrollmentFailure(block: () -> Unit) {
+        try {
+            block()
+            throw AssertionError("Expected VK transfer failure")
+        } catch (failure: DeviceEnrollmentFailure) {
+            assertEquals(DeviceEnrollmentFailure.Reason.VK_TRANSFER, failure.reason)
+        }
     }
 
     private fun emptyBundle(hashes: List<String> = emptyList()) = VKEnrollmentBundle(

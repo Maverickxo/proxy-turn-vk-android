@@ -133,6 +133,8 @@ data class ServerVKReply(
     val syncID: String = "",
     val syncRevision: Long = 0L,
     val syncPayload: String = "",
+    val syncSchema: Int? = null,
+    val syncSupportedSchema: Int? = null,
 )
 
 class ServerVKFailure(
@@ -178,6 +180,7 @@ class ServerVKFailure(
             "pool_changed" -> "Набор уже изменился. Обновите состояние перед повторной операцией."
             "sync_conflict" -> "Профиль изменён на другом устройстве. Обновите данные и выберите нужную версию."
             "sync_key_required" -> "На этом устройстве нет ключа синхронизации. Добавьте его через QR с уже связанного устройства."
+            "sync_upgrade_required" -> "Для синхронизации QR-входа обновите приложение. Сохранённые аккаунты и хеши не изменены."
             "invalid_reply" -> "Сервер вернул неполный или несовместимый ответ."
             else -> "VK сервера недоступен. Старые хеши сохранены."
             }
@@ -214,6 +217,7 @@ object ServerVKClient {
         syncID: String? = null,
         syncRevision: Long? = null,
         syncPayload: String? = null,
+        syncSchema: Int? = null,
     ): ServerVKReply = withContext(Dispatchers.IO) {
         val url = endpoint(connection.url) ?: throw ServerVKFailure("invalid_endpoint")
         require(runCatching { UUID.fromString(connection.deviceId) }.isSuccess) { "Неверный идентификатор устройства" }
@@ -244,6 +248,10 @@ object ServerVKClient {
                 }
                 put("syncPayload", it)
             }
+            syncSchema?.let {
+                require(it == 2) { "Неверная версия синхронизации" }
+                put("syncSchema", it)
+            }
             if (minimumReady) put("minimumReady", true)
             if (stepwise) put("stepwise", true)
         }.toString().toByteArray(Charsets.UTF_8)
@@ -262,6 +270,9 @@ object ServerVKClient {
             setRequestProperty("X-ShadowLink-App", "qWDTT")
             setRequestProperty("X-ShadowLink-Version", BuildConfig.VERSION_NAME)
             setRequestProperty("X-ShadowLink-Build", BuildConfig.VERSION_CODE.toString())
+            // Capability lives in a header because legacy brokers reject
+            // unknown JSON fields with DisallowUnknownFields.
+            setRequestProperty("X-ShadowLink-Sync-Schema", "2")
             // Broker authentication is profile-password/device based. Never
             // let a process-wide CookieHandler attach the user's VK session.
             setRequestProperty("Cookie", "")
@@ -314,10 +325,14 @@ object ServerVKClient {
         val syncID = value.optString("syncID")
         val syncRevision = value.optLong("syncRevision")
         val syncPayload = value.optString("syncPayload")
+        val syncSchema = value.optInt("syncSchema").takeIf { value.has("syncSchema") }
+        val syncSupportedSchema = value.optInt("syncSupportedSchema").takeIf { value.has("syncSupportedSchema") }
         if (syncRevision < 0L || (syncID.isNotBlank() &&
                 runCatching { UUID.fromString(syncID).toString().lowercase() }.getOrNull() != syncID) ||
             (syncPayload.isNotBlank() && (syncPayload.length > 128 * 1024 ||
-                !syncPayload.matches(Regex("^[A-Za-z0-9_-]+$"))))
+                !syncPayload.matches(Regex("^[A-Za-z0-9_-]+$")))) ||
+            (syncSchema != null && syncSchema !in 1..2) ||
+            (syncSupportedSchema != null && syncSupportedSchema !in 1..2)
         ) throw ServerVKFailure("invalid_reply")
         val turn = value.optJSONObject("turn")?.let { objectValue ->
             val addresses = buildList {
@@ -357,6 +372,8 @@ object ServerVKClient {
             syncID = syncID,
             syncRevision = syncRevision,
             syncPayload = syncPayload,
+            syncSchema = syncSchema,
+            syncSupportedSchema = syncSupportedSchema,
         )
     }
 

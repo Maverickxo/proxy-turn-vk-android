@@ -521,7 +521,7 @@ class ProfilesStore(context: Context) {
         }
         removedProfile?.let { profile ->
             if (ProfileSyncVault.sessionOwner(appContext) == ProfileSyncVault.account(profile)) {
-                VkSessionStore(appContext).clear()
+                VkSelectedCredential.logout(appContext)
                 ProfileSyncVault.setSessionOwner(appContext, null)
             }
             ProfileSyncVault.delete(appContext, profile)
@@ -682,7 +682,7 @@ class ProfilesStore(context: Context) {
 
     suspend fun createProfile(name: String, peer: String, vkHashes: String, workers: Int, listenPort: Int, password: String, groupId: String = ""): ConnectionProfile {
         val id = UUID.randomUUID().toString()
-        val authMode = if (VkSessionStore(appContext).hasSession()) {
+        val authMode = if (VkSelectedCredential.usable(appContext) != null) {
             VKAuthorizationMode.AUTHORIZED
         } else {
             VKAuthorizationMode.AUTOMATIC

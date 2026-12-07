@@ -52,7 +52,7 @@ object HashCheckHelper {
         }
         if (authRequired.isEmpty()) return anonymous
 
-        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+        if (VkSelectedCredential.usable(context) == null) {
             return anonymous + authRequired.associate { (slot, hash) ->
                 slot to HashCheckResult(hash, "auth_required", "Требуется вход в VK")
             }
@@ -66,18 +66,13 @@ object HashCheckHelper {
         hashes: List<Pair<Int, String>>,
         onUpdate: (Int, HashCheckResult) -> Unit,
     ): Map<Int, HashCheckResult> = withContext(Dispatchers.IO) {
-        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+        val credential = VkSelectedCredential.usable(context)
+        if (credential == null) {
             return@withContext hashes.associate { (slot, hash) ->
-                val result = HashCheckResult(hash, "auth_required", "Сначала войдите в VK")
-                onUpdate(slot, result)
-                slot to result
-            }
-        }
-
-        val cookieHeader = VkAuthWebViewManager.buildVkCookieHeader()
-        if (!VkCookieHeader.isComplete(cookieHeader)) {
-            return@withContext hashes.associate { (slot, hash) ->
-                val result = HashCheckResult(hash, "auth_required", "Сессия VK завершена. Войдите в VK повторно")
+                val message = if (VkApiSessionStore(context).load() != null) {
+                    "Сессия VK завершена. Войдите в VK повторно"
+                } else "Сначала войдите в VK"
+                val result = HashCheckResult(hash, "auth_required", message)
                 onUpdate(slot, result)
                 slot to result
             }
@@ -103,7 +98,18 @@ object HashCheckHelper {
             .redirectErrorStream(true)
         val environment = processBuilder.environment()
         environment["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-        environment["SHADOW_VK_COOKIE_HEADER"] = cookieHeader
+        when (credential) {
+            is VkSelectedCredential.Api -> {
+                environment["SHADOW_VK_API_TOKEN"] = credential.session.token
+                environment["SHADOW_VK_API_EXPIRES_AT"] = credential.session.expiresAtSeconds?.toLong()?.toString().orEmpty()
+                environment.remove("SHADOW_VK_COOKIE_HEADER")
+            }
+            is VkSelectedCredential.Cookie -> {
+                environment["SHADOW_VK_COOKIE_HEADER"] = credential.header
+                environment.remove("SHADOW_VK_API_TOKEN")
+                environment.remove("SHADOW_VK_API_EXPIRES_AT")
+            }
+        }
 
         val process = try {
             processBuilder.start()
@@ -115,6 +121,8 @@ object HashCheckHelper {
             }
         } finally {
             environment.remove("SHADOW_VK_COOKIE_HEADER")
+            environment.remove("SHADOW_VK_API_TOKEN")
+            environment.remove("SHADOW_VK_API_EXPIRES_AT")
         }
 
         val byOrder = hashes.mapIndexed { index, pair -> (index + 1) to pair }.toMap()

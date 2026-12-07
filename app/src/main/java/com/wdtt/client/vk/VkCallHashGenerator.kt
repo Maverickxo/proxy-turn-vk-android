@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -13,22 +14,26 @@ import java.util.concurrent.TimeUnit
 
 object VkCallHashGenerator {
     private const val API_VERSION = "5.276"
-    // api.vk.ru currently answers calls.start with VK code 10 for this flow,
-    // while the same endpoint on api.vk.com is the hand-verified iOS path.
-    private val API_HOSTS = listOf("api.vk.com", "api.vk.ru")
+    private val API_HOSTS = listOf("api.vk.ru", "api.vk.com")
 
     suspend fun generateHashes(context: Context, count: Int = 1): Result<List<String>> = withContext(Dispatchers.IO) {
-        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
-            return@withContext Result.failure(IllegalStateException("Сначала войдите в аккаунт VK"))
+        val apiSession = VkApiSessionStore(context).load()
+        if (apiSession != null && !apiSession.isUsable()) {
+            return@withContext Result.failure(IllegalStateException("Сессия VK завершена. Войдите в VK повторно"))
         }
-
         val tokenStore = VkSessionStore(context)
-        val cachedToken = tokenStore.validCallToken()
-        var token = cachedToken ?: obtainAccessToken(context)
-            ?: return@withContext Result.failure(
-                IllegalStateException("Не удалось получить токен VK. Перелогиньтесь в аккаунт VK.")
-            )
+        val cachedToken = if (apiSession == null) tokenStore.validCallToken() else null
+        var token = apiSession?.token ?: cachedToken ?: run {
+            if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                return@withContext Result.failure(IllegalStateException("Сначала войдите в аккаунт VK"))
+            }
+            obtainAccessToken(context)
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Не удалось получить токен VK. Перелогиньтесь в аккаунт VK.")
+                )
+        }
         var usingCachedToken = cachedToken != null
+        val usingTypedAPI = apiSession != null
 
         val hashes = mutableListOf<String>()
         val total = count.coerceIn(1, SettingsStore.MAX_VK_HASHES)
@@ -37,6 +42,12 @@ object VkCallHashGenerator {
             val joinLink = try {
                 startCall(token)
             } catch (failure: VkCallApiFailure) {
+                if (usingTypedAPI) {
+                    if (failure.code in setOf(5, 10, 27, 28, 1117)) {
+                        throw IllegalStateException("Сессия VK завершена. Войдите в VK повторно")
+                    }
+                    throw failure
+                }
                 if (failure.code == 10) {
                     // VK uses code 10 for a token/session pair that may still
                     // look locally valid. Force the next user action through
@@ -109,6 +120,8 @@ object VkCallHashGenerator {
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
         var transportFailed = false
         for (host in API_HOSTS) {
@@ -116,12 +129,18 @@ object VkCallHashGenerator {
                 .scheme("https")
                 .host(host)
                 .addPathSegments("method/calls.start")
-                .addQueryParameter("access_token", accessToken)
-                .addQueryParameter("v", API_VERSION)
+                .build()
+            val form = FormBody.Builder()
+                .add("v", API_VERSION)
+                .add("access_token", accessToken)
                 .build()
             val body = try {
-                client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
-                    response.body?.string().orEmpty()
+                client.newCall(Request.Builder().url(url).post(form).build()).execute().use { response ->
+                    val bytes = response.body?.bytes() ?: ByteArray(0)
+                    if (response.code != 200 || bytes.size > 256 * 1024) {
+                        throw IllegalStateException("VK вернул неожиданный ответ")
+                    }
+                    bytes.toString(Charsets.UTF_8)
                 }
             } catch (_: Exception) {
                 transportFailed = true
@@ -137,8 +156,7 @@ object VkCallHashGenerator {
             if (json.has("error")) {
                 val err = json.getJSONObject("error")
                 val code = err.optInt("error_code", -1)
-                val detail = err.optString("error_msg", "VK API error")
-                throw VkCallApiFailure(code, detail)
+                throw VkCallApiFailure(code)
             }
             return json.optJSONObject("response")?.optString("join_link")
                 ?.takeIf { it.isNotBlank() }
@@ -148,6 +166,6 @@ object VkCallHashGenerator {
         return null
     }
 
-    private class VkCallApiFailure(val code: Int, detail: String) :
-        IllegalStateException("Ошибка VK $code: $detail")
+    private class VkCallApiFailure(val code: Int) :
+        IllegalStateException("VK не разрешил создание звонка (ошибка $code)")
 }

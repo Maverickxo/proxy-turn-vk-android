@@ -219,7 +219,7 @@ private fun PrimaryAction(text: String, enabled: Boolean = true, onClick: () -> 
 fun ShadowAccountScreen(settingsStore: SettingsStore) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var loggedIn by remember { mutableStateOf(VkAuthWebViewManager.hasVkSessionCookie()) }
+    var loggedIn by remember { mutableStateOf(VkAuthWebViewManager.hasVkAuthorization()) }
     var accountSummary by remember { mutableStateOf(VkAuthWebViewManager.savedVkAccountSummary()) }
     var busy by remember { mutableStateOf(false) }
     var resolvingProfile by remember { mutableStateOf(false) }
@@ -257,7 +257,7 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
                 message = ""
                 VkAuthWebViewManager.loginOnly(context)
                     .onSuccess {
-                        loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+                        loggedIn = VkAuthWebViewManager.hasVkAuthorization()
                         accountSummary = VkAuthWebViewManager.savedVkAccountSummary()
                         message = accountSummary?.let { "Вход сохранён: $it" }
                             ?: "Вход VK сохранён, но профиль не удалось определить"
@@ -269,7 +269,7 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
         if (loggedIn) {
             TextButton(
                 onClick = {
-                    VkAuthWebViewManager.clearVkAuthCookies()
+                    VkAuthWebViewManager.clearVkAuthorization()
                     loggedIn = false
                     accountSummary = null
                     message = "Сохранённый вход VK удалён"
@@ -1384,7 +1384,7 @@ private fun ShadowHashHealthScreen(settingsStore: SettingsStore, profile: Connec
                         context,
                         hashes.mapIndexed { index, hash -> index + 1 to hash },
                         vkAnonPath = vkPath,
-                        authorizationMode = if (VkAuthWebViewManager.hasVkSessionCookie()) {
+                        authorizationMode = if (VkAuthWebViewManager.hasVkAuthorization()) {
                             VKAuthorizationMode.AUTHORIZED
                         } else {
                             VKAuthorizationMode.AUTOMATIC

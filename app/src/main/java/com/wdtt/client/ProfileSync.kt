@@ -19,7 +19,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-internal enum class ProfileSyncFailureReason { CONFLICT, KEY_REQUIRED, STORAGE, INVALID }
+internal enum class ProfileSyncFailureReason { CONFLICT, KEY_REQUIRED, STORAGE, INVALID, UPGRADE_REQUIRED }
 
 internal class ProfileSyncFailure(
     val reason: ProfileSyncFailureReason,
@@ -30,6 +30,7 @@ internal class ProfileSyncFailure(
         ProfileSyncFailureReason.KEY_REQUIRED -> "На этом устройстве нет ключа синхронизации. Добавьте его через QR с уже связанного устройства."
         ProfileSyncFailureReason.STORAGE -> "Не удалось сохранить синхронизацию. Разблокируйте устройство и повторите."
         ProfileSyncFailureReason.INVALID -> "Не удалось проверить данные синхронизации. Сохранённый профиль не изменён."
+        ProfileSyncFailureReason.UPGRADE_REQUIRED -> "Для синхронизации QR-входа обновите сервер и приложение на связанном устройстве. Сохранённые аккаунты и хеши не изменены."
     },
     cause,
 )
@@ -48,7 +49,7 @@ internal object ProfileSyncCodec {
         val normalizedInvitation = normalizedUUID(invitationID) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
         val normalizedSyncID = normalizedUUID(syncID) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
         if (key.size != 32 || nonce.size != 12 || revision <= 0L) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
-        val clear = encodeSnapshot(bundle.withoutSyncFields().validated())
+        val clear = encodeSnapshot(bundle.withoutSyncFields().validated(requireFreshSession = false))
         if (clear.size > 96 * 1024) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -111,6 +112,12 @@ internal object ProfileSyncCodec {
         return choose(base.sessionOnly(), local.sessionOnly(), remote.sessionOnly()).replacingHashes(hashes)
     }
 
+    fun requireExportCompatibility(bundle: VKEnrollmentBundle, supportedSchema: Int) {
+        if (supportedSchema !in 1..2 || bundle.version > supportedSchema) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.UPGRADE_REQUIRED)
+        }
+    }
+
     private fun aad(invitationID: String, syncID: String, revision: Long): ByteArray =
         "$AAD_PREFIX$invitationID:$syncID:$revision".toByteArray(Charsets.UTF_8)
 
@@ -143,7 +150,19 @@ internal object ProfileSyncCodec {
                 .append(",\"userAgent\":").append(quoted(it.userAgent))
                 .append(",\"capturedAt\":").append(it.capturedAt).append('}')
         }
+        bundle.apiSession?.let {
+            json.append(",\"apiSession\":{\"token\":").append(quoted(it.token))
+                .append(",\"userID\":").append(quoted(it.userID))
+                .append(",\"displayName\":").append(quoted(it.displayName))
+            it.expiresAt?.let { expiry -> json.append(",\"expiresAt\":").append(jsonNumber(expiry)) }
+            json.append(",\"verifiedAt\":").append(jsonNumber(it.verifiedAt)).append('}')
+        }
         return json.append('}').toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun jsonNumber(value: Double): String {
+        if (!value.isFinite()) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        return value.toString()
     }
 
     private fun quoted(value: String): String = buildString(value.length + 2) {
@@ -175,6 +194,8 @@ internal data class ProfileSyncRecord(
     val pendingSession: VKEnrollmentBundle? = null,
     val conflictLocal: VKEnrollmentBundle? = null,
     val conflictRemote: VKEnrollmentBundle? = null,
+    val syncSchema: Int? = null,
+    val brokerSupportsV2: Boolean? = null,
 )
 
 internal object ProfileSyncVault {
@@ -199,8 +220,9 @@ internal object ProfileSyncVault {
             val syncID = value.getString("syncID")
             val key = value.getString("key")
             val revision = value.getLong("revision")
+            val storedSchema = value.optInt("syncSchema").takeIf { value.has("syncSchema") }
             if (runCatching { UUID.fromString(syncID).toString().lowercase() }.getOrNull() != syncID ||
-                decodeBase64Url(key).size != 32 || revision < 0L
+                decodeBase64Url(key).size != 32 || revision < 0L || (storedSchema != null && storedSchema !in 1..2)
             ) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
             ProfileSyncRecord(
                 syncID = syncID,
@@ -210,6 +232,8 @@ internal object ProfileSyncVault {
                 pendingSession = bundle("pendingSession"),
                 conflictLocal = bundle("conflictLocal"),
                 conflictRemote = bundle("conflictRemote"),
+                syncSchema = storedSchema,
+                brokerSupportsV2 = value.optBoolean("brokerSupportsV2").takeIf { value.has("brokerSupportsV2") },
             )
         } catch (failure: ProfileSyncFailure) {
             throw failure
@@ -220,7 +244,8 @@ internal object ProfileSyncVault {
 
     fun save(context: Context, profile: ConnectionProfile, record: ProfileSyncRecord) {
         if (runCatching { UUID.fromString(record.syncID).toString().lowercase() }.getOrNull() != record.syncID ||
-            decodeBase64Url(record.key).size != 32 || record.revision < 0L
+            decodeBase64Url(record.key).size != 32 || record.revision < 0L ||
+            (record.syncSchema != null && record.syncSchema !in 1..2)
         ) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
         val value = JSONObject().apply {
             put("syncID", record.syncID)
@@ -230,6 +255,8 @@ internal object ProfileSyncVault {
             record.pendingSession?.let { put("pendingSession", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
             record.conflictLocal?.let { put("conflictLocal", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
             record.conflictRemote?.let { put("conflictRemote", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
+            record.syncSchema?.let { put("syncSchema", it) }
+            record.brokerSupportsV2?.let { put("brokerSupportsV2", it) }
         }
         val saved = prefs(context).edit().putString(
             RECORD_PREFIX + account(profile),
@@ -304,9 +331,9 @@ internal object ProfileSyncCoordinator {
         profilesStore: ProfilesStore,
         profile: ConnectionProfile,
     ): ProfileSyncRecord = mutex.withLock {
+        val remote = request(context, profile, "sync_get")
         var record = ProfileSyncVault.load(context, profile)
         if (record == null) {
-            val remote = request(context, profile, "sync_get")
             if (remote.syncRevision != 0L || remote.syncPayload.isNotBlank()) {
                 throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED)
             }
@@ -321,18 +348,23 @@ internal object ProfileSyncCoordinator {
             } else {
                 if (currentOwner == targetOwner) ProfileSyncVault.setSessionOwner(context, null)
                 VKEnrollmentBundle.current(context, profile).copy(
+                    version = 1,
                     cookie = null,
                     callToken = null,
                     identity = null,
                     browserProfile = null,
+                    apiSession = null,
                 ).syncNormalized()
             }
+            ProfileSyncCodec.requireExportCompatibility(safeBundle, remote.syncSupportedSchema ?: 1)
             record = ProfileSyncRecord(
                 syncID = UUID.randomUUID().toString().lowercase(),
                 key = encodeBase64Url(ByteArray(32).also(SecureRandom()::nextBytes)),
                 revision = 0L,
                 baseline = safeBundle,
                 pendingSession = safeBundle.sessionOnly(),
+                syncSchema = remote.syncSchema,
+                brokerSupportsV2 = remote.syncSupportedSchema == 2,
             )
             // Persist the group key before the first network publication.
             ProfileSyncVault.save(context, profile, record)
@@ -353,7 +385,15 @@ internal object ProfileSyncCoordinator {
             ProfileSyncVault.save(
                 context,
                 profile,
-                ProfileSyncRecord(id, key, 0L, baseline, baseline.sessionOnly()),
+                ProfileSyncRecord(
+                    syncID = id,
+                    key = key,
+                    revision = 0L,
+                    baseline = baseline,
+                    pendingSession = baseline.sessionOnly(),
+                    syncSchema = baseline.version,
+                    brokerSupportsV2 = baseline.version >= 2,
+                ),
             )
         }
         applyingSession = true
@@ -433,6 +473,11 @@ internal object ProfileSyncCoordinator {
 
         repeat(3) { attempt ->
             val remoteReply = request(context, profile, "sync_get")
+            ProfileSyncCodec.requireExportCompatibility(local, remoteReply.syncSupportedSchema ?: 1)
+            val schema = maxOf(record.syncSchema ?: 1, remoteReply.syncSchema ?: 1, local.version)
+            if (schema > 2 || schema > (remoteReply.syncSupportedSchema ?: 1)) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.UPGRADE_REQUIRED)
+            }
             val revision = remoteReply.syncRevision
             if (revision < record.revision) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
             val remote = if (revision == 0L) {
@@ -472,6 +517,7 @@ internal object ProfileSyncCoordinator {
 
             var committedRevision = revision
             if (revision == 0L || merged != remote) {
+                ProfileSyncCodec.requireExportCompatibility(merged, remoteReply.syncSupportedSchema ?: 1)
                 val payload = ProfileSyncCodec.seal(
                     merged,
                     key,
@@ -487,9 +533,13 @@ internal object ProfileSyncCoordinator {
                         syncID = record.syncID,
                         syncRevision = revision,
                         syncPayload = payload,
+                        syncSchema = if (remoteReply.syncSupportedSchema == 2) maxOf(schema, merged.version) else null,
                     )
                     if (saved.syncID != record.syncID || saved.syncRevision != revision + 1L) {
                         throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+                    }
+                    if (schema >= 2 && saved.syncSchema != 2) {
+                        throw ProfileSyncFailure(ProfileSyncFailureReason.UPGRADE_REQUIRED)
                     }
                     committedRevision = saved.syncRevision
                 } catch (failure: ServerVKFailure) {
@@ -506,6 +556,8 @@ internal object ProfileSyncCoordinator {
                 pendingSession = null,
                 conflictLocal = null,
                 conflictRemote = null,
+                syncSchema = maxOf(schema, merged.version),
+                brokerSupportsV2 = remoteReply.syncSupportedSchema == 2,
             )
             ProfileSyncVault.save(context, profile, record)
             mutableConflicts.value = mutableConflicts.value - profile.id
@@ -603,25 +655,69 @@ internal object ProfileSyncCoordinator {
 
     private fun applySession(context: Context, profile: ConnectionProfile, bundle: VKEnrollmentBundle) {
         val session = VkSessionStore(context)
-        val cookie = bundle.cookie
-        if (cookie == null) {
-            session.clear()
-        } else {
-            val current = runCatching { VKEnrollmentBundle.current(context, profile).sessionOnly().syncNormalized() }.getOrNull()
-            if (current != bundle.sessionOnly()) {
-                val restored = session.restoreTransferred(
-                    cookieHeader = cookie.header,
-                    cookieExpiresAtSeconds = cookie.expiresAt,
-                    callToken = bundle.callToken?.token,
-                    callTokenExpiresAtSeconds = bundle.callToken?.expiresAt,
-                    accountLabel = bundle.identity?.displayName,
-                    accountId = bundle.identity?.userID?.toLongOrNull(),
+        val apiStore = VkApiSessionStore(context)
+        val previousApi = apiStore.load()
+        val previousCookie = session.cookieHeader().takeIf(String::isNotBlank)
+        val previousCookieExpiry = previousCookie?.let { session.exportCookieExpirySeconds() }
+        val previousCallToken = previousCookie?.let { session.exportCallToken() }
+        val previousLabel = previousCookie?.let { session.accountLabel() }
+        val previousID = previousCookie?.let { session.accountId() }
+        val previousBrowser = VKTransferBrowserProfileStore.snapshot(context)
+
+        fun restorePrevious() {
+            if (previousApi != null) {
+                session.clear()
+                apiStore.save(previousApi, notify = false)
+            } else if (previousCookie != null && previousCookieExpiry != null) {
+                session.restoreTransferred(
+                    cookieHeader = previousCookie,
+                    cookieExpiresAtSeconds = previousCookieExpiry,
+                    callToken = previousCallToken?.token,
+                    callTokenExpiresAtSeconds = previousCallToken?.expiresAtSeconds,
+                    accountLabel = previousLabel,
+                    accountId = previousID,
                 )
-                if (!restored) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+            } else {
+                session.clear()
+                apiStore.clear(notify = false)
             }
+            VKTransferBrowserProfileStore.restore(context, previousBrowser)
         }
-        if (!VKTransferBrowserProfileStore.save(context, bundle.browserProfile)) {
-            throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+
+        try {
+            bundle.validated(requireFreshSession = false)
+            val api = bundle.apiSession
+            val cookie = bundle.cookie
+            when {
+                api != null -> {
+                    if (!session.clear() || !apiStore.save(api.toStored(), notify = false)) {
+                        throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+                    }
+                }
+                cookie != null -> {
+                    val restored = session.restoreTransferred(
+                        cookieHeader = cookie.header,
+                        cookieExpiresAtSeconds = cookie.expiresAt,
+                        callToken = bundle.callToken?.token,
+                        callTokenExpiresAtSeconds = bundle.callToken?.expiresAt,
+                        accountLabel = bundle.identity?.displayName,
+                        accountId = bundle.identity?.userID?.toLongOrNull(),
+                    )
+                    if (!restored) throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+                }
+                else -> {
+                    if (!session.clear() || !apiStore.clear(notify = false)) {
+                        throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+                    }
+                }
+            }
+            if (!VKTransferBrowserProfileStore.save(context, bundle.browserProfile)) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
+            }
+        } catch (failure: Exception) {
+            restorePrevious()
+            if (failure is ProfileSyncFailure) throw failure
+            throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE, failure)
         }
     }
 
@@ -632,6 +728,7 @@ internal object ProfileSyncCoordinator {
         syncID: String? = null,
         syncRevision: Long? = null,
         syncPayload: String? = null,
+        syncSchema: Int? = null,
     ): ServerVKReply {
         val endpoint = DeviceEnrollmentClient.brokerUrl(profile) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
         val deviceID = profile.serverVK.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
@@ -643,11 +740,13 @@ internal object ProfileSyncCoordinator {
                 syncID = syncID,
                 syncRevision = syncRevision,
                 syncPayload = syncPayload,
+                syncSchema = syncSchema,
             )
         } catch (failure: ServerVKFailure) {
             when (failure.code) {
                 "sync_conflict" -> throw failure
                 "sync_key_required" -> throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED, failure)
+                "sync_upgrade_required" -> throw ProfileSyncFailure(ProfileSyncFailureReason.UPGRADE_REQUIRED, failure)
                 else -> throw failure
             }
         }

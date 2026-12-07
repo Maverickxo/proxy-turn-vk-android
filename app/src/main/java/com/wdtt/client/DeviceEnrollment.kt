@@ -94,7 +94,7 @@ class DeviceEnrollmentFailure(
     val reason: Reason,
     cause: Throwable? = null,
 ) : IllegalStateException(messageFor(reason), cause) {
-    enum class Reason { UNAVAILABLE, INVALID_LINK, INVALID_REPLY, EXPIRED, USED, LIMIT, DENIED, UNSUPPORTED, VK_TRANSFER }
+    enum class Reason { UNAVAILABLE, INVALID_LINK, INVALID_REPLY, EXPIRED, USED, LIMIT, DENIED, UNSUPPORTED, UPGRADE_REQUIRED, VK_TRANSFER }
 
     companion object {
         private fun messageFor(reason: Reason): String = when (reason) {
@@ -106,6 +106,7 @@ class DeviceEnrollmentFailure(
             Reason.LIMIT -> "Свободных мест нет. Администратору нужно увеличить лимит устройств или отвязать старое."
             Reason.DENIED -> "Сервер не разрешил добавление устройства. Проверьте доступ профиля у администратора."
             Reason.UNSUPPORTED -> "Сервер ещё не поддерживает добавление устройства. Обновите серверную часть."
+            Reason.UPGRADE_REQUIRED -> "Для синхронизации QR-входа обновите приложение на связанном устройстве. Сохранённые аккаунты и хеши не изменены."
             Reason.VK_TRANSFER -> "Не удалось безопасно перенести вход VK и личные хеши. Создайте новый QR на исходном устройстве."
         }
 
@@ -116,6 +117,7 @@ class DeviceEnrollmentFailure(
                 "device_limit" -> Reason.LIMIT
                 "unauthorized", "device_bound", "access_expired", "access_disabled", "traffic_limit" -> Reason.DENIED
                 "unsupported", "invalid_request" -> Reason.UNSUPPORTED
+                "sync_upgrade_required" -> Reason.UPGRADE_REQUIRED
                 "invalid_reply" -> Reason.INVALID_REPLY
                 else -> Reason.UNAVAILABLE
             },
@@ -131,6 +133,7 @@ internal data class VKEnrollmentBundle(
     val callToken: CallToken?,
     val identity: Identity?,
     val browserProfile: BrowserProfile?,
+    val apiSession: ApiSession? = null,
     val syncID: String? = null,
     val syncKey: String? = null,
 ) {
@@ -138,6 +141,31 @@ internal data class VKEnrollmentBundle(
     data class CallToken(val token: String, val expiresAt: Long)
     data class Identity(val displayName: String, val userID: String?)
     data class BrowserProfile(val device: String, val browserFP: String, val userAgent: String, val capturedAt: Long)
+    data class ApiSession(
+        val token: String,
+        val userID: String,
+        val displayName: String,
+        val expiresAt: Double?,
+        val verifiedAt: Double,
+    ) {
+        fun toStored(): VkApiSession = VkApiSession(
+            token = token,
+            userID = userID,
+            displayName = displayName,
+            expiresAtSeconds = expiresAt?.plus(SWIFT_REFERENCE_TO_UNIX_SECONDS),
+            verifiedAtSeconds = verifiedAt + SWIFT_REFERENCE_TO_UNIX_SECONDS,
+        )
+
+        companion object {
+            fun fromStored(value: VkApiSession): ApiSession = ApiSession(
+                token = value.token,
+                userID = value.userID,
+                displayName = value.displayName,
+                expiresAt = value.expiresAtSeconds?.minus(SWIFT_REFERENCE_TO_UNIX_SECONDS),
+                verifiedAt = value.verifiedAtSeconds - SWIFT_REFERENCE_TO_UNIX_SECONDS,
+            )
+        }
+    }
 
     fun toJson(includeSyncFields: Boolean = true): ByteArray = JSONObject().apply {
         put("version", version)
@@ -151,6 +179,14 @@ internal data class VKEnrollmentBundle(
             JSONObject().put("device", it.device).put("browserFP", it.browserFP)
                 .put("userAgent", it.userAgent).put("capturedAt", it.capturedAt)
         ) }
+        apiSession?.let { api ->
+            put("apiSession", JSONObject()
+                .put("token", api.token)
+                .put("userID", api.userID)
+                .put("displayName", api.displayName)
+                .put("verifiedAt", api.verifiedAt)
+                .apply { api.expiresAt?.let { put("expiresAt", it) } })
+        }
         if (includeSyncFields) {
             syncID?.let { put("syncID", it) }
             syncKey?.let { put("syncKey", it) }
@@ -166,6 +202,10 @@ internal data class VKEnrollmentBundle(
 
     /** Expiry is not a user logout; normalize all merge inputs at the same instant. */
     fun syncNormalized(nowSeconds: Long = System.currentTimeMillis() / 1_000L): VKEnrollmentBundle {
+        if (apiSession != null) {
+            return copy(syncID = null, syncKey = null)
+                .validated(nowSeconds, requireFreshSession = false)
+        }
         val validCookie = cookie?.takeIf { it.expiresAt > nowSeconds + 30L }
         val validToken = callToken?.takeIf { validCookie != null && it.expiresAt > nowSeconds + 30L }
         return copy(
@@ -182,9 +222,16 @@ internal data class VKEnrollmentBundle(
         requireFreshSession: Boolean = true,
     ): VKEnrollmentBundle {
         val hashPattern = Regex("^[A-Za-z0-9_-]{8,512}$")
-        if (version != 1 || personalHashes.size > 4 || personalHashes.distinct().size != personalHashes.size ||
+        if (version != (if (apiSession == null) 1 else 2) || personalHashes.size > 4 || personalHashes.distinct().size != personalHashes.size ||
             personalHashes.any { !hashPattern.matches(it) }
         ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        apiSession?.let { api ->
+            val stored = api.toStored()
+            if (!stored.hasValidStructure() || (requireFreshSession && !stored.isUsable(nowSeconds)) ||
+                cookie != null || callToken != null || browserProfile != null ||
+                identity?.userID != api.userID || identity.displayName != api.displayName
+            ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
         cookie?.let {
             if (!VkCookieHeader.isComplete(it.header) || it.header.toByteArray().size > 32_768 ||
                 it.expiresAt <= if (requireFreshSession) nowSeconds + 30L else 0L
@@ -192,7 +239,9 @@ internal data class VKEnrollmentBundle(
                 throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
             }
         }
-        if (cookie == null && (callToken != null || identity != null)) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        if (cookie == null && (callToken != null || (identity != null && apiSession == null))) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+        }
         callToken?.let {
             if (it.token.isBlank() || it.token.toByteArray().size > 16_384 ||
                 it.expiresAt <= if (requireFreshSession) nowSeconds + 30L else 0L
@@ -227,6 +276,17 @@ internal data class VKEnrollmentBundle(
             }.split(Regex("[,\\s]+"))
                 .map(String::trim).filter(String::isNotBlank).distinct()
                 .filter { it.matches(Regex("^[A-Za-z0-9_-]{8,512}$")) }.take(4)
+            VkApiSessionStore(context).load()?.let { api ->
+                return VKEnrollmentBundle(
+                    version = 2,
+                    personalHashes = hashes,
+                    cookie = null,
+                    callToken = null,
+                    identity = Identity(api.displayName, api.userID),
+                    browserProfile = null,
+                    apiSession = ApiSession.fromStored(api),
+                ).validated(requireFreshSession = false)
+            }
             val store = VkSessionStore(context)
             val header = store.cookieHeader()
             val expiry = store.exportCookieExpirySeconds()
@@ -256,8 +316,18 @@ internal data class VKEnrollmentBundle(
                 val browser = value.optJSONObject("browserProfile")?.let {
                     BrowserProfile(it.getString("device"), it.getString("browserFP"), it.getString("userAgent"), it.getLong("capturedAt"))
                 }
+                val api = value.optJSONObject("apiSession")?.let {
+                    ApiSession(
+                        token = it.getString("token"),
+                        userID = it.getString("userID"),
+                        displayName = it.getString("displayName"),
+                        expiresAt = if (it.has("expiresAt") && !it.isNull("expiresAt")) it.getDouble("expiresAt") else null,
+                        verifiedAt = it.getDouble("verifiedAt"),
+                    )
+                }
                 return VKEnrollmentBundle(
                     value.getInt("version"), hashes, cookie, token, identity, browser,
+                    api,
                     value.optString("syncID").takeIf(String::isNotBlank),
                     value.optString("syncKey").takeIf(String::isNotBlank),
                 ).validated(requireFreshSession = requireFreshSession)
@@ -267,6 +337,8 @@ internal data class VKEnrollmentBundle(
                 throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
             }
         }
+
+        private const val SWIFT_REFERENCE_TO_UNIX_SECONDS = 978_307_200.0
     }
 }
 
@@ -387,17 +459,24 @@ internal object DeviceEnrollmentClient {
             sync.baseline.copy(syncID = sync.syncID, syncKey = sync.key),
             profile.invitationId,
         )
+        val enrollmentSchema = if (sync.brokerSupportsV2 == true) {
+            maxOf(sync.syncSchema ?: 1, sync.baseline.version)
+        } else null
         val reply = try {
             ServerVKClient.request(
                 connection,
                 operation = "enroll_create",
                 enrollmentPayload = transfer.payload,
+                syncSchema = enrollmentSchema,
             )
         } catch (failure: ServerVKFailure) {
             throw DeviceEnrollmentFailure.fromServer(failure)
         }
         if (!tokenPattern.matches(reply.enrollmentToken) || reply.enrollmentExpiresAt <= System.currentTimeMillis() / 1_000L) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        }
+        if (enrollmentSchema == 2 && (reply.syncSupportedSchema != 2 || reply.syncSchema != 2)) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.UPGRADE_REQUIRED)
         }
         val source = VKHashSource.fromStored(profile.serverVK.managedSource)
             .takeUnless { it == VKHashSource.UNSPECIFIED }
@@ -451,6 +530,10 @@ internal object DeviceEnrollmentClient {
         val payload = reply.enrollmentPayload.takeIf(String::isNotBlank)
             ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
         val bundle = VKEnrollmentCrypto.open(payload, link.vkKey, link.invitationId)
+        val replySchema = reply.syncSchema ?: 1
+        if (bundle.version > replySchema || (replySchema >= 2 && reply.syncSupportedSchema != 2)) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.UPGRADE_REQUIRED)
+        }
         return DeviceEnrollmentResult(profileFromReply(link, deviceId, reply, bundle, existing), bundle)
     }
 

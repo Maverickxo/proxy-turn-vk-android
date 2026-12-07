@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	neturl "net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,7 @@ var (
 	cookieHeaderStore atomic.Value // string — the raw Cookie header, e.g. "remixsid=…"
 	cookieAuthFatal   atomic.Value // string — non-empty when the cookie was rejected/expired (re-login required)
 	cookieLinksStore  atomic.Value // []string — call-link IDs for the multi-relay cookie pool
+	vkAPIState        atomic.Pointer[vkAPICredential]
 
 	cookieMu            sync.Mutex
 	cookieCache         = map[string]*cookieCachedCred{} // linkID -> last successful mint (multi-relay)
@@ -79,6 +81,18 @@ var (
 	// is taken under cookieAssignMu.
 	cookieAssignMu sync.Mutex
 )
+
+type vkAPICredential struct {
+	token     string
+	expiresAt int64
+}
+
+// SetVKAPIAuth selects a separate typed credential. No browser mint or anonymous
+// fallback is permitted. Zero expiry means the provider supplied no lifetime;
+// VK still validates every fresh mint, and rejection terminates authorization.
+func SetVKAPIAuth(token string, expiresAt int64, links []string) {
+	setVKAuth(true, "", &vkAPICredential{token: token, expiresAt: expiresAt}, links)
+}
 
 // cookieCachedCred caches one call's minted (multi-relay) cred so both of its
 // relays are served from a single mint until the cred nears expiry.
@@ -106,6 +120,13 @@ var ErrCookieRejected = errors.New("vk cookie rejected: expired/invalid/incomple
 // prior fatal latch + the per-link mint cache — a (re)configure means the app
 // supplied a fresh cookie / changed mode / changed the link set.
 func SetVKCookieAuth(enabled bool, cookieHeader string, links []string) {
+	setVKAuth(enabled, cookieHeader, nil, links)
+}
+
+func setVKAuth(enabled bool, cookieHeader string, api *vkAPICredential, links []string) {
+	cookieMu.Lock()
+	defer cookieMu.Unlock()
+	vkAPIState.Store(api)
 	serverVK.Store(nil)
 	cookieAuthEnabled.Store(enabled)
 	cookieHeaderStore.Store(strings.TrimSpace(cookieHeader))
@@ -117,7 +138,6 @@ func SetVKCookieAuth(enabled bool, cookieHeader string, links []string) {
 		}
 	}
 	cookieLinksStore.Store(norm)
-	cookieMu.Lock()
 	cookieCache = map[string]*cookieCachedCred{}
 	cookieRelayList = nil
 	cookieRelaySeen = map[string]bool{}
@@ -125,7 +145,6 @@ func SetVKCookieAuth(enabled bool, cookieHeader string, links []string) {
 	cookieAssignMu.Lock()
 	cookieRelayAssigned = map[int]string{}
 	cookieAssignMu.Unlock()
-	cookieMu.Unlock()
 }
 
 // cookieNoteSlotRelay: the pool tells the minter what slot dials now under a
@@ -202,7 +221,11 @@ func cookieLinkID(s string) string {
 // as before. Nothing free: the slot is left unfilled, the message says why.
 func cookieCredForSlot(ctx context.Context, slot int, override []string, held []string, avoid []string) (*TURNCreds, error) {
 	ch := vkCookieHeader()
-	if ch == "" {
+	api := vkAPIState.Load()
+	if api != nil && (api.token == "" || (api.expiresAt > 0 && api.expiresAt <= time.Now().Unix())) {
+		return nil, ErrCookieRejected
+	}
+	if ch == "" && api == nil {
 		return nil, fmt.Errorf("no VK cookie stored: %w", ErrCookieRejected)
 	}
 	links := cookieLinks()
@@ -385,6 +408,10 @@ func cookieCredForSlot(ctx context.Context, slot int, override []string, held []
 // cookieMintCachedLocked returns the cached (or freshly minted) multi-relay cred
 // for a call link; re-mints when the cached cred nears expiry. Caller holds cookieMu.
 func cookieMintCachedLocked(ctx context.Context, linkID, ch string) (*TURNCreds, error) {
+	api := vkAPIState.Load()
+	if api != nil && (api.token == "" || (api.expiresAt > 0 && api.expiresAt <= time.Now().Unix())) {
+		return nil, ErrCookieRejected
+	}
 	cc := cookieCache[linkID]
 	if cc == nil || cc.creds == nil || cookieCredStale(cc.creds) {
 		var creds *TURNCreds
@@ -392,7 +419,11 @@ func cookieMintCachedLocked(ctx context.Context, linkID, ch string) (*TURNCreds,
 		if broker := serverVK.Load(); broker != nil {
 			creds, err = serverVKCreds(ctx, broker, linkID)
 		} else {
-			creds, err = getVKCredsViaCookies(ctx, linkID, ch)
+			if api != nil {
+				creds, err = GetVKCredsViaAPIToken(ctx, linkID, api.token)
+			} else {
+				creds, err = getVKCredsViaCookies(ctx, linkID, ch)
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -446,16 +477,46 @@ func GetVKCredsViaCookies(linkID, cookieHeader string) (*TURNCreds, error) {
 }
 
 func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TURNCreds, error) {
+	return getVKAuthenticatedCreds(ctx, linkID, cookieHeader, "", newFreshSessionClient().Do)
+}
+
+// GetVKCredsViaAPIToken joins an existing room using the QR-issued API token.
+// It does not create calls, manufacture browser cookies or fall back to anonymous
+// access. The caller must validate the token's identity and expiry first.
+func GetVKCredsViaAPIToken(ctx context.Context, linkID, token string) (*TURNCreds, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	client := newVKAPITokenClient()
+	defer client.CloseIdleConnections()
+	return getVKAuthenticatedCreds(ctx, linkID, "", token, client.Do)
+}
+
+func newVKAPITokenClient() *fhttp.Client {
+	transport := fhttp.DefaultTransport.(*fhttp.Transport).Clone()
+	// Unlike net/http, fhttp's bundled HTTP/2 encoder unconditionally uses
+	// this list. Its nil default emits NONE of the required pseudo-headers,
+	// including :path (the API method). Clone also drops this fhttp field,
+	// so assign it explicitly on our private transport after cloning.
+	transport.PseudoHeaderOrder = []string{":method", ":authority", ":scheme", ":path"}
+	return &fhttp.Client{Timeout: 20 * time.Second, Transport: transport,
+		CheckRedirect: func(*fhttp.Request, []*fhttp.Request) error { return fhttp.ErrUseLastResponse }}
+}
+
+func getVKAuthenticatedCreds(ctx context.Context, linkID, cookieHeader, vkToken string,
+	doHTTP func(*fhttp.Request) (*fhttp.Response, error)) (*TURNCreds, error) {
 	cookieHeader = strings.TrimSpace(cookieHeader)
-	if cookieHeader == "" {
-		return nil, fmt.Errorf("empty cookie")
+	tokenAuth := vkToken != ""
+	if cookieHeader == "" && !tokenAuth {
+		return nil, fmt.Errorf("empty VK credential")
+	}
+	if tokenAuth && (cookieHeader != "" || len(vkToken) > 16384 || strings.ContainsAny(vkToken, " \r\n\t")) {
+		return nil, fmt.Errorf("invalid VK API credential")
 	}
 	joinLink := strings.TrimSpace(linkID)
 	if joinLink == "" {
 		return nil, fmt.Errorf("empty join link")
 	}
 
-	client := newFreshSessionClient()
 	ua := GetSessionUserAgent()
 
 	// doForm POSTs a form-encoded body to a VK/OK endpoint carrying the
@@ -466,54 +527,81 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Accept", "*/*")
-		req.Header.Set("Origin", "https://"+vkCookieHost)
-		req.Header.Set("Referer", "https://"+vkCookieHost+"/")
-		req.Header.Set("Cookie", cookieHeader)
+		if !tokenAuth {
+			req.Header.Set("User-Agent", ua)
+			req.Header.Set("Origin", "https://"+vkCookieHost)
+			req.Header.Set("Referer", "https://"+vkCookieHost+"/")
+		}
+		if cookieHeader != "" {
+			req.Header.Set("Cookie", cookieHeader)
+		}
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
-		resp, err := client.Do(req)
+		resp, err := doHTTP(req)
 		if err != nil {
+			// Transport errors can echo headers/URLs. Never expose a QR token.
+			if tokenAuth {
+				return nil, fmt.Errorf("VK API transport failed")
+			}
 			return nil, err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024+1))
 		if err != nil {
 			return nil, err
 		}
+		if len(body) > 1024*1024 {
+			return nil, fmt.Errorf("VK API response too large")
+		}
+		if tokenAuth && resp.StatusCode != 200 {
+			return nil, vkTokenHTTPError(resp.StatusCode, body)
+		}
 		var out map[string]interface{}
 		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, fmt.Errorf("json response decode: %w", err)
+			return nil, fmt.Errorf("json: %w body_bytes=%d", err, len(body))
 		}
-		// Never log response bodies: they may contain access/call tokens.
+		if !tokenAuth && os.Getenv("VK_COOKIE_DEBUG") == "1" {
+			log.Printf("vk-cookie: POST %s -> %s", endpoint, truncRespMap(out))
+		}
 		return out, nil
 	}
 
 	// Step 1: web_token — exchange the session cookie for a web access token.
-	log.Printf("vk-cookie: web_token...")
-	webResp, err := doForm("https://login."+vkCookieHost+"/?act=web_token",
-		neturl.Values{"version": {"1"}, "app_id": {vkCookieAppID}}, "")
-	if err != nil {
-		return nil, fmt.Errorf("web_token: %w", err)
-	}
-	vkToken, _ := cookieRespStr(webResp, "data", "access_token")
-	if vkToken == "" {
-		// Empty token == the cookie is no longer a valid session (or the
-		// cookie set is incomplete). Wrap ErrCookieRejected so GetVKCreds
-		// latches the fatal "re-login required" state (Stats.AuthError) rather
-		// than spinning. Raw response attached for diagnosis.
-		return nil, fmt.Errorf("%w: web_token returned no access token", ErrCookieRejected)
+	if !tokenAuth {
+		log.Printf("vk-cookie: web_token...")
+		webResp, err := doForm("https://login."+vkCookieHost+"/?act=web_token",
+			neturl.Values{"version": {"1"}, "app_id": {vkCookieAppID}}, "")
+		if err != nil {
+			return nil, fmt.Errorf("web_token: %w", err)
+		}
+		vkToken, _ = cookieRespStr(webResp, "data", "access_token")
+		if vkToken == "" {
+			// Empty token == the cookie is no longer a valid session (or the
+			// cookie set is incomplete). Wrap ErrCookieRejected so GetVKCreds
+			// latches the fatal "re-login required" state (Stats.AuthError) rather
+			// than spinning. Raw response attached for diagnosis.
+			return nil, fmt.Errorf("%w: web_token empty access_token; resp=%s", ErrCookieRejected, truncRespMap(webResp))
+		}
 	}
 
 	// Step 2: calls.getSettings — OK.ru application public_key.
+	settingsForm := neturl.Values{"v": {vkCookieAPIVersion}}
+	if tokenAuth {
+		// Keep the native API request consistent with the successful iOS
+		// VKQRTransport.verifyCalls check, not the browser-cookie exchange.
+		settingsForm.Set("env", "production")
+	}
 	settingsResp, err := doForm("https://api."+vkCookieHost+"/method/calls.getSettings",
-		neturl.Values{"v": {vkCookieAPIVersion}}, vkToken)
+		settingsForm, vkToken)
 	if err != nil {
 		return nil, fmt.Errorf("calls.getSettings: %w", err)
 	}
 	if e := cookieAPIError(settingsResp); e != nil {
+		if tokenAuth {
+			return nil, vkTokenAPIError("calls.getSettings", settingsResp)
+		}
 		return nil, fmt.Errorf("calls.getSettings: %w", e)
 	}
 	appKey, _ := cookieRespStr(settingsResp, "response", "settings", "public_key")
@@ -531,15 +619,31 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		return nil, fmt.Errorf("messages.getCallToken: %w", err)
 	}
 	if e := cookieAPIError(callTokResp); e != nil {
+		if tokenAuth {
+			return nil, vkTokenAPIError("messages.getCallToken", callTokResp)
+		}
 		return nil, fmt.Errorf("messages.getCallToken: %w", e)
 	}
 	authToken, err := cookieRespStr(callTokResp, "response", "token")
 	if err != nil {
-		return nil, fmt.Errorf("messages.getCallToken: no token")
+		if tokenAuth {
+			return nil, fmt.Errorf("messages.getCallToken: no token")
+		}
+		return nil, fmt.Errorf("messages.getCallToken: no token (resp=%v)", truncRespMap(callTokResp))
 	}
 	apiBaseURL, err := cookieRespStr(callTokResp, "response", "api_base_url")
 	if err != nil {
 		return nil, fmt.Errorf("messages.getCallToken: no api_base_url")
+	}
+	if tokenAuth {
+		// A provider response must not send the Calls credential to an arbitrary host.
+		base, parseErr := neturl.Parse(apiBaseURL)
+		if parseErr != nil || base.Scheme != "https" || base.User != nil || base.Port() != "" ||
+			base.RawQuery != "" || base.Fragment != "" ||
+			!(base.Hostname() == "ok.ru" || strings.HasSuffix(base.Hostname(), ".ok.ru") ||
+				base.Hostname() == "okcdn.ru" || strings.HasSuffix(base.Hostname(), ".okcdn.ru")) {
+			return nil, fmt.Errorf("messages.getCallToken: unsafe API endpoint")
+		}
 	}
 	apiBaseURL = strings.TrimRight(apiBaseURL, "/")
 	if !strings.HasSuffix(apiBaseURL, "/fb.do") {
@@ -566,11 +670,17 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		return nil, fmt.Errorf("auth.anonymLogin: %w", err)
 	}
 	if e := cookieOKError(loginResp); e != "" {
+		if tokenAuth {
+			return nil, fmt.Errorf("authenticated Calls session rejected")
+		}
 		return nil, fmt.Errorf("auth.anonymLogin: %s", e)
 	}
 	sessionKey, err := cookieRespStr(loginResp, "session_key")
 	if err != nil {
-		return nil, fmt.Errorf("auth.anonymLogin: no session_key")
+		if tokenAuth {
+			return nil, fmt.Errorf("authenticated Calls session missing")
+		}
+		return nil, fmt.Errorf("auth.anonymLogin: no session_key (resp=%v)", truncRespMap(loginResp))
 	}
 
 	// Step 5: join — TURN creds via session_key (NO anonymToken).
@@ -589,11 +699,17 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		return nil, fmt.Errorf("join: %w", err)
 	}
 	if e := cookieOKError(joinResp); e != "" {
+		if tokenAuth {
+			return nil, fmt.Errorf("authenticated room access rejected")
+		}
 		return nil, fmt.Errorf("join: %s", e)
 	}
 	user, err := cookieRespStr(joinResp, "turn_server", "username")
 	if err != nil {
-		return nil, fmt.Errorf("join: no turn_server.username")
+		if tokenAuth {
+			return nil, fmt.Errorf("join: missing TURN username")
+		}
+		return nil, fmt.Errorf("join: no turn_server.username (resp=%v)", truncRespMap(joinResp))
 	}
 	pass, err := cookieRespStr(joinResp, "turn_server", "credential")
 	if err != nil {
@@ -604,8 +720,38 @@ func getVKCredsViaCookies(ctx context.Context, linkID, cookieHeader string) (*TU
 		return nil, fmt.Errorf("join: turn_server.urls empty")
 	}
 
-	log.Printf("vk-cookie: SUCCESS relays=%d", len(addrs))
+	log.Printf("vk-cookie: SUCCESS addrs=%v", addrs)
 	return &TURNCreds{Username: user, Password: pass, Address: addrs[0], Addresses: addrs}, nil
+}
+
+// Non-200 responses can contain the useful VK error code. Do not copy the
+// error_msg, request_params, headers or body into logs: they may echo a token.
+func vkTokenHTTPError(status int, body []byte) error {
+	var payload struct {
+		Error struct {
+			Code *int `json:"error_code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) == nil && payload.Error.Code != nil {
+		code := *payload.Error.Code
+		if code == 5 || code == 27 || code == 28 {
+			return fmt.Errorf("%w: VK API HTTP status %d; VK error %d", ErrCookieRejected, status, code)
+		}
+		return fmt.Errorf("VK API HTTP status %d; VK error %d", status, code)
+	}
+	if json.Valid(body) {
+		return fmt.Errorf("VK API HTTP status %d; JSON without VK error code", status)
+	}
+	return fmt.Errorf("VK API HTTP status %d; non-JSON response", status)
+}
+
+func vkTokenAPIError(method string, response map[string]interface{}) error {
+	detail, _ := response["error"].(map[string]interface{})
+	code, _ := detail["error_code"].(float64)
+	if code == 5 || code == 27 || code == 28 {
+		return fmt.Errorf("%w: %s authorization rejected", ErrCookieRejected, method)
+	}
+	return fmt.Errorf("%s: VK API error %d", method, int(code))
 }
 
 // ─── small local helpers ───────────────────────────────────────────────────
@@ -627,28 +773,20 @@ func cookieRespStr(resp map[string]interface{}, keys ...string) (string, error) 
 }
 
 // cookieAPIError extracts a VK API error ({"error":{"error_code":N,...}}).
-// Codes 5, 18 and 1117 mean that retrying the same cookie cannot recover:
-// the authorization is invalid, the account is unavailable, or the session
-// has been revoked. Preserve ErrCookieRejected through wrapping so bootstrap
-// stops immediately and Android can ask for a clean login instead of spending
-// minutes retrying the same rejected session.
 func cookieAPIError(resp map[string]interface{}) error {
 	errObj, ok := resp["error"].(map[string]interface{})
 	if !ok {
 		return nil
 	}
 	code, _ := errObj["error_code"].(float64)
-	msg, _ := errObj["error_msg"].(string)
-	if code == 0 && msg == "" {
+	if code == 0 {
 		return nil
 	}
-	detail := fmt.Sprintf("error_code=%.0f %s", code, msg)
-	switch int(code) {
-	case 5, 18, 1117:
-		return fmt.Errorf("%w: %s", ErrCookieRejected, detail)
-	default:
-		return errors.New(detail)
+	// Do not return error_msg: provider text may reflect request parameters.
+	if code == 5 || code == 18 || code == 1117 {
+		return fmt.Errorf("%w: VK API error_code=%.0f", ErrCookieRejected, code)
 	}
+	return fmt.Errorf("VK API error_code=%.0f", code)
 }
 
 // cookieOKError extracts an OK.ru/okcdn error (top-level {"error_code":N,...}).
@@ -681,4 +819,41 @@ func parseTURNAddrsFromResp(resp map[string]interface{}) []string {
 		out = append(out, addr)
 	}
 	return out
+}
+
+func truncForLog(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+func truncRespMap(m map[string]interface{}) string {
+	b, _ := json.Marshal(redactCookieDiagnosticValue(m))
+	return truncForLog(string(b), 240)
+}
+
+func redactCookieDiagnosticValue(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(typed))
+		for key, child := range typed {
+			normalized := strings.ToLower(key)
+			switch normalized {
+			case "access_token", "token", "auth_token", "session_key", "credential", "password", "cookie", "success_token", "username":
+				out[key] = "[REDACTED]"
+			default:
+				out[key] = redactCookieDiagnosticValue(child)
+			}
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(typed))
+		for index, child := range typed {
+			out[index] = redactCookieDiagnosticValue(child)
+		}
+		return out
+	default:
+		return value
+	}
 }

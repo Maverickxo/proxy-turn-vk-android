@@ -368,7 +368,7 @@ fun SettingsTabContent(
         }
         
         initialized = true
-        vkLoggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+        vkLoggedIn = VkAuthWebViewManager.hasVkAuthorization()
     }
 
     LaunchedEffect(goDnsCustomStored) {
@@ -405,7 +405,7 @@ fun SettingsTabContent(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                vkLoggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+                vkLoggedIn = VkAuthWebViewManager.hasVkAuthorization()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -414,13 +414,13 @@ fun SettingsTabContent(
 
     LaunchedEffect(vkAuthBusy) {
         if (!vkAuthBusy) {
-            vkLoggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+            vkLoggedIn = VkAuthWebViewManager.hasVkAuthorization()
         }
     }
 
     LaunchedEffect(vkAccountAuth) {
         if (vkAccountAuth) {
-            vkLoggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+            vkLoggedIn = VkAuthWebViewManager.hasVkAuthorization()
         }
     }
 
@@ -2253,7 +2253,7 @@ fun SettingsTabContent(
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }.onFailure {
-                                        vkLoggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+                                        vkLoggedIn = VkAuthWebViewManager.hasVkAuthorization()
                                         Toast.makeText(
                                             context,
                                             "VK: ${it.message ?: "ошибка"}",
@@ -2627,9 +2627,9 @@ fun HashesDialog(
         it.status in setOf("dead", "error", "network", "limited", "captcha")
     }
     val tunnelBusy by TunnelManager.running.collectAsStateWithLifecycle()
-    val vkLoggedIn = remember { mutableStateOf(VkAuthWebViewManager.hasVkSessionCookie()) }
+    val vkLoggedIn = remember { mutableStateOf(VkAuthWebViewManager.hasVkAuthorization()) }
     LaunchedEffect(Unit) {
-        vkLoggedIn.value = VkAuthWebViewManager.hasVkSessionCookie()
+        vkLoggedIn.value = VkAuthWebViewManager.hasVkAuthorization()
     }
     val progress = if (checkableHashes.isEmpty()) {
         0f
@@ -2639,7 +2639,7 @@ fun HashesDialog(
 
     fun startHashGeneration() {
         if (isGenerating || isChecking || tunnelBusy || filledHashes.size >= SettingsStore.MAX_VK_HASHES) return
-        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+        if (!VkAuthWebViewManager.hasVkAuthorization()) {
             Toast.makeText(context, "Сначала войдите в аккаунт VK", Toast.LENGTH_SHORT).show()
             return
         }

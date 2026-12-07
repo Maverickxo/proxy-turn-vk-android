@@ -93,6 +93,8 @@ func main() {
 	_ = os.Unsetenv("SHADOW_SERVER_VK_CONFIG")
 	if serverVKRaw != "" {
 		_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+		_ = os.Unsetenv("SHADOW_VK_API_TOKEN")
+		_ = os.Unsetenv("SHADOW_VK_API_EXPIRES_AT")
 		var serverVK proxy.ServerVKConfig
 		if json.Unmarshal([]byte(serverVKRaw), &serverVK) != nil || proxy.SetServerVK(&serverVK) != nil {
 			log.Fatal("shadow core: invalid server VK configuration")
@@ -102,14 +104,27 @@ func main() {
 		switch authMode {
 		case "authorized":
 			cookieHeader := strings.TrimSpace(os.Getenv("SHADOW_VK_COOKIE_HEADER"))
+			apiToken := strings.TrimSpace(os.Getenv("SHADOW_VK_API_TOKEN"))
+			apiExpiry := parseAPIExpiry(os.Getenv("SHADOW_VK_API_EXPIRES_AT"))
 			_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
-			if cookieHeader == "" {
+			_ = os.Unsetenv("SHADOW_VK_API_TOKEN")
+			_ = os.Unsetenv("SHADOW_VK_API_EXPIRES_AT")
+			if cookieHeader != "" && apiToken != "" {
+				fmt.Println("VK_COOKIE_REJECTED|mixed_credentials")
+				return
+			}
+			if apiToken != "" {
+				proxy.SetVKAPIAuth(apiToken, apiExpiry, links)
+			} else if cookieHeader != "" {
+				proxy.SetVKCookieAuth(true, cookieHeader, links)
+			} else {
 				fmt.Println("VK_COOKIE_REJECTED|missing")
 				return
 			}
-			proxy.SetVKCookieAuth(true, cookieHeader, links)
 		case "automatic", "anonymous":
 			_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+			_ = os.Unsetenv("SHADOW_VK_API_TOKEN")
+			_ = os.Unsetenv("SHADOW_VK_API_EXPIRES_AT")
 			proxy.SetVKCookieAuth(false, "", nil)
 		default:
 			log.Fatalf("shadow core: invalid -vk-auth mode %q", authMode)
@@ -189,7 +204,11 @@ func main() {
 // never printed. Output contains only the input hash and a fixed safe status.
 func runAuthorizedHashChecks(links []string, rawAuthMode string) {
 	cookieHeader := strings.TrimSpace(os.Getenv("SHADOW_VK_COOKIE_HEADER"))
+	apiToken := strings.TrimSpace(os.Getenv("SHADOW_VK_API_TOKEN"))
+	apiExpiry := parseAPIExpiry(os.Getenv("SHADOW_VK_API_EXPIRES_AT"))
 	_ = os.Unsetenv("SHADOW_VK_COOKIE_HEADER")
+	_ = os.Unsetenv("SHADOW_VK_API_TOKEN")
+	_ = os.Unsetenv("SHADOW_VK_API_EXPIRES_AT")
 
 	authMode := strings.ToLower(strings.TrimSpace(rawAuthMode))
 	if authMode == "account" {
@@ -203,12 +222,28 @@ func runAuthorizedHashChecks(links []string, rawAuthMode string) {
 			emitAuthorizedHashCheck(order, link, "error", "Для проверки выберите вход через аккаунт VK")
 			continue
 		}
-		if cookieHeader == "" {
+		if cookieHeader != "" && apiToken != "" {
+			emitAuthorizedHashCheck(order, link, "auth_required", "Сохранены несовместимые данные входа VK. Войдите повторно")
+			continue
+		}
+		if cookieHeader == "" && apiToken == "" {
 			emitAuthorizedHashCheck(order, link, "auth_required", "Сначала войдите в VK")
 			continue
 		}
+		if apiToken != "" && apiExpiry > 0 && apiExpiry <= time.Now().Add(30*time.Second).Unix() {
+			emitAuthorizedHashCheck(order, link, "auth_required", "Сессия VK завершена. Войдите в VK повторно")
+			continue
+		}
 
-		creds, err := proxy.GetVKCredsViaCookies(link, cookieHeader)
+		var (
+			creds *proxy.TURNCreds
+			err   error
+		)
+		if apiToken != "" {
+			creds, err = proxy.GetVKCredsViaAPIToken(context.Background(), link, apiToken)
+		} else {
+			creds, err = proxy.GetVKCredsViaCookies(link, cookieHeader)
+		}
 		if err != nil {
 			status, message := classifyAuthorizedHashCheckError(err)
 			emitAuthorizedHashCheck(order, link, status, message)
@@ -220,6 +255,18 @@ func runAuthorizedHashChecks(links []string, rawAuthMode string) {
 		}
 		emitAuthorizedHashCheck(order, link, "ok", "TURN доступен через аккаунт VK")
 	}
+}
+
+func parseAPIExpiry(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	var expiry int64
+	if _, err := fmt.Sscan(raw, &expiry); err != nil || expiry < 0 {
+		return 1
+	}
+	return expiry
 }
 
 func classifyAuthorizedHashCheckError(err error) (string, string) {

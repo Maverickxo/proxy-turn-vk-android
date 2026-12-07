@@ -50,6 +50,8 @@ class VkSessionStore(context: Context) {
 
     fun saveCookieHeader(header: String, expiresAtSeconds: Long = 0L): Boolean {
         val normalized = VkCookieHeader.fromCookieStrings(listOf(header)) ?: return false
+        val apiStore = VkApiSessionStore(appContext)
+        val previousApi = apiStore.load()
         val editor = prefs.edit().putString(KEY_COOKIE_HEADER, secureStore.encrypt(normalized))
         if (expiresAtSeconds > 0L) editor.putLong(KEY_COOKIE_EXPIRY, expiresAtSeconds * 1_000L)
         else editor.remove(KEY_COOKIE_EXPIRY)
@@ -64,9 +66,17 @@ class VkSessionStore(context: Context) {
                 .remove(KEY_ACCOUNT_ID)
                 .remove(KEY_ACCOUNT_COOKIE)
         }
-        editor.apply()
-        ProfileSyncCoordinator.captureSessionChange(appContext)
-        return true
+        if (!apiStore.clear(notify = false)) return false
+        val saved = editor.commit()
+        if (saved) {
+            // A cookie login is an explicit credential selection. Never keep
+            // a typed API credential alongside it where fallback could select
+            // a different VK account.
+            ProfileSyncCoordinator.captureSessionChange(appContext)
+        } else if (previousApi != null) {
+            apiStore.save(previousApi, notify = false)
+        }
+        return saved
     }
 
     data class TransferredCallToken(val token: String, val expiresAtSeconds: Long)
@@ -127,8 +137,15 @@ class VkSessionStore(context: Context) {
         } else {
             editor.remove(KEY_ACCOUNT_LABEL).remove(KEY_ACCOUNT_ID).remove(KEY_ACCOUNT_COOKIE)
         }
+        val apiStore = VkApiSessionStore(appContext)
+        val previousApi = apiStore.load()
+        if (!apiStore.clear(notify = false)) return false
         editor.commit().also { saved ->
-            if (saved) ProfileSyncCoordinator.captureSessionChange(appContext)
+            if (saved) {
+                ProfileSyncCoordinator.captureSessionChange(appContext)
+            } else if (previousApi != null) {
+                apiStore.save(previousApi, notify = false)
+            }
         }
     }.getOrDefault(false)
 
@@ -213,8 +230,8 @@ class VkSessionStore(context: Context) {
             .apply()
     }
 
-    fun clear() {
-        prefs.edit()
+    fun clear(): Boolean {
+        val saved = prefs.edit()
             .remove(KEY_COOKIE_HEADER)
             .remove(KEY_COOKIE_EXPIRY)
             .remove(KEY_CALL_TOKEN)
@@ -226,8 +243,9 @@ class VkSessionStore(context: Context) {
             .remove(KEY_ACCOUNT_LABEL)
             .remove(KEY_ACCOUNT_ID)
             .remove(KEY_ACCOUNT_COOKIE)
-            .apply()
-        ProfileSyncCoordinator.captureSessionChange(appContext)
+            .commit()
+        if (saved) ProfileSyncCoordinator.captureSessionChange(appContext)
+        return saved
     }
 
     private fun cookieFingerprint(cookie: String): String? {

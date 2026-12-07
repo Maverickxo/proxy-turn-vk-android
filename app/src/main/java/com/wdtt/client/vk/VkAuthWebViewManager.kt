@@ -786,10 +786,15 @@ object VkAuthWebViewManager {
 
     fun hasVkSessionCookie(): Boolean = VkSessionStore(WdttApplication.appContext).hasSession()
 
-    fun savedVkAccountLabel(): String? =
-        VkSessionStore(WdttApplication.appContext).accountLabel()
+    fun hasVkAuthorization(): Boolean = VkSelectedCredential.usable(WdttApplication.appContext) != null
+
+    fun savedVkAccountLabel(): String? = VkApiSessionStore(WdttApplication.appContext).load()?.displayName
+        ?: VkSessionStore(WdttApplication.appContext).accountLabel()
 
     fun savedVkAccountSummary(): String? {
+        VkApiSessionStore(WdttApplication.appContext).load()?.let { api ->
+            return "${api.displayName} · id${api.userID}"
+        }
         val store = VkSessionStore(WdttApplication.appContext)
         val label = store.accountLabel() ?: return null
         val id = store.accountId()
@@ -857,6 +862,11 @@ object VkAuthWebViewManager {
 
     fun clearVkAuthCookies() {
         VkSessionStore(WdttApplication.appContext).clear()
+        clearWebViewCookies()
+    }
+
+    fun clearVkAuthorization() {
+        VkSelectedCredential.logout(WdttApplication.appContext)
         clearWebViewCookies()
     }
 

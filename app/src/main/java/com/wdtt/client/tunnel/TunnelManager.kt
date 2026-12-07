@@ -779,18 +779,33 @@ object TunnelManager {
                 val env = pb.environment()
                 env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
                 if (usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED && !serverVKMode) {
-                    val cookieHeader = VkAuthWebViewManager.buildVkCookieHeader()
-                    if (!VkCookieHeader.isComplete(cookieHeader)) {
-                        updateLog("vk_auth_missing", "Сначала войдите в VK", 99, true)
-                        failConnectionPipeline(ConnectionStep.VK)
-                        abortStart(isSwitching, "Сначала войдите в VK")
-                        return@launch
+                    when (val credential = VkSelectedCredential.usable(appContext)) {
+                        is VkSelectedCredential.Api -> {
+                            env["SHADOW_VK_API_TOKEN"] = credential.session.token
+                            env["SHADOW_VK_API_EXPIRES_AT"] = credential.session.expiresAtSeconds?.toLong()?.toString().orEmpty()
+                            env.remove("SHADOW_VK_COOKIE_HEADER")
+                        }
+                        is VkSelectedCredential.Cookie -> {
+                            env["SHADOW_VK_COOKIE_HEADER"] = credential.header
+                            env.remove("SHADOW_VK_API_TOKEN")
+                            env.remove("SHADOW_VK_API_EXPIRES_AT")
+                        }
+                        null -> {
+                            val message = if (VkApiSessionStore(appContext).load() != null) {
+                                "Сессия VK завершена. Войдите в VK повторно"
+                            } else "Сначала войдите в VK"
+                            updateLog("vk_auth_missing", message, 99, true)
+                            failConnectionPipeline(ConnectionStep.VK)
+                            abortStart(isSwitching, message)
+                            return@launch
+                        }
                     }
                     // Environment is used only as a one-shot in-memory bridge to the
                     // separate native process; Go unsets it immediately after reading.
-                    env["SHADOW_VK_COOKIE_HEADER"] = cookieHeader
                 } else {
                     env.remove("SHADOW_VK_COOKIE_HEADER")
+                    env.remove("SHADOW_VK_API_TOKEN")
+                    env.remove("SHADOW_VK_API_EXPIRES_AT")
                 }
                 if (usingShadowCore && serverVKMode) {
                     env["SHADOW_SERVER_VK_CONFIG"] = params.serverVkConfigJson
@@ -800,6 +815,8 @@ object TunnelManager {
 
                 process = pb.start()
                 env.remove("SHADOW_VK_COOKIE_HEADER")
+                env.remove("SHADOW_VK_API_TOKEN")
+                env.remove("SHADOW_VK_API_EXPIRES_AT")
                 env.remove("SHADOW_SERVER_VK_CONFIG")
                 processStartedAtMs = System.currentTimeMillis()
                 if (!screenOn) writeGoCommand("SCREEN_OFF")
@@ -1040,7 +1057,9 @@ object TunnelManager {
                     }
 
                     if (lineTrim.startsWith("VK_COOKIE_REJECTED|")) {
-                        VkAuthWebViewManager.clearVkAuthCookies()
+                        if (lastContext?.get()?.let { VkApiSessionStore(it).load() } == null) {
+                            VkAuthWebViewManager.clearVkAuthCookies()
+                        }
                         val message = "Сессия VK недействительна или аккаунт недоступен. Войдите в VK повторно"
                         updateLog("vk_cookie_rejected", message, 99, true)
                         failConnectionPipeline(ConnectionStep.VK)
@@ -2294,7 +2313,7 @@ object TunnelManager {
                 }
                 automaticVkAuthEscalated = true
                 updateLog("vk_auth_required", "VK требует вход в аккаунт", 5, false)
-                if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                if (!VkAuthWebViewManager.hasVkAuthorization()) {
                     val login = VkAuthWebViewManager.loginOnly(ctx)
                     if (login.isFailure) {
                         val message = login.exceptionOrNull()?.message ?: "Вход в VK отменён"

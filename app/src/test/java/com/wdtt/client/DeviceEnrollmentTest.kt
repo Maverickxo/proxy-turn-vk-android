@@ -35,6 +35,33 @@ class DeviceEnrollmentTest {
     }
 
     @Test
+    fun v2TypedSessionOpensIosFixtureAndProducesStableAndroidFixture() {
+        val api = VkApiSession(
+            token = "synthetic-api-token",
+            userID = "42",
+            displayName = "QR Identity",
+            expiresAtSeconds = 2_100_000_000.5,
+            verifiedAtSeconds = 2_000_000_000.25,
+        )
+        val v2 = VKEnrollmentBundle(
+            version = 2,
+            personalHashes = listOf("synthetic_room_a"),
+            cookie = null,
+            callToken = null,
+            identity = VKEnrollmentBundle.Identity(api.displayName, api.userID),
+            browserProfile = null,
+            apiSession = VKEnrollmentBundle.ApiSession.fromStored(api),
+        )
+        val iosFixture = "AAECAwQFBgcICQoLPCC_f6CLtnL5OLWxysscBPCm61WJNT4RXUXfp0w7IPtldcCIxrVruliGCp7t9WF8zGNCuWj03vYd4U9ra4qagNIG9FbxoUMTbzvED4PHb5tQ77pATDhxG4ST6qQdhNDulIo2ickeqTjDMBzTOBxyGskUC8SN5x_hb4s4pueITDSZIXmowL-uJ2GCZcBNs2G2WZ-GWxc9sS_0L4EFn6GomrGtryTbzvpHlVvtyvG1qpn5p7lS58oK8gSypeVL5-ahMwXun2Opv71OdP_EzzK89qg62kwfNIjTXbPsojMh6ZMmR5XbxBoyFWB2jjGHKUxhhqGMCODb0HLgBUdz2Onww8CmJfam"
+
+        assertEquals(v2, VKEnrollmentCrypto.open(iosFixture, key, invitation))
+        // This Android-produced fixture is decoded by the Swift harness below;
+        // the different ciphertext from [iosFixture] is only JSON key order.
+        val androidFixture = "AAECAwQFBgcICQoLPCCmfreWrXXsLd_qwoEdHqHs3BaDAjEIUAKR7H42ct1uffGdjZw-uhXUFr7t9FtRgTdCtyH0x7NM50Z4Ya2Ug5Ue_FiCgwYoeDHEGob7d8oUqL8HBAo1AZiZ37hayoij-8po0J1z8CquLgv3cVkDCskCEOKn5x-4ec114aCDFn7SIGW19aPpaTnPeZMM7HXwDsTTAHAov2j4MIMSlPDTzODu8GGBmrgXxE68irat8tT2q6QA9odR1QG6rrMYsc7RKTeonmSupqVWL52H1yT7vsMvqlZ0ZN-fBfjuvmNkrY8wRqbmogI5B2Z1mnWZMwo02uDQGvMSs5dqL9WdL18UuLBA2dscmq3hlw"
+        assertEquals(androidFixture, VKEnrollmentCrypto.seal(v2, invitation, key, nonce).payload)
+    }
+
+    @Test
     fun rejectsTamperingWrongKeyWrongAadAndExpiredSession() {
         val payload = VKEnrollmentCrypto.seal(bundle, invitation, key, nonce).payload
         assertVkTransferFailure { VKEnrollmentCrypto.open(payload.dropLast(1) + "A", key, invitation) }
@@ -96,6 +123,7 @@ class DeviceEnrollmentTest {
         assertEquals(DeviceEnrollmentFailure.Reason.EXPIRED, DeviceEnrollmentFailure.fromServer(ServerVKFailure("enrollment_expired")).reason)
         assertEquals(DeviceEnrollmentFailure.Reason.USED, DeviceEnrollmentFailure.fromServer(ServerVKFailure("enrollment_used")).reason)
         assertEquals(DeviceEnrollmentFailure.Reason.LIMIT, DeviceEnrollmentFailure.fromServer(ServerVKFailure("device_limit")).reason)
+        assertEquals(DeviceEnrollmentFailure.Reason.UPGRADE_REQUIRED, DeviceEnrollmentFailure.fromServer(ServerVKFailure("sync_upgrade_required")).reason)
     }
 
     private fun sampleLink() = DeviceEnrollmentLink(

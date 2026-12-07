@@ -366,7 +366,7 @@ fun DeployScreen(
         scope.launch {
             busy = true; error = null
             try {
-                if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                if (!VkAuthWebViewManager.hasVkAuthorization()) {
                     message = "Войдите в VK…"
                     VkAuthWebViewManager.loginOnly(context).getOrThrow()
                 }
@@ -670,7 +670,7 @@ fun DeployScreen(
                         Text("Осталось получить ссылки на звонки VK, через которые будет работать VPN.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         ValueRow("Ссылки VK", "${hashes.size} из 4")
                         if (hashes.size < 4) SLPrimaryButton(
-                            if (VkAuthWebViewManager.hasVkSessionCookie()) "Создать ссылки VK" else "Войти в VK",
+                            if (VkAuthWebViewManager.hasVkAuthorization()) "Создать ссылки VK" else "Войти в VK",
                             onClick = ::createVkLinks,
                             enabled = !busy,
                         )

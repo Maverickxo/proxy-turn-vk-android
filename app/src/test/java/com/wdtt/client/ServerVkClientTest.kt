@@ -53,6 +53,25 @@ class ServerVkClientTest {
         assertEquals("AwMDAwMDAwMDAwMD", reply.syncPayload)
     }
 
+    @Test
+    fun parsesExplicitV2CapabilityAndStickySchema() {
+        val reply = ServerVKClient.parseReply(
+            """{"ok":true,"syncSupportedSchema":2,"syncSchema":2,"syncRevision":9}"""
+        )
+
+        assertEquals(2, reply.syncSupportedSchema)
+        assertEquals(2, reply.syncSchema)
+        assertEquals(9L, reply.syncRevision)
+    }
+
+    @Test
+    fun legacyReplyHasNoImplicitV2Capability() {
+        val reply = ServerVKClient.parseReply("""{"ok":true,"syncRevision":1}""")
+
+        assertNull(reply.syncSupportedSchema)
+        assertNull(reply.syncSchema)
+    }
+
     @Test(expected = ServerVKFailure::class)
     fun rejectsDuplicateHashes() {
         ServerVKClient.parseReply("""{"ok":true,"hashes":["hashAAAA","hashAAAA"]}""")

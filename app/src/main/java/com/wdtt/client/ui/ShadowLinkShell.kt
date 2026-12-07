@@ -1314,7 +1314,7 @@ private fun ShadowPersonalVkScreen(
         androidx.compose.runtime.mutableStateOf<Int?>(null)
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val loggedIn = VkAuthWebViewManager.hasVkSessionCookie()
+    val loggedIn = VkAuthWebViewManager.hasVkAuthorization()
     val managedSource = profile.invitationId.isNotBlank() || ServerVKClient.endpoint(profile.serverVK.endpoint) != null
 
     LaunchedEffect(profile.id, profile.invitationId, profile.serverVK.endpoint, profile.password) {
@@ -1424,7 +1424,7 @@ private fun ShadowPersonalVkScreen(
                         messageIsError = false
                         runCatching {
                             ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
-                            val hadVkSession = VkAuthWebViewManager.hasVkSessionCookie()
+                            val hadVkSession = VkAuthWebViewManager.hasVkAuthorization()
                             if (!hadVkSession) {
                                 VkAuthWebViewManager.loginOnly(context).getOrThrow()
                             }
@@ -1541,7 +1541,7 @@ private fun ShadowPersonalVkScreen(
                     messageIsError = false
                     runCatching {
                         ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
-                        if (!VkAuthWebViewManager.hasVkSessionCookie()) {
+                        if (!VkAuthWebViewManager.hasVkAuthorization()) {
                             VkAuthWebViewManager.loginOnly(context).getOrThrow()
                         }
                         check(slot in 1..personalHashList.size) {
@@ -2463,7 +2463,7 @@ fun ShadowLinkSettingsMenu(
         ShadowSettingsSection("Аккаунт") {
             ShadowSettingsRow(
                 "Аккаунт VK",
-                if (VkAuthWebViewManager.hasVkSessionCookie()) {
+                if (VkAuthWebViewManager.hasVkAuthorization()) {
                     VkAuthWebViewManager.savedVkAccountSummary() ?: "Вход сохранён, профиль не определён"
                 } else "Вход не выполнен",
                 Icons.Outlined.AccountCircle,

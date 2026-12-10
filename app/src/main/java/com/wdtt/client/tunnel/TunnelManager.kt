@@ -779,6 +779,17 @@ object TunnelManager {
                 val env = pb.environment()
                 env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
                 if (usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED && !serverVKMode) {
+                    if (VkApiSessionStore(appContext).load() != null) {
+                        try {
+                            VkSessionRenewal.ensureFresh(appContext)
+                        } catch (failure: Exception) {
+                            val message = VkSessionRenewal.userMessage(failure)
+                            updateLog("vk_session_renewal_failed", message, 99, true)
+                            failConnectionPipeline(ConnectionStep.VK)
+                            abortStart(isSwitching, message)
+                            return@launch
+                        }
+                    }
                     when (val credential = VkSelectedCredential.usable(appContext)) {
                         is VkSelectedCredential.Api -> {
                             env["SHADOW_VK_API_TOKEN"] = credential.session.token

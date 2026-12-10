@@ -87,6 +87,8 @@ data class VkTurnCreds(
     val urls: List<String>
 )
 
+internal data class VkCookieLoginCandidate(val cookieHeader: String)
+
 enum class VkAuthScreenMode {
     LOGIN,
     JOIN_CALL,
@@ -299,6 +301,8 @@ object VkAuthWebViewManager {
     val authMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingLoginResult = AtomicReference<CompletableDeferred<Result<Unit>>?>(null)
+    private val pendingReplacementResult = AtomicReference<CompletableDeferred<Result<VkCookieLoginCandidate>>?>(null)
+    private val pendingReplacementCookie = AtomicReference<String?>(null)
     private val pendingTurnResult = AtomicReference<CompletableDeferred<Result<VkTurnCreds>>?>(null)
     private val pendingTokenResult = AtomicReference<CompletableDeferred<Result<String>>?>(null)
     private val pendingWebCookieCleanup = AtomicReference<Runnable?>(null)
@@ -343,6 +347,39 @@ object VkAuthWebViewManager {
                     activeActivity?.finish()
                 } catch (_: Exception) {
                 }
+                activeActivity = null
+            }
+        }
+    }
+
+    /**
+     * Stages a new browser session without touching the selected credential.
+     * The caller verifies VK ID first and commits the candidate explicitly.
+     */
+    internal suspend fun loginForReplacement(context: Context): Result<VkCookieLoginCandidate> {
+        return authMutex.withLock {
+            clearWebViewCookiesAndWait(clearStoredSession = false)
+            val deferred = CompletableDeferred<Result<VkCookieLoginCandidate>>()
+            pendingReplacementCookie.set(null)
+            pendingReplacementResult.getAndSet(deferred)?.cancel()
+            val intent = Intent(context, VkAuthActivity::class.java).apply {
+                putExtra(EXTRA_MODE, VkAuthScreenMode.LOGIN.name)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
+            }
+            pendingIntentToStart = intent
+            showAuthNotification(context, VkAuthScreenMode.LOGIN, null)
+            if (MainActivity.isForeground) context.startActivity(intent)
+            try {
+                withTimeout(AUTH_TIMEOUT_MS) { deferred.await() }
+            } finally {
+                pendingReplacementResult.set(null)
+                pendingReplacementCookie.set(null)
+                pendingIntentToStart = null
+                clearAuthNotification(context)
+                runCatching { activeActivity?.finish() }
                 activeActivity = null
             }
         }
@@ -736,17 +773,20 @@ object VkAuthWebViewManager {
     }
 
     fun notifyLoginFailure(error: Exception) {
-        val deferred = pendingLoginResult.getAndSet(null) ?: return
-        if (!deferred.isCompleted) {
-            deferred.complete(Result.failure(error))
-        }
+        pendingLoginResult.getAndSet(null)?.let { if (!it.isCompleted) it.complete(Result.failure(error)) }
+        pendingReplacementResult.getAndSet(null)?.let { if (!it.isCompleted) it.complete(Result.failure(error)) }
+        pendingReplacementCookie.set(null)
     }
 
     fun notifyLoginSuccess() {
-        val deferred = pendingLoginResult.getAndSet(null) ?: return
-        if (!deferred.isCompleted) {
-            deferred.complete(Result.success(Unit))
+        pendingReplacementResult.getAndSet(null)?.let { deferred ->
+            val cookie = pendingReplacementCookie.getAndSet(null)
+            val result = cookie?.let { Result.success(VkCookieLoginCandidate(it)) }
+                ?: Result.failure(IllegalStateException("VK не завершил сохранение входа"))
+            if (!deferred.isCompleted) deferred.complete(result)
+            return
         }
+        pendingLoginResult.getAndSet(null)?.let { if (!it.isCompleted) it.complete(Result.success(Unit)) }
     }
 
     fun notifyTurnResult(result: Result<VkTurnCreds>) {
@@ -759,6 +799,8 @@ object VkAuthWebViewManager {
     fun notifyCancelled() {
         val cancelled = Exception("Cancelled")
         pendingLoginResult.getAndSet(null)?.complete(Result.failure(cancelled))
+        pendingReplacementResult.getAndSet(null)?.complete(Result.failure(cancelled))
+        pendingReplacementCookie.set(null)
         pendingTurnResult.getAndSet(null)?.complete(Result.failure(cancelled))
         pendingTokenResult.getAndSet(null)?.complete(Result.failure(cancelled))
     }
@@ -877,8 +919,12 @@ object VkAuthWebViewManager {
      * user has already entered the phone number.
      */
     private suspend fun clearVkAuthCookiesAndWait() {
+        clearWebViewCookiesAndWait(clearStoredSession = true)
+    }
+
+    private suspend fun clearWebViewCookiesAndWait(clearStoredSession: Boolean) {
         cancelScheduledWebCookieCleanup()
-        VkSessionStore(WdttApplication.appContext).clear()
+        if (clearStoredSession) VkSessionStore(WdttApplication.appContext).clear()
         withContext(Dispatchers.Main.immediate) {
             // VK ID keeps the login transaction in DOM storage as well as in
             // cookies. Reusing the old transaction with a new empty cookie jar
@@ -931,6 +977,10 @@ object VkAuthWebViewManager {
                 cm.getCookie("https://login.vk.com/"),
             )
         ) ?: return false
+        if (pendingReplacementResult.get() != null) {
+            pendingReplacementCookie.set(header)
+            return true
+        }
         return VkSessionStore(WdttApplication.appContext).saveCookieHeader(header)
     }
 
@@ -966,7 +1016,7 @@ object VkAuthWebViewManager {
         webView.evaluateJavascript(script) { raw ->
             runCatching {
                 val value = JSONObject("{\"value\":$raw}").optString("value").trim()
-                if (value.isNotBlank()) {
+                if (value.isNotBlank() && pendingReplacementResult.get() == null) {
                     VkSessionStore(WdttApplication.appContext).saveAccountIdentity(null, value)
                 }
             }

@@ -64,6 +64,31 @@ class ProfileSyncTest {
     }
 
     @Test
+    fun replacingVkSessionPreservesPersonalRoomsAndCommonTokenStaysDeviceLocal() {
+        val old = VkApiSession(
+            token = "old-api-token",
+            commonToken = "device-only-common-token",
+            userID = "42",
+            displayName = "QR Identity",
+            expiresAtSeconds = 4_102_444_800.0,
+            verifiedAtSeconds = 1_800_000_000.0,
+        )
+        val replacement = old.copy(token = "new-api-token", verifiedAtSeconds = 1_800_000_100.0)
+        val base = emptyBundle(listOf("personal_room_a", "personal_room_b")).copy(
+            version = 2,
+            identity = VKEnrollmentBundle.Identity(old.displayName, old.userID),
+            apiSession = VKEnrollmentBundle.ApiSession.fromStored(old),
+        )
+        val local = base.copy(apiSession = VKEnrollmentBundle.ApiSession.fromStored(replacement))
+
+        val merged = ProfileSyncCodec.merge(base, local, base)
+
+        assertEquals(listOf("personal_room_a", "personal_room_b"), merged.personalHashes)
+        assertEquals("new-api-token", merged.apiSession?.token)
+        assertFalse(String(merged.toJson(false)).contains("device-only-common-token"))
+    }
+
+    @Test
     fun conflictingSectionRequiresChoiceAndKeepsOtherMergedSection() {
         val base = emptyBundle(listOf("hashAAAA"))
         val local = base.copy(personalHashes = listOf("hashBBBB"))

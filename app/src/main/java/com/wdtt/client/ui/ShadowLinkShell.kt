@@ -2462,7 +2462,7 @@ fun ShadowLinkSettingsMenu(
         )
         ShadowSettingsSection("Аккаунт") {
             ShadowSettingsRow(
-                "Аккаунт VK",
+                "Аккаунты VK",
                 if (VkAuthWebViewManager.hasVkAuthorization()) {
                     VkAuthWebViewManager.savedVkAccountSummary() ?: "Вход сохранён, профиль не определён"
                 } else "Вход не выполнен",

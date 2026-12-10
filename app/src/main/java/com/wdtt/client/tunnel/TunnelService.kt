@@ -255,7 +255,7 @@ class TunnelService : Service() {
                             captchaMode = sanitizeCaptchaMode(intent.getStringExtra("captcha_mode")?.takeIf { it.isNotEmpty() } ?: store.captchaMode.first()),
                             captchaSolveMethod = intent.getStringExtra("captcha_solve_method")?.takeIf { it.isNotEmpty() } ?: store.captchaSolveMethod.first(),
                             vkAuthMode = intent.getStringExtra("vk_auth_mode")?.takeIf { it.isNotEmpty() }
-                                ?: if (VkSelectedCredential.usable(this@TunnelService) != null) {
+                                ?: if (VkSelectedCredential.hasStored(this@TunnelService)) {
                                     VKAuthorizationMode.AUTHORIZED.storedValue
                                 } else {
                                     VKAuthorizationMode.AUTOMATIC.storedValue
@@ -392,7 +392,7 @@ class TunnelService : Service() {
                     connectionPassword = activeProfile?.password ?: store.connectionPassword.first(),
                     captchaMode = sanitizeCaptchaMode(store.captchaMode.first()),
                     captchaSolveMethod = store.captchaSolveMethod.first(),
-                    vkAuthMode = if (VkSelectedCredential.usable(this@TunnelService) != null) {
+                    vkAuthMode = if (VkSelectedCredential.hasStored(this@TunnelService)) {
                         VKAuthorizationMode.AUTHORIZED.storedValue
                     } else {
                         VKAuthorizationMode.AUTOMATIC.storedValue

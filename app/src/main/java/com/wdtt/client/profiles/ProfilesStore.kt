@@ -682,7 +682,7 @@ class ProfilesStore(context: Context) {
 
     suspend fun createProfile(name: String, peer: String, vkHashes: String, workers: Int, listenPort: Int, password: String, groupId: String = ""): ConnectionProfile {
         val id = UUID.randomUUID().toString()
-        val authMode = if (VkSelectedCredential.usable(appContext) != null) {
+        val authMode = if (VkSelectedCredential.hasStored(appContext)) {
             VKAuthorizationMode.AUTHORIZED
         } else {
             VKAuthorizationMode.AUTOMATIC

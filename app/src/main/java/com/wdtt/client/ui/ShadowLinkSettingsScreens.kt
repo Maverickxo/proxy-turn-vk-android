@@ -219,11 +219,20 @@ private fun PrimaryAction(text: String, enabled: Boolean = true, onClick: () -> 
 fun ShadowAccountScreen(settingsStore: SettingsStore) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var hasStoredAccount by remember { mutableStateOf(VkSelectedCredential.hasStored(context)) }
     var loggedIn by remember { mutableStateOf(VkAuthWebViewManager.hasVkAuthorization()) }
     var accountSummary by remember { mutableStateOf(VkAuthWebViewManager.savedVkAccountSummary()) }
+    var selectedAccount by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var resolvingProfile by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+
+    fun refreshState() {
+        hasStoredAccount = VkSelectedCredential.hasStored(context)
+        loggedIn = VkAuthWebViewManager.hasVkAuthorization()
+        accountSummary = VkAuthWebViewManager.savedVkAccountSummary()
+        if (!hasStoredAccount) selectedAccount = false
+    }
 
     LaunchedEffect(loggedIn, accountSummary) {
         if (loggedIn && accountSummary == null && !resolvingProfile) {
@@ -241,43 +250,145 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
     }
 
     SettingsScreen {
-        FormSection("Аккаунт VK") {
-            ValueRow("Статус", if (loggedIn) "Вход выполнен" else "Вход не выполнен", if (loggedIn) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
-            if (loggedIn) {
-                ValueRow("Профиль", accountSummary ?: if (resolvingProfile) "Определяем…" else "Не определён")
+        FormSection("Аккаунты VK") {
+            if (hasStoredAccount) {
+                PickerRow(
+                    accountSummary ?: if (resolvingProfile) "Определяем профиль…" else "Сохранённый профиль VK",
+                    if (loggedIn) "Готов" else "Обновите вход",
+                ) { selectedAccount = true }
+            } else {
+                ValueRow("Сохранённые профили", "Нет")
             }
         }
-        Text("Shadow Link сам выбирает способ подключения. Данные входа зашифрованы на этом устройстве и не входят в QR, ссылку или резервную копию.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
-        PrimaryAction(
-            if (busy) "Открываем VK…" else if (loggedIn) "Обновить вход VK" else "Войти в VK",
-            enabled = !busy,
-        ) {
-            scope.launch {
-                busy = true
-                message = ""
-                VkAuthWebViewManager.loginOnly(context)
-                    .onSuccess {
-                        loggedIn = VkAuthWebViewManager.hasVkAuthorization()
-                        accountSummary = VkAuthWebViewManager.savedVkAccountSummary()
-                        message = accountSummary?.let { "Вход сохранён: $it" }
-                            ?: "Вход VK сохранён, но профиль не удалось определить"
+
+        if (!hasStoredAccount) {
+            Text(
+                "Вход VK хранится зашифрованно только на этом устройстве. После входа здесь появится профиль аккаунта.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
+            PrimaryAction(if (busy) "Открываем VK…" else "Войти в VK", enabled = !busy) {
+                scope.launch {
+                    busy = true
+                    message = ""
+                    VkAuthWebViewManager.loginOnly(context)
+                        .onSuccess {
+                            refreshState()
+                            message = accountSummary?.let { "Вход сохранён: $it" }
+                                ?: "Вход VK сохранён. Определяем профиль…"
+                        }
+                        .onFailure { message = it.message ?: "Не удалось войти в VK" }
+                    busy = false
+                }
+            }
+        } else if (selectedAccount) {
+            FormSection("Выбранный профиль") {
+                ValueRow("Профиль", accountSummary ?: "Определяем…")
+                ValueRow(
+                    "Состояние входа",
+                    if (loggedIn) "Действует" else "Требуется обновление",
+                    if (loggedIn) MaterialTheme.colorScheme.tertiary else slWarningColor(),
+                )
+            }
+            Text(
+                "Обновляется только сессия этого VK-профиля. Личные хеши, комнаты, подключения и работающий VPN не изменяются.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
+            PrimaryAction(if (busy) "Обновляем вход…" else "Обновить вход VK", enabled = !busy) {
+                scope.launch {
+                    busy = true
+                    message = ""
+                    runCatching {
+                        val expected = VkLoginReplacement.expectedUserID(context)
+                        val candidate = VkAuthWebViewManager.loginForReplacement(context).getOrThrow()
+                        val identity = VkAccountIdentityClient.resolveCookie(context, candidate.cookieHeader).getOrThrow()
+                        VkLoginReplacement.commitCookie(context, expected, candidate, identity)
+                    }.onSuccess {
+                        refreshState()
+                        message = "Вход обновлён. Личные хеши и комнаты сохранены."
+                    }.onFailure {
+                        refreshState()
+                        message = it.message ?: "Не удалось обновить вход. Прежние данные сохранены."
                     }
-                    .onFailure { message = it.message ?: "Не удалось войти в VK" }
-                busy = false
+                    busy = false
+                }
             }
-        }
-        if (loggedIn) {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    message = "Откройте QR входа VK на компьютере и отсканируйте его."
+                    scope.launch {
+                        val expected = runCatching { VkLoginReplacement.expectedUserID(context) }.getOrElse {
+                            message = it.message ?: "Не удалось определить текущий профиль VK"
+                            busy = false
+                            return@launch
+                        }
+                        val activity = MainActivity.currentActivity
+                        if (activity == null) {
+                            message = "Не удалось открыть сканер QR"
+                            busy = false
+                            return@launch
+                        }
+                        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(activity).startScan()
+                            .addOnSuccessListener { barcode ->
+                                scope.launch {
+                                    runCatching {
+                                        val raw = barcode.rawValue.orEmpty()
+                                        VkNativeQrAuthorization.authorize(context, raw, expected) { status ->
+                                            message = status
+                                        }.also { VkLoginReplacement.commitApi(context, expected, it) }
+                                    }.onSuccess { session ->
+                                        refreshState()
+                                        selectedAccount = true
+                                        message = "Вход ${session.displayName} обновлён. Автопродление включено; хеши и комнаты сохранены."
+                                    }.onFailure {
+                                        refreshState()
+                                        message = it.message ?: "QR-вход не обновлён. Прежние данные сохранены."
+                                    }
+                                    busy = false
+                                }
+                            }
+                            .addOnCanceledListener {
+                                message = "Сканирование отменено. Прежний вход и хеши не изменены."
+                                busy = false
+                            }
+                            .addOnFailureListener {
+                                message = "Не удалось прочитать QR: ${it.message ?: "ошибка сканера"}"
+                                busy = false
+                            }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text("Обновить по QR-коду VK") }
             TextButton(
                 onClick = {
                     VkAuthWebViewManager.clearVkAuthorization()
-                    loggedIn = false
-                    accountSummary = null
-                    message = "Сохранённый вход VK удалён"
+                    refreshState()
+                    message = "Сохранённый вход VK удалён. Личные хеши подключений не удалены."
                 },
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text("Удалить сохранённый вход", color = MaterialTheme.colorScheme.error) }
+        } else {
+            Text(
+                "Выберите сохранённый профиль выше, чтобы обновить его вход обычным способом или по QR.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
         }
-        if (message.isNotBlank()) Text(message, color = if (loggedIn) MaterialTheme.colorScheme.tertiary else slWarningColor(), fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+        if (message.isNotBlank()) {
+            Text(
+                message,
+                color = if (loggedIn && !message.contains("не ", ignoreCase = true)) MaterialTheme.colorScheme.tertiary else slWarningColor(),
+                fontSize = 13.sp,
+                modifier = Modifier.padding(14.dp),
+            )
+        }
     }
 }
 

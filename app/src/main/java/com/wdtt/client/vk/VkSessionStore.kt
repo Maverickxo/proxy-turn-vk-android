@@ -178,6 +178,32 @@ class VkSessionStore(context: Context) {
         return true
     }
 
+    /** Atomically commit a verified replacement browser login. */
+    fun replaceLogin(cookieHeader: String, accountId: Long, accountLabel: String): Boolean {
+        val normalized = VkCookieHeader.fromCookieStrings(listOf(cookieHeader)) ?: return false
+        val label = accountLabel.trim().takeIf { it.length in 2..120 } ?: return false
+        if (accountId <= 0L) return false
+        val fingerprint = cookieFingerprint(normalized) ?: return false
+        val apiStore = VkApiSessionStore(appContext)
+        val previousApi = apiStore.load()
+        if (!apiStore.clear(notify = false)) return false
+        val saved = prefs.edit()
+            .putString(KEY_COOKIE_HEADER, secureStore.encrypt(normalized))
+            .remove(KEY_COOKIE_EXPIRY)
+            .remove(KEY_CALL_TOKEN).remove(KEY_CALL_TOKEN_EXPIRY).remove(KEY_CALL_TOKEN_COOKIE)
+            .remove(LEGACY_CALL_TOKEN).remove(LEGACY_CALL_TOKEN_EXPIRY).remove(LEGACY_CALL_TOKEN_COOKIE)
+            .putString(KEY_ACCOUNT_LABEL, secureStore.encrypt(label))
+            .putLong(KEY_ACCOUNT_ID, accountId)
+            .putString(KEY_ACCOUNT_COOKIE, fingerprint)
+            .commit()
+        if (!saved) {
+            previousApi?.let { apiStore.save(it, notify = false) }
+            return false
+        }
+        ProfileSyncCoordinator.captureSessionChange(appContext)
+        return true
+    }
+
     /** A calls.start token is bound to the exact local VK cookie session. */
     fun validCallToken(nowMillis: Long = System.currentTimeMillis()): String? {
         val token = secureStore.decrypt(prefs.getString(KEY_CALL_TOKEN, null)).orEmpty()
@@ -230,7 +256,7 @@ class VkSessionStore(context: Context) {
             .apply()
     }
 
-    fun clear(): Boolean {
+    fun clear(notify: Boolean = true): Boolean {
         val saved = prefs.edit()
             .remove(KEY_COOKIE_HEADER)
             .remove(KEY_COOKIE_EXPIRY)
@@ -244,7 +270,7 @@ class VkSessionStore(context: Context) {
             .remove(KEY_ACCOUNT_ID)
             .remove(KEY_ACCOUNT_COOKIE)
             .commit()
-        if (saved) ProfileSyncCoordinator.captureSessionChange(appContext)
+        if (saved && notify) ProfileSyncCoordinator.captureSessionChange(appContext)
         return saved
     }
 

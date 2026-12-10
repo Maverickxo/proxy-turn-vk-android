@@ -690,7 +690,11 @@ internal object ProfileSyncCoordinator {
             val cookie = bundle.cookie
             when {
                 api != null -> {
-                    if (!session.clear() || !apiStore.save(api.toStored(), notify = false)) {
+                    val incoming = api.toStored()
+                    val localOnlyCommonToken = previousApi?.commonToken
+                        ?.takeIf { previousApi.userID == incoming.userID && incoming.commonToken == null }
+                    val selected = incoming.copy(commonToken = localOnlyCommonToken)
+                    if (!session.clear(notify = false) || !apiStore.save(selected, notify = false)) {
                         throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
                     }
                 }

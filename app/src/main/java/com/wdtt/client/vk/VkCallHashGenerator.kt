@@ -17,7 +17,18 @@ object VkCallHashGenerator {
     private val API_HOSTS = listOf("api.vk.ru", "api.vk.com")
 
     suspend fun generateHashes(context: Context, count: Int = 1): Result<List<String>> = withContext(Dispatchers.IO) {
-        val apiSession = VkApiSessionStore(context).load()
+        val apiSession = if (VkApiSessionStore(context).load() != null) {
+            try {
+                VkSessionRenewal.ensureFresh(context)
+            } catch (failure: Exception) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        VkSessionRenewal.userMessage(failure),
+                        failure,
+                    ),
+                )
+            }
+        } else null
         if (apiSession != null && !apiSession.isUsable()) {
             return@withContext Result.failure(IllegalStateException("Сессия VK завершена. Войдите в VK повторно"))
         }

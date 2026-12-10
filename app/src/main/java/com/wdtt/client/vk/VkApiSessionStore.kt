@@ -5,6 +5,8 @@ import android.content.Context
 /** Typed VK API credential produced by native QR authorization. */
 internal data class VkApiSession(
     val token: String,
+    /** Device-bound rotation credential. It is never sent to Shadow Link servers. */
+    val commonToken: String? = null,
     val userID: String,
     val displayName: String,
     val expiresAtSeconds: Double?,
@@ -12,6 +14,8 @@ internal data class VkApiSession(
 ) {
     fun hasValidStructure(): Boolean {
         return token.isNotBlank() && token.toByteArray().size <= 16_384 && token.none(Char::isWhitespace) &&
+            (commonToken == null || commonToken.isNotBlank() && commonToken.toByteArray().size <= 32_768 &&
+                commonToken.none(Char::isWhitespace)) &&
             userID.toLongOrNull()?.let { it > 0L } == true &&
             displayName.length in 2..120 && verifiedAtSeconds.isFinite() &&
             (expiresAtSeconds == null || expiresAtSeconds.isFinite() && expiresAtSeconds > 0.0)
@@ -33,12 +37,14 @@ internal class VkApiSessionStore(context: Context) {
 
     fun load(): VkApiSession? {
         val token = secureStore.decrypt(prefs.getString(KEY_TOKEN, null)).orEmpty()
+        val commonToken = secureStore.decrypt(prefs.getString(KEY_COMMON_TOKEN, null))
+            ?.takeIf(String::isNotBlank)
         val userID = prefs.getString(KEY_USER_ID, null).orEmpty()
         val displayName = secureStore.decrypt(prefs.getString(KEY_DISPLAY_NAME, null)).orEmpty()
         val verifiedAt = prefs.getString(KEY_VERIFIED_AT, null)?.toDoubleOrNull() ?: 0.0
         val expiresAt = prefs.getString(KEY_EXPIRES_AT, null)?.toDoubleOrNull()
         if (token.isBlank() && userID.isBlank() && displayName.isBlank() && verifiedAt == 0.0) return null
-        val value = VkApiSession(token, userID, displayName, expiresAt, verifiedAt)
+        val value = VkApiSession(token, commonToken, userID, displayName, expiresAt, verifiedAt)
         if (!value.hasValidStructure()) {
             clear(notify = false)
             return null
@@ -57,6 +63,8 @@ internal class VkApiSessionStore(context: Context) {
             .putString(KEY_USER_ID, session.userID)
             .putString(KEY_DISPLAY_NAME, secureStore.encrypt(session.displayName))
             .putString(KEY_VERIFIED_AT, session.verifiedAtSeconds.toString())
+        session.commonToken?.let { editor.putString(KEY_COMMON_TOKEN, secureStore.encrypt(it)) }
+            ?: editor.remove(KEY_COMMON_TOKEN)
         session.expiresAtSeconds?.let { editor.putString(KEY_EXPIRES_AT, it.toString()) } ?: editor.remove(KEY_EXPIRES_AT)
         val saved = editor.commit()
         if (saved && notify) ProfileSyncCoordinator.captureSessionChange(appContext)
@@ -74,6 +82,7 @@ internal class VkApiSessionStore(context: Context) {
     companion object {
         private const val PREFS = "vk_api_session_secure_v1"
         private const val KEY_TOKEN = "token_enc"
+        private const val KEY_COMMON_TOKEN = "common_token_enc"
         private const val KEY_USER_ID = "user_id"
         private const val KEY_DISPLAY_NAME = "display_name_enc"
         private const val KEY_EXPIRES_AT = "expires_at_seconds"

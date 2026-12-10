@@ -52,7 +52,7 @@ object HashCheckHelper {
         }
         if (authRequired.isEmpty()) return anonymous
 
-        if (VkSelectedCredential.usable(context) == null) {
+        if (!VkSelectedCredential.hasStored(context)) {
             return anonymous + authRequired.associate { (slot, hash) ->
                 slot to HashCheckResult(hash, "auth_required", "Требуется вход в VK")
             }
@@ -66,6 +66,21 @@ object HashCheckHelper {
         hashes: List<Pair<Int, String>>,
         onUpdate: (Int, HashCheckResult) -> Unit,
     ): Map<Int, HashCheckResult> = withContext(Dispatchers.IO) {
+        if (VkApiSessionStore(context).load() != null) {
+            try {
+                VkSessionRenewal.ensureFresh(context)
+            } catch (failure: Exception) {
+                return@withContext hashes.associate { (slot, hash) ->
+                    val result = HashCheckResult(
+                        hash,
+                        "auth_required",
+                        VkSessionRenewal.userMessage(failure),
+                    )
+                    onUpdate(slot, result)
+                    slot to result
+                }
+            }
+        }
         val credential = VkSelectedCredential.usable(context)
         if (credential == null) {
             return@withContext hashes.associate { (slot, hash) ->

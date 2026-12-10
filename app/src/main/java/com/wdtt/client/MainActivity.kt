@@ -689,7 +689,7 @@ fun MainScreen(
                                 ExceptionsTab(showTitle = false, onOpenNetworkActivity = { settingsPage = 14 })
                             }
                             4 -> ShadowLinkDetailFrame("Технический журнал", { settingsPage = 0 }) { LogsTab(showTitle = false) }
-                            5 -> ShadowLinkDetailFrame("Аккаунт VK", { settingsPage = 0 }) { ShadowAccountScreen(settingsStore) }
+                            5 -> ShadowLinkDetailFrame("Аккаунты VK", { settingsPage = 0 }) { ShadowAccountScreen(settingsStore) }
                             6 -> ShadowLinkDetailFrame("Тест скорости", { settingsPage = 0 }) { ShadowSpeedScreen(settingsStore) }
                             7 -> ShadowLinkDetailFrame("Диагностика VPN", { settingsPage = 0 }) { ShadowDiagnosticsScreen() }
                             8 -> ShadowLinkDetailFrame("Статистика VPN", { settingsPage = 0 }) { ShadowStatsScreen() }

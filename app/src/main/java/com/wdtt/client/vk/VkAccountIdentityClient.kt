@@ -70,30 +70,43 @@ object VkAccountIdentityClient {
             runCatching {
                 val cookie = VkSessionStore(context).cookieHeader()
                 check(cookie.isNotBlank()) { "Сохранённая сессия VK не найдена" }
-
-                var token: String? = null
-                var userId: Long? = null
-                var lastFailure: Throwable? = null
-                for (attempt in 0 until 3) {
-                    try {
-                        val payload = requestWebToken(cookie)
-                        token = payload.findString("access_token")?.takeIf(String::isNotBlank)
-                        userId = payload.findPositiveLong("user_id", "userId", "uid")
-                        if (!token.isNullOrBlank()) break
-                    } catch (failure: Throwable) {
-                        lastFailure = failure
-                    }
-                    if (attempt < 2) delay(900L)
-                }
-                val accessToken = token
-                    ?: throw IllegalStateException(
-                        "VK не подтвердил профиль сохранённой сессии",
-                        lastFailure,
-                    )
-
-                resolveProfile(context, accessToken, userId)
+                resolveCookieInternal(context, cookie, persist = true)
             }
         }
+
+    /** Resolve a staged WebView login without replacing the selected credential. */
+    suspend fun resolveCookie(
+        context: android.content.Context,
+        cookieHeader: String,
+    ): Result<VkAccountIdentity> = withContext(Dispatchers.IO) {
+        runCatching { resolveCookieInternal(context, cookieHeader, persist = false) }
+    }
+
+    private suspend fun resolveCookieInternal(
+        context: android.content.Context,
+        cookie: String,
+        persist: Boolean,
+    ): VkAccountIdentity {
+        var token: String? = null
+        var userId: Long? = null
+        var lastFailure: Throwable? = null
+        for (attempt in 0 until 3) {
+            try {
+                val payload = requestWebToken(cookie)
+                token = payload.findString("access_token")?.takeIf(String::isNotBlank)
+                userId = payload.findPositiveLong("user_id", "userId", "uid")
+                if (!token.isNullOrBlank()) break
+            } catch (failure: Throwable) {
+                lastFailure = failure
+            }
+            if (attempt < 2) delay(900L)
+        }
+        val accessToken = token ?: throw IllegalStateException(
+            "VK не подтвердил профиль сохранённой сессии",
+            lastFailure,
+        )
+        return resolveProfile(context, accessToken, userId, persist)
+    }
 
     private fun requestWebToken(cookie: String): JSONObject {
         var lastFailure: Throwable? = null
@@ -133,6 +146,7 @@ object VkAccountIdentityClient {
         context: android.content.Context,
         accessToken: String,
         userId: Long?,
+        persist: Boolean = true,
     ): VkAccountIdentity {
         var lastFailure: Throwable? = null
         for (host in listOf("api.vk.com", "api.vk.ru")) {
@@ -163,8 +177,10 @@ object VkAccountIdentityClient {
                     .joinToString(" ")
                     .ifBlank { "Аккаунт VK" }
                 check(id > 0L) { "VK не вернул ID профиля" }
-                check(VkSessionStore(context).saveAccountIdentity(id, name)) {
-                    "Не удалось сохранить профиль VK"
+                if (persist) {
+                    check(VkSessionStore(context).saveAccountIdentity(id, name)) {
+                        "Не удалось сохранить профиль VK"
+                    }
                 }
                 return VkAccountIdentity(id, name)
             } catch (failure: Throwable) {

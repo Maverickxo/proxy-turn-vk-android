@@ -13,6 +13,7 @@ class AccessHeartbeatTest {
             "device_bound" to "Привязка этого устройства больше не действует. VPN отключён.",
             "access_expired" to "Срок доступа истёк. VPN отключён.",
             "traffic_limit" to "Лимит трафика исчерпан. VPN отключён.",
+            "device_limit" to "Достигнут лимит устройств. VPN отключён.",
         )
         expected.forEach { (code, message) ->
             assertEquals(
@@ -46,5 +47,14 @@ class AccessHeartbeatTest {
                 """{"ok":true,"code":"access_disabled","heartbeatSupported":true}""",
             ),
         )
+    }
+
+    @Test
+    fun denialDetailsPreserveCodeForPersistedFailClosedState() {
+        val denial = AccessHeartbeatClient.denialDetails(
+            403,
+            """{"ok":false,"code":"sync_conflict","heartbeatSupported":true}""",
+        )
+        assertEquals("sync_conflict", denial?.code)
     }
 }

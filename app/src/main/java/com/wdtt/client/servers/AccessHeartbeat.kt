@@ -39,8 +39,12 @@ internal data class AccessHeartbeatConfig(
 internal object AccessHeartbeatClient {
     private const val MAX_REPLY_BYTES = 4_096
 
+    internal data class Denial(val code: String, val message: String)
+
     /** Returns a user-facing terminal denial, or null for success/non-authoritative failures. */
-    suspend fun check(config: AccessHeartbeatConfig): String? = withContext(Dispatchers.IO) {
+    suspend fun check(config: AccessHeartbeatConfig): String? = checkDetailed(config)?.message
+
+    suspend fun checkDetailed(config: AccessHeartbeatConfig): Denial? = withContext(Dispatchers.IO) {
         val connection = (config.url.openConnection() as? HttpsURLConnection) ?: return@withContext null
         try {
             connection.instanceFollowRedirects = false
@@ -70,7 +74,7 @@ internal object AccessHeartbeatClient {
             val stream = connection.errorStream ?: return@withContext null
             val bytes = stream.use(::readBounded) ?: return@withContext null
             val reply = String(bytes, Charsets.UTF_8)
-            denial(status, reply)
+            denialDetails(status, reply)
         } catch (_: Exception) {
             null
         } finally {
@@ -91,15 +95,23 @@ internal object AccessHeartbeatClient {
     }
 
     internal fun denial(status: Int, body: String): String? {
+        return denialDetails(status, body)?.message
+    }
+
+    internal fun denialDetails(status: Int, body: String): Denial? {
         if (status != HttpURLConnection.HTTP_FORBIDDEN || body.length > MAX_REPLY_BYTES) return null
         val reply = runCatching { JSONObject(body) }.getOrNull() ?: return null
         if (!reply.optBoolean("heartbeatSupported") || reply.optBoolean("ok")) return null
-        return when (reply.optString("code")) {
+        val code = reply.optString("code")
+        val message = when (code) {
             "access_disabled", "unauthorized" -> "Доступ отозван администратором. VPN отключён."
             "device_bound" -> "Привязка этого устройства больше не действует. VPN отключён."
             "access_expired" -> "Срок доступа истёк. VPN отключён."
             "traffic_limit" -> "Лимит трафика исчерпан. VPN отключён."
+            "device_limit" -> "Достигнут лимит устройств. VPN отключён."
+            "sync_conflict" -> "Профиль изменён на другом устройстве. VPN отключён до синхронизации."
             else -> null
-        }
+        } ?: return null
+        return Denial(code, message)
     }
 }

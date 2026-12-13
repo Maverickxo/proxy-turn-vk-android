@@ -23,6 +23,16 @@ type ServerVKConfig struct {
 	Password string   `json:"password"`
 	DeviceID string   `json:"deviceID"`
 	Hashes   []string `json:"hashes"`
+	// CachedTurns are encrypted/device-local last-known-good TURN credentials
+	// supplied by Android. They are used only for transient broker failures;
+	// explicit access/policy errors always fail closed.
+	CachedTurns map[string]ServerVKCachedTURN `json:"cachedTurns,omitempty"`
+}
+
+type ServerVKCachedTURN struct {
+	Username  string   `json:"username"`
+	Password  string   `json:"password"`
+	Addresses []string `json:"addresses"`
 }
 
 var serverVK atomic.Pointer[ServerVKConfig]
@@ -44,6 +54,13 @@ func SetServerVK(c *ServerVKConfig) error {
 	}
 	copy := *c
 	copy.Hashes = append([]string(nil), c.Hashes...)
+	if c.CachedTurns != nil {
+		copy.CachedTurns = make(map[string]ServerVKCachedTURN, len(c.CachedTurns))
+		for hash, turn := range c.CachedTurns {
+			turn.Addresses = append([]string(nil), turn.Addresses...)
+			copy.CachedTurns[hash] = turn
+		}
+	}
 	SetVKCookieAuth(true, "server-vk-no-cookie", copy.Hashes)
 	serverVK.Store(&copy)
 	return nil
@@ -67,7 +84,7 @@ func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCr
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := serverVKHTTPClient.Do(req)
 	if err != nil {
-		return nil, errors.New("server VK unavailable")
+		return cachedServerVKCreds(c, hash, errors.New("server VK unavailable"))
 	}
 	defer resp.Body.Close()
 	var result struct {
@@ -80,13 +97,21 @@ func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCr
 		} `json:"turn"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&result) != nil {
-		return nil, errors.New("server VK invalid response")
+		failure := errors.New("server VK invalid response")
+		if resp.StatusCode >= 500 {
+			return cachedServerVKCreds(c, hash, failure)
+		}
+		return nil, failure
 	}
 	if result.Code == "server_vk_session_expired" {
 		return nil, fmtServerVKExpired()
 	}
 	if !result.OK || resp.StatusCode != 200 || result.TURN == nil {
-		return nil, errors.New("server VK access unavailable")
+		failure := errors.New("server VK access unavailable")
+		if resp.StatusCode >= 500 || result.Code == "unavailable" || result.Code == "server_timeout" || result.Code == "provider_unavailable" {
+			return cachedServerVKCreds(c, hash, failure)
+		}
+		return nil, failure
 	}
 	t := result.TURN
 	if t.Username == "" || t.Password == "" || len(t.Addresses) == 0 || len(t.Addresses) > 64 {
@@ -98,6 +123,28 @@ func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCr
 		}
 	}
 	return &TURNCreds{Username: t.Username, Password: t.Password, Address: t.Addresses[0], Addresses: t.Addresses}, nil
+}
+
+func cachedServerVKCreds(c *ServerVKConfig, hash string, failure error) (*TURNCreds, error) {
+	// A cache can never mask an explicit broker denial. This helper is called
+	// only for transport/5xx failures above; keep the check local to make future
+	// call sites safe as well.
+	if c == nil || c.CachedTurns == nil {
+		return nil, failure
+	}
+	value, ok := c.CachedTurns[hash]
+	if !ok || value.Username == "" || value.Password == "" || len(value.Addresses) == 0 || len(value.Addresses) > 64 {
+		return nil, failure
+	}
+	if expiry, valid := parseCredExpiry(value.Username); !valid || time.Until(expiry) < credExpiryBuffer {
+		return nil, failure
+	}
+	for _, addr := range value.Addresses {
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return nil, failure
+		}
+	}
+	return &TURNCreds{Username: value.Username, Password: value.Password, Address: value.Addresses[0], Addresses: append([]string(nil), value.Addresses...)}, nil
 }
 
 func fmtServerVKExpired() error {

@@ -26,6 +26,13 @@ data class ServerVKSettings(
     val clientProtocol: Int = 0,
     val bootstrapVersion: Int = 0,
     val lastSyncAt: Long = 0L,
+    /** Last successfully verified broker snapshot. Non-secret metadata only. */
+    val lastVerifiedAt: Long = 0L,
+    val managedConfigRevision: Long = 0L,
+    /** Explicit broker denial is sticky until a later successful sync. */
+    val deniedCode: String = "",
+    val deniedMessage: String = "",
+    val deniedAt: Long = 0L,
 ) {
     fun hashList(): List<String> = hashes.split(Regex("[,\\s\\n]+"))
         .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
@@ -48,6 +55,11 @@ data class ServerVKSettings(
         put("clientProtocol", clientProtocol)
         put("bootstrapVersion", bootstrapVersion)
         put("lastSyncAt", lastSyncAt)
+        put("lastVerifiedAt", lastVerifiedAt)
+        put("managedConfigRevision", managedConfigRevision)
+        put("deniedCode", deniedCode)
+        put("deniedMessage", deniedMessage)
+        put("deniedAt", deniedAt)
     }.toString()
 
     companion object {
@@ -82,6 +94,11 @@ data class ServerVKSettings(
                     clientProtocol = value.optInt("clientProtocol"),
                     bootstrapVersion = value.optInt("bootstrapVersion"),
                     lastSyncAt = value.optLong("lastSyncAt"),
+                    lastVerifiedAt = value.optLong("lastVerifiedAt"),
+                    managedConfigRevision = value.optLong("managedConfigRevision"),
+                    deniedCode = value.optString("deniedCode"),
+                    deniedMessage = value.optString("deniedMessage"),
+                    deniedAt = value.optLong("deniedAt"),
                 )
             }.getOrDefault(ServerVKSettings())
         }
@@ -93,12 +110,24 @@ data class ServerVKConnection(
     val password: String,
     val deviceId: String,
     val hashes: List<String>,
+    val cachedTurns: Map<String, ServerVKTurn> = emptyMap(),
 ) {
     fun coreJson(): String = JSONObject().apply {
         put("url", url)
         put("password", password)
         put("deviceID", deviceId)
         put("hashes", JSONArray(hashes))
+        if (cachedTurns.isNotEmpty()) {
+            put("cachedTurns", JSONObject().also { cache ->
+                cachedTurns.forEach { (hash, turn) ->
+                    cache.put(hash, JSONObject().apply {
+                        put("username", turn.username)
+                        put("password", turn.password)
+                        put("addresses", JSONArray(turn.addresses))
+                    })
+                }
+            })
+        }
     }.toString()
 }
 

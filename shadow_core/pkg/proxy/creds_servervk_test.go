@@ -92,3 +92,34 @@ func TestServerVKRejectsUnsafeConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestServerVKTransientFailureUsesOnlyVerifiedCache(t *testing.T) {
+	old := serverVKHTTPClient
+	t.Cleanup(func() { serverVKHTTPClient = old })
+	serverVKHTTPClient = &http.Client{Transport: brokerRoundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("offline")
+	})}
+	c := brokerConfig()
+	c.CachedTurns = map[string]ServerVKCachedTURN{
+		"test_hash_123": {Username: "4102444800:key", Password: "secret", Addresses: []string{"relay.example:3478"}},
+	}
+	creds, err := serverVKCreds(context.Background(), c, "test_hash_123")
+	if err != nil || creds == nil || creds.Username != "4102444800:key" {
+		t.Fatalf("cached TURN was not used for a transient outage: %#v %v", creds, err)
+	}
+}
+
+func TestServerVKExplicitDenialNeverUsesCache(t *testing.T) {
+	old := serverVKHTTPClient
+	t.Cleanup(func() { serverVKHTTPClient = old })
+	serverVKHTTPClient = &http.Client{Transport: brokerRoundTrip(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"ok":false,"code":"access_disabled"}`)), Header: make(http.Header)}, nil
+	})}
+	c := brokerConfig()
+	c.CachedTurns = map[string]ServerVKCachedTURN{
+		"test_hash_123": {Username: "4102444800:key", Password: "secret", Addresses: []string{"relay.example:3478"}},
+	}
+	if _, err := serverVKCreds(context.Background(), c, "test_hash_123"); err == nil {
+		t.Fatal("explicit broker denial unexpectedly used cached TURN")
+	}
+}

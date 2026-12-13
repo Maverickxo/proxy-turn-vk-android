@@ -2,6 +2,7 @@ package com.wdtt.client
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SubscriptionImportTest {
@@ -87,5 +88,24 @@ class SubscriptionImportTest {
         assertEquals(VKHashSource.PERSONAL, profile.vkHashSource)
         assertEquals(false, profile.useGlobalHashes)
         assertEquals("", profile.vkHashes)
+    }
+
+    @Test
+    fun rejectsMixedValidAndMalformedProfilesInsteadOfPublishingPartialSet() {
+        val parsed = SubscriptionImport.parsePayload("""{
+            "subscriptionName":"broken",
+            "profiles":[
+              {"name":"ok","peer":"vpn.example:56000","password":"secret"},
+              {"name":"missing-peer","password":"secret"}
+            ]
+        }""")
+        assertNull(parsed)
+    }
+
+    @Test
+    fun rejectsSemanticallyIncompleteProfile() {
+        assertNull(SubscriptionImport.parsePayload("""{
+            "profiles":[{"name":"bad","peer":"vpn.example:56000","password":"","workers":0}]
+        }"""))
     }
 }

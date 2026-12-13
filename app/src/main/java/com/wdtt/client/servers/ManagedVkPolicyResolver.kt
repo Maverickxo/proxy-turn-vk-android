@@ -2,16 +2,30 @@ package com.wdtt.client
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
 
 /**
- * The single reconciliation path for a managed profile.
- *
- * Server policy chooses the source.  Android only caches the two independent
- * pools (server-owned and personal); it must never override the policy with a
- * second local switch.
+ * The single reconciliation path for a managed profile. A broker response is
+ * authoritative; a local snapshot is only a bounded, last-known-good offline
+ * fallback for transient transport failures. Explicit policy errors always
+ * fail closed and are persisted so a later offline attempt cannot resurrect an
+ * access that the administrator revoked.
  */
 object ManagedVkPolicyResolver {
+    private val explicitDenials = setOf(
+        "unauthorized", "device_limit", "device_bound", "access_expired",
+        "access_disabled", "traffic_limit", "sync_conflict", "sync_upgrade_required",
+        "invalid_reply", "invalid_source", "source_changed", "invalid_endpoint",
+        "hash_not_owned", "hash_not_current", "incomplete_pool", "personal_vk_required",
+    )
+
+    private fun isExplicit(failure: ServerVKFailure): Boolean = failure.code in explicitDenials
+
+    private fun isTransient(failure: ServerVKFailure): Boolean =
+        failure.code in setOf("unavailable", "server_timeout", "provider_timeout", "provider_unavailable", "storage_unavailable") ||
+            failure.httpStatus in 500..599
+
     suspend fun refresh(
         context: Context,
         profilesStore: ProfilesStore,
@@ -21,14 +35,12 @@ object ManagedVkPolicyResolver {
         var invitationFailure: Throwable? = null
 
         if (profile.invitationId.isNotBlank()) {
-            runCatching {
-                GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile))
-            }.onSuccess {
-                profile = it
-            }.onFailure {
-                invitationFailure = it
-                Log.w("GuestProfileClient", "Managed profile sync failed: ${it.javaClass.simpleName}")
-            }
+            runCatching { GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile)) }
+                .onSuccess { profile = it }
+                .onFailure {
+                    invitationFailure = it
+                    Log.w("GuestProfileClient", "Managed profile sync failed: ${it.javaClass.simpleName}")
+                }
         }
 
         val endpoint = profile.serverVK.endpoint
@@ -51,109 +63,166 @@ object ManagedVkPolicyResolver {
                 pendingEndpoint = "",
                 pendingHash = "",
             )
+        // A denied state is sticky for offline fallback, but an explicit user
+        // retry must still be allowed to contact the broker and clear it after
+        // a genuinely successful sync.
+        val wasDenied = current.deniedCode.isNotBlank()
         val connection = ServerVKConnection(endpoint, profile.password, deviceId, current.hashList())
-        val config = ServerVKClient.request(connection, "config")
-        val syncedCurrent = current.copy(
-            endpoint = endpoint,
-            clientProtocol = config.clientProtocol,
-            bootstrapVersion = config.bootstrapVersion,
-            lastSyncAt = System.currentTimeMillis(),
-        )
-        val policy = config.source.let {
-            if (it == VKHashSource.UNSPECIFIED) profile.vkHashSource else it
-        }
+        val policyHint = profile.vkHashSource
+        var observedPolicy: VKHashSource? = null
 
-        val resolved = when (policy) {
-            VKHashSource.SERVER -> {
-                val status = ServerVKClient.request(connection, "status")
-                val hashes = status.hashes.ifEmpty {
-                    val requestId = current.pendingRequest.ifBlank { UUID.randomUUID().toString().lowercase() }
-                    val pending = syncedCurrent.copy(
-                        endpoint = endpoint,
-                        deviceId = deviceId,
-                        pendingRequest = requestId,
-                        pendingOperation = "create",
-                        pendingEndpoint = endpoint,
+        try {
+            val config = ServerVKClient.request(connection, "config")
+            val policy = config.source.let { if (it == VKHashSource.UNSPECIFIED) policyHint else it }
+            observedPolicy = policy
+            val syncedCurrent = current.copy(
+                endpoint = endpoint,
+                clientProtocol = config.clientProtocol,
+                bootstrapVersion = config.bootstrapVersion,
+                lastSyncAt = System.currentTimeMillis(),
+                deniedCode = "",
+                deniedMessage = "",
+                deniedAt = 0L,
+            )
+
+            val resolved = when (policy) {
+                VKHashSource.SERVER -> {
+                    val status = ServerVKClient.request(connection, "status")
+                    val hashes = status.hashes.ifEmpty {
+                        val requestId = current.pendingRequest.ifBlank { UUID.randomUUID().toString().lowercase() }
+                        val pending = syncedCurrent.copy(
+                            endpoint = endpoint,
+                            deviceId = deviceId,
+                            pendingRequest = requestId,
+                            pendingOperation = "create",
+                            pendingEndpoint = endpoint,
+                        )
+                        profilesStore.saveProfile(profile.copy(vkHashSource = policy, serverVK = pending))
+                        ServerVKClient.request(
+                            ServerVKConnection(endpoint, profile.password, deviceId, pending.hashList()),
+                            "create", requestId,
+                        ).hashes
+                    }
+                    check(hashes.size == 4) { "VK сервера не подготовил 4 хеша устройства" }
+                    val turns = hashes.associateWith { hash ->
+                        ServerVKClient.seed(ServerVKConnection(endpoint, profile.password, deviceId, hashes), hash)
+                    }
+                    val verifiedAt = System.currentTimeMillis()
+                    ManagedVkSnapshotStore.save(
+                        context, profile.id,
+                        ManagedVkSnapshot(endpoint, policy, hashes, emptyList(), config.assignmentId,
+                            profile.managedConfigRevision.toLong(), verifiedAt, turns),
                     )
-                    profilesStore.saveProfile(profile.copy(vkHashSource = policy, serverVK = pending))
-                    ServerVKClient.request(
-                        ServerVKConnection(endpoint, profile.password, deviceId, pending.hashList()),
-                        "create",
-                        requestId,
-                    ).hashes
+                    profile.copy(
+                        vkHashes = "",
+                        useGlobalHashes = false,
+                        vkHashSource = policy,
+                        serverVK = syncedCurrent.copy(
+                            enabled = true,
+                            hashes = hashes.joinToString(","),
+                            deviceId = deviceId,
+                            pendingRequest = "",
+                            pendingOperation = "",
+                            pendingEndpoint = "",
+                            pendingHash = "",
+                            assignmentId = config.assignmentId,
+                            managedSource = policy.storedValue,
+                            lastVerifiedAt = verifiedAt,
+                        ),
+                    )
                 }
-                check(hashes.size == 4) { "VK сервера не подготовил 4 хеша устройства" }
-                profile.copy(
-                    vkHashes = "",
-                    useGlobalHashes = false,
-                    vkHashSource = policy,
-                    serverVK = syncedCurrent.copy(
-                        endpoint = endpoint,
-                        // Kept only for backwards-compatible serialization.  Usage
-                        // is derived exclusively from vkHashSource.
-                        enabled = true,
-                        hashes = hashes.joinToString(","),
-                        deviceId = deviceId,
-                        pendingRequest = "",
-                        pendingOperation = "",
-                        pendingEndpoint = "",
-                        pendingHash = "",
-                        assignmentId = config.assignmentId,
-                        managedSource = policy.storedValue,
-                    ),
-                )
+                VKHashSource.PERSONAL -> {
+                    val hashes = profile.personalVkHashes
+                    if (hashes.isBlank()) throw ServerVKFailure("personal_vk_required")
+                    val verifiedAt = System.currentTimeMillis()
+                    ManagedVkSnapshotStore.save(
+                        context, profile.id,
+                        ManagedVkSnapshot(endpoint, policy, hashes.split(Regex("[,\\s]+")), emptyList(),
+                            config.assignmentId, profile.managedConfigRevision.toLong(), verifiedAt, emptyMap()),
+                    )
+                    profile.copy(
+                        vkHashes = hashes,
+                        useGlobalHashes = false,
+                        vkHashSource = policy,
+                        serverVK = syncedCurrent.copy(enabled = false, managedSource = policy.storedValue,
+                            lastVerifiedAt = verifiedAt),
+                    )
+                }
+                VKHashSource.CATALOG -> {
+                    val assigned = config.catalogHashes
+                    check(assigned.isNotEmpty()) { "Администратор ещё не назначил хеши из базы этому устройству" }
+                    val verifiedAt = System.currentTimeMillis()
+                    ManagedVkSnapshotStore.save(
+                        context, profile.id,
+                        ManagedVkSnapshot(endpoint, policy, assigned, assigned, config.assignmentId,
+                            profile.managedConfigRevision.toLong(), verifiedAt, emptyMap()),
+                    )
+                    profile.copy(
+                        vkHashes = assigned.joinToString(","),
+                        useGlobalHashes = false,
+                        vkAuthorizationMode = VKAuthorizationMode.AUTHORIZED,
+                        vkHashSource = policy,
+                        serverVK = syncedCurrent.copy(enabled = false, catalogHashes = assigned.joinToString(","),
+                            assignmentId = config.assignmentId, managedSource = policy.storedValue,
+                            lastVerifiedAt = verifiedAt),
+                    )
+                }
+                VKHashSource.PROVIDED -> profile.copy(vkHashSource = policy, serverVK = syncedCurrent.copy(
+                    enabled = false, managedSource = policy.storedValue,
+                ))
+                VKHashSource.UNSPECIFIED -> profile.copy(serverVK = syncedCurrent)
             }
-            VKHashSource.PERSONAL -> profile.copy(
-                vkHashes = profile.personalVkHashes,
-                useGlobalHashes = false,
-                vkHashSource = policy,
-                serverVK = syncedCurrent.copy(
+            if (resolved != original) profilesStore.saveProfile(resolved)
+            return resolved
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: ServerVKFailure) {
+            if (isExplicit(failure)) {
+                val denied = profile.copy(serverVK = current.copy(
                     endpoint = endpoint,
-                    enabled = false,
-                    pendingRequest = "",
-                    pendingOperation = "",
-                    pendingEndpoint = "",
-                    pendingHash = "",
-                    managedSource = policy.storedValue,
-                ),
-            )
-            VKHashSource.CATALOG -> {
-                val assigned = config.catalogHashes
-                check(assigned.isNotEmpty()) { "Администратор ещё не назначил хеши из базы этому устройству" }
-                profile.copy(
-                    vkHashes = assigned.joinToString(","),
-                    useGlobalHashes = false,
-                    vkAuthorizationMode = VKAuthorizationMode.AUTHORIZED,
-                    vkHashSource = policy,
-                    serverVK = syncedCurrent.copy(
-                        endpoint = endpoint,
-                        enabled = false,
-                        catalogHashes = assigned.joinToString(","),
-                        assignmentId = config.assignmentId,
-                        managedSource = policy.storedValue,
-                        pendingRequest = "",
-                        pendingOperation = "",
-                        pendingEndpoint = "",
-                        pendingHash = "",
-                    ),
-                )
+                    deniedCode = failure.code,
+                    deniedMessage = failure.message ?: "Доступ запрещён",
+                    deniedAt = System.currentTimeMillis(),
+                ))
+                profilesStore.saveProfile(denied)
+                throw failure
             }
-            VKHashSource.PROVIDED -> profile.copy(
-                vkHashSource = policy,
-                serverVK = syncedCurrent.copy(
-                    endpoint = endpoint,
-                    enabled = false,
-                    pendingRequest = "",
-                    pendingOperation = "",
-                    pendingEndpoint = "",
-                    pendingHash = "",
-                    managedSource = policy.storedValue,
-                ),
-            )
-            VKHashSource.UNSPECIFIED -> profile.copy(serverVK = syncedCurrent)
+            if (isTransient(failure)) {
+                val snapshot = if (wasDenied) null else ManagedVkSnapshotStore.recent(context, profile.id)
+                val policy = profile.vkHashSource
+                if (observedPolicy != null && observedPolicy != policy) throw failure
+                if (snapshot != null && snapshot.matches(current, endpoint, policy)) {
+                    val fallback = profile.copy(
+                        vkHashes = if (policy == VKHashSource.SERVER) "" else snapshot.hashes.joinToString(","),
+                        useGlobalHashes = false,
+                        serverVK = current.copy(
+                            endpoint = endpoint,
+                            enabled = policy == VKHashSource.SERVER,
+                            hashes = snapshot.hashes.joinToString(","),
+                            managedSource = policy.storedValue,
+                            lastVerifiedAt = snapshot.verifiedAt,
+                        ),
+                    )
+                    profilesStore.saveProfile(fallback)
+                    return fallback
+                }
+            }
+            throw failure
+        } catch (failure: IllegalStateException) {
+            val converted = ServerVKFailure("invalid_reply")
+            val denied = profile.copy(serverVK = current.copy(
+                endpoint = endpoint,
+                deniedCode = converted.code,
+                deniedMessage = converted.message ?: "Сервер вернул неполный ответ",
+                deniedAt = System.currentTimeMillis(),
+            ))
+            profilesStore.saveProfile(denied)
+            throw converted
+        } catch (failure: Exception) {
+            // ServerVKClient normalises transport failures to ServerVKFailure.
+            // Unknown exceptions are not assumed transient and therefore must
+            // never activate a stale snapshot.
+            throw failure
         }
-
-        if (resolved != original) profilesStore.saveProfile(resolved)
-        return resolved
     }
 }

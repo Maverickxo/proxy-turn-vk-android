@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -154,6 +157,10 @@ class ProfilesStore(context: Context) {
 
     private val dataStore = appContext.dataStore
     private val secureStore = SecureStringStore(appContext)
+    /** Subscription replacement is one logical operation.  Serialising it
+     * prevents a manual refresh and the background refresh from interleaving
+     * deletes/creates and losing the current profile. */
+    private val subscriptionMutationMutex = Mutex()
 
     val profiles: Flow<List<ConnectionProfile>> = dataStore.data
         .catch { emit(emptyPreferences()) }
@@ -292,7 +299,9 @@ class ProfilesStore(context: Context) {
             // Subscription identity is its UUID, not its display name. Give each
             // subscription a distinct group even when labels are identical.
             val groupId = UUID.randomUUID().toString()
-            importSubscriptionProfiles(groupId, groupName, parsed.profiles)
+            subscriptionMutationMutex.withLock {
+                importSubscriptionProfiles(groupId, groupName, parsed.profiles)
+            }
             val sub = ProfileSubscription(
                 id = id,
                 name = groupName,
@@ -320,7 +329,9 @@ class ProfilesStore(context: Context) {
             val parsed = SubscriptionImport.fetch(sub.url).getOrThrow()
             val groupName = parsed.subscriptionName?.trim()?.takeIf { it.isNotEmpty() } ?: sub.name
             val groupId = sub.groupId.ifBlank { UUID.randomUUID().toString() }
-            importSubscriptionProfiles(groupId, groupName, parsed.profiles)
+            subscriptionMutationMutex.withLock {
+                importSubscriptionProfiles(groupId, groupName, parsed.profiles)
+            }
             saveSubscription(
                 sub.copy(
                     name = groupName,
@@ -410,45 +421,58 @@ class ProfilesStore(context: Context) {
             }
         }
         dataStore.edit { prefs ->
-            val idsRaw = prefs[idsKey()] ?: ""
-            val ids = idsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-            if (!ids.contains(profile.id)) ids.add(profile.id)
-            prefs[idsKey()] = ids.joinToString(",")
-
-            prefs[nameKey(profile.id)] = profile.name
-            prefs[peerKey(profile.id)] = profile.peer
-            prefs[hashesKey(profile.id)] = profile.vkHashes
-            prefs[workersKey(profile.id)] = profile.workersPerHash
-            prefs[portKey(profile.id)] = profile.listenPort
-            prefs[passKey(profile.id)] = secureStore.encrypt(profile.password)
-            prefs[trafficKey(profile.id)] = profile.trafficMb
-            prefs[groupIdKey(profile.id)] = profile.groupId
-            prefs[useGlobalHashesKey(profile.id)] = profile.useGlobalHashes
-            if (profile.diagKey.isBlank()) {
-                prefs.remove(diagKeyKey(profile.id))
-            } else {
-                prefs[diagKeyKey(profile.id)] = secureStore.encrypt(profile.diagKey)
-            }
-            prefs[serverWgPortKey(profile.id)] = profile.serverWgPort
-            prefs[serverRawPortKey(profile.id)] = profile.serverRawPort
-            prefs[serverDirectPortKey(profile.id)] = profile.serverDirectPort
-            if (profile.invitationId.isBlank()) prefs.remove(invitationIdKey(profile.id))
-            else prefs[invitationIdKey(profile.id)] = profile.invitationId
-            if (profile.guestStatsToken.isBlank()) prefs.remove(guestStatsTokenKey(profile.id))
-            else prefs[guestStatsTokenKey(profile.id)] = secureStore.encrypt(profile.guestStatsToken)
-            if (profile.managedSubId.isBlank()) prefs.remove(managedSubIdKey(profile.id))
-            else prefs[managedSubIdKey(profile.id)] = profile.managedSubId
-            prefs[managedConfigRevisionKey(profile.id)] = profile.managedConfigRevision
-            prefs[vkAuthorizationModeKey(profile.id)] = profile.vkAuthorizationMode.storedValue
-            if (profile.vkHashSource == VKHashSource.UNSPECIFIED) prefs.remove(vkHashSourceKey(profile.id))
-            else prefs[vkHashSourceKey(profile.id)] = profile.vkHashSource.storedValue
-            if (profile.personalVkHashes.isBlank()) prefs.remove(personalVkHashesKey(profile.id))
-            else prefs[personalVkHashesKey(profile.id)] = profile.personalVkHashes
-            val serverVK = profile.serverVK
-            if (serverVK == ServerVKSettings()) prefs.remove(serverVKKey(profile.id))
-            else prefs[serverVKKey(profile.id)] = serverVK.toJson()
+            writeProfilePrefs(prefs, profile)
         }
         VKLocalRoomArchive.record(appContext, profile)
+    }
+
+    private fun writeProfilePrefs(prefs: MutablePreferences, profile: ConnectionProfile) {
+        val idsRaw = prefs[idsKey()] ?: ""
+        val ids = idsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (!ids.contains(profile.id)) ids.add(profile.id)
+        prefs[idsKey()] = ids.joinToString(",")
+        prefs[nameKey(profile.id)] = profile.name
+        prefs[peerKey(profile.id)] = profile.peer
+        prefs[hashesKey(profile.id)] = profile.vkHashes
+        prefs[workersKey(profile.id)] = profile.workersPerHash
+        prefs[portKey(profile.id)] = profile.listenPort
+        prefs[passKey(profile.id)] = secureStore.encrypt(profile.password)
+        prefs[trafficKey(profile.id)] = profile.trafficMb
+        prefs[groupIdKey(profile.id)] = profile.groupId
+        prefs[useGlobalHashesKey(profile.id)] = profile.useGlobalHashes
+        if (profile.diagKey.isBlank()) prefs.remove(diagKeyKey(profile.id))
+        else prefs[diagKeyKey(profile.id)] = secureStore.encrypt(profile.diagKey)
+        prefs[serverWgPortKey(profile.id)] = profile.serverWgPort
+        prefs[serverRawPortKey(profile.id)] = profile.serverRawPort
+        prefs[serverDirectPortKey(profile.id)] = profile.serverDirectPort
+        if (profile.invitationId.isBlank()) prefs.remove(invitationIdKey(profile.id))
+        else prefs[invitationIdKey(profile.id)] = profile.invitationId
+        if (profile.guestStatsToken.isBlank()) prefs.remove(guestStatsTokenKey(profile.id))
+        else prefs[guestStatsTokenKey(profile.id)] = secureStore.encrypt(profile.guestStatsToken)
+        if (profile.managedSubId.isBlank()) prefs.remove(managedSubIdKey(profile.id))
+        else prefs[managedSubIdKey(profile.id)] = profile.managedSubId
+        prefs[managedConfigRevisionKey(profile.id)] = profile.managedConfigRevision
+        prefs[vkAuthorizationModeKey(profile.id)] = profile.vkAuthorizationMode.storedValue
+        if (profile.vkHashSource == VKHashSource.UNSPECIFIED) prefs.remove(vkHashSourceKey(profile.id))
+        else prefs[vkHashSourceKey(profile.id)] = profile.vkHashSource.storedValue
+        if (profile.personalVkHashes.isBlank()) prefs.remove(personalVkHashesKey(profile.id))
+        else prefs[personalVkHashesKey(profile.id)] = profile.personalVkHashes
+        if (profile.serverVK == ServerVKSettings()) prefs.remove(serverVKKey(profile.id))
+        else prefs[serverVKKey(profile.id)] = profile.serverVK.toJson()
+    }
+
+    private fun removeProfilePrefs(prefs: MutablePreferences, id: String) {
+        val ids = (prefs[idsKey()] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        ids.remove(id)
+        prefs[idsKey()] = ids.joinToString(",")
+        prefs.remove(nameKey(id)); prefs.remove(peerKey(id)); prefs.remove(hashesKey(id))
+        prefs.remove(workersKey(id)); prefs.remove(portKey(id)); prefs.remove(passKey(id))
+        prefs.remove(useGlobalHashesKey(id)); prefs.remove(trafficKey(id)); prefs.remove(groupIdKey(id))
+        prefs.remove(diagKeyKey(id)); prefs.remove(serverWgPortKey(id)); prefs.remove(serverRawPortKey(id))
+        prefs.remove(serverDirectPortKey(id)); prefs.remove(invitationIdKey(id)); prefs.remove(guestStatsTokenKey(id))
+        prefs.remove(managedSubIdKey(id)); prefs.remove(managedConfigRevisionKey(id))
+        prefs.remove(vkAuthorizationModeKey(id)); prefs.remove(vkHashSourceKey(id))
+        prefs.remove(personalVkHashesKey(id)); prefs.remove(serverVKKey(id))
     }
 
     /**
@@ -612,17 +636,19 @@ class ProfilesStore(context: Context) {
         val previousProfiles = this@ProfilesStore.profiles.first()
             .filter { it.groupId == groupId }
 
-        saveGroup(ProfileGroup(groupId, groupName.trim()))
-        deleteProfilesInGroup(groupId)
-        for (profile in incomingProfiles) {
+        require(incomingProfiles.isNotEmpty()) { "В подписке нет профилей" }
+        val replacements = incomingProfiles.map { profile ->
             val previous = previousSubscriptionProfile(previousProfiles, profile)
             val source = profile.vkHashSource.takeUnless { it == VKHashSource.UNSPECIFIED }
                 ?: previous?.vkHashSource
                 ?: VKHashSource.UNSPECIFIED
             val personalHashes = previous?.personalVkHashes.orEmpty()
-            saveProfile(
-                profile.copy(
-                    id = UUID.randomUUID().toString(),
+            profile.copy(
+                    // Reuse the stable local identity whenever the transport
+                    // identity matches. A refresh must never recreate the
+                    // active profile just because the server changed its
+                    // display name or password.
+                    id = previous?.id ?: UUID.randomUUID().toString(),
                     groupId = groupId,
                     vkHashes = if (source == VKHashSource.PERSONAL) personalHashes else profile.vkHashes,
                     useGlobalHashes = if (source == VKHashSource.PERSONAL) false else profile.useGlobalHashes,
@@ -633,10 +659,33 @@ class ProfilesStore(context: Context) {
                     managedSubId = profile.managedSubId.ifBlank { previous?.managedSubId.orEmpty() },
                     invitationId = profile.invitationId.ifBlank { previous?.invitationId.orEmpty() },
                     guestStatsToken = profile.guestStatsToken.ifBlank { previous?.guestStatsToken.orEmpty() },
-                ),
-                fromSubscriptionSync = true,
-            )
+                )
         }
+        // Publish the group, every replacement and stale-record removals in a
+        // single DataStore transaction.  A refresh must never expose a half
+        // written feed (for example a new ids list with only some profile
+        // fields), nor delete the old set before the replacement is durable.
+        val retained = replacements.map { it.id }.toSet()
+        val staleProfiles = previousProfiles.filterNot { it.id in retained }
+        val wasCurrent = settings.currentProfileId.first() in staleProfiles.map { it.id }.toSet()
+        dataStore.edit { prefs ->
+            val groupIds = (prefs[groupsIdsKey()] ?: "")
+                .split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+            if (!groupIds.contains(groupId)) groupIds.add(groupId)
+            prefs[groupsIdsKey()] = groupIds.joinToString(",")
+            prefs[groupNameKey(groupId)] = groupName.trim()
+            replacements.forEach { writeProfilePrefs(prefs, it) }
+            staleProfiles.forEach { removeProfilePrefs(prefs, it.id) }
+        }
+        replacements.forEach { VKLocalRoomArchive.record(appContext, it) }
+        staleProfiles.forEach { profile ->
+            if (ProfileSyncVault.sessionOwner(appContext) == ProfileSyncVault.account(profile)) {
+                VkSelectedCredential.logout(appContext)
+                ProfileSyncVault.setSessionOwner(appContext, null)
+            }
+            ProfileSyncVault.delete(appContext, profile)
+        }
+        if (wasCurrent) settings.saveCurrentProfile("", "")
     }
 
     /**
@@ -652,6 +701,16 @@ class ProfilesStore(context: Context) {
         if (incoming.managedSubId.isNotBlank()) {
             previous.singleOrNull { it.managedSubId == incoming.managedSubId }?.let { return it }
         }
+        // Some legacy feeds rotate managedSubId. Password + transport is the
+        // next stable identity and is safer than matching a display name.
+        val passwordMatches = previous.filter {
+            it.password == incoming.password &&
+                it.peer.trim().equals(incoming.peer.trim(), ignoreCase = true) &&
+                it.serverWgPort == incoming.serverWgPort &&
+                it.serverRawPort == incoming.serverRawPort &&
+                it.serverDirectPort == incoming.serverDirectPort
+        }
+        if (passwordMatches.size == 1) return passwordMatches.single()
         if (incoming.invitationId.isNotBlank()) {
             previous.singleOrNull { it.invitationId == incoming.invitationId }?.let { return it }
         }

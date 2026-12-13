@@ -20,6 +20,11 @@ data class ParsedRemoteSubscription(
 
 object SubscriptionImport {
 
+    /** Keep subscription parsing bounded so a truncated/malicious response can
+     * never be treated as a valid partial profile set. */
+    internal const val MAX_BODY_BYTES = 1_048_576
+    internal const val MAX_PROFILES = 100
+
     suspend fun fetch(url: String): Result<ParsedRemoteSubscription> = withContext(Dispatchers.IO) {
         val trimmed = url.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
@@ -46,7 +51,7 @@ object SubscriptionImport {
                     conn.disconnect()
                     throw IllegalStateException("HTTP $code")
                 }
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val body = conn.inputStream.use(::readBoundedUtf8)
                 conn.disconnect()
                 val parsed = parsePayload(body)
                     ?: throw IllegalArgumentException("Неверный формат подписки")
@@ -156,11 +161,15 @@ object SubscriptionImport {
     }
 
     private fun parseProfileArray(array: JSONArray, fallbackGroupName: String?): List<ConnectionProfile> {
-        val list = mutableListOf<ConnectionProfile>()
+        require(array.length() in 1..MAX_PROFILES) { "Неверное количество профилей в подписке" }
+        val list = ArrayList<ConnectionProfile>(array.length())
         for (i in 0 until array.length()) {
-            val jsonObj = array.optJSONObject(i) ?: continue
-            parseProfileObject(jsonObj)?.let { list.add(it) }
+            val jsonObj = array.optJSONObject(i)
+                ?: throw IllegalArgumentException("Профиль подписки повреждён")
+            list += parseProfileObject(jsonObj)
+                ?: throw IllegalArgumentException("Профиль подписки неполный")
         }
+        require(list.isNotEmpty()) { "В подписке нет профилей" }
         return list
     }
 
@@ -179,7 +188,9 @@ object SubscriptionImport {
         }
         val workers = jsonObj.optInt("workers", jsonObj.optInt("workersPerHash", 9))
         val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
+        if (workers !in 1..128 || port !in 1..65535) return null
         val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
+        if (pass.isBlank()) return null
         val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
         val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
         val serverVkUrl = jsonObj.optString("serverVKURL").trim()
@@ -209,6 +220,20 @@ object SubscriptionImport {
             personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
             serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
         )
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream): String {
+        val bytes = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (bytes.size() + count > MAX_BODY_BYTES) {
+                throw IllegalArgumentException("Ответ подписки слишком большой или обрезан")
+            }
+            bytes.write(buffer, 0, count)
+        }
+        return bytes.toString(Charsets.UTF_8.name())
     }
 
     private fun parseQwdttUri(trimmed: String): ConnectionProfile? {

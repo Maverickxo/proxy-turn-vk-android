@@ -277,7 +277,8 @@ class TunnelService : Service() {
                                 ?: store.diagKey.first(),
                             deviceId = serverVK?.deviceId.orEmpty(),
                             serverVkConfigJson = serverVK?.let {
-                                ServerVKConnection(it.endpoint, activeProfile!!.password, it.deviceId, it.hashList()).coreJson()
+                                val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turns.orEmpty()
+                                ServerVKConnection(it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
                             }.orEmpty(),
                             diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort)
                         )
@@ -414,7 +415,8 @@ class TunnelService : Service() {
                     diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort),
                     deviceId = serverVK?.deviceId.orEmpty(),
                     serverVkConfigJson = serverVK?.let {
-                        ServerVKConnection(it.endpoint, activeProfile!!.password, it.deviceId, it.hashList()).coreJson()
+                        val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turns.orEmpty()
+                        ServerVKConnection(it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
                     }.orEmpty(),
                 )
                 if (params.peer.isNotEmpty() && params.vkHashes.isNotEmpty()) {
@@ -475,9 +477,9 @@ class TunnelService : Service() {
             }
             if (!isActive || !TunnelManager.running.value) return@launch
             while (isActive) {
-                val denial = AccessHeartbeatClient.check(config)
+                val denial = AccessHeartbeatClient.checkDetailed(config)
                 if (denial != null) {
-                    launch(Dispatchers.Main) { handleAccessHeartbeatDenial(denial) }
+                    launch(Dispatchers.Main) { handleAccessHeartbeatDenial(denial.code, denial.message) }
                     return@launch
                 }
                 delay(15_000)
@@ -494,7 +496,23 @@ class TunnelService : Service() {
         accessHeartbeatJob = null
     }
 
-    private fun handleAccessHeartbeatDenial(message: String) {
+    private fun handleAccessHeartbeatDenial(code: String, message: String) {
+        // Persist the authoritative denial before stopping. This blocks an
+        // offline snapshot from silently reconnecting until a later broker
+        // sync explicitly succeeds.
+        TunnelManager.scope.launch(Dispatchers.IO) {
+            runCatching {
+                val settings = SettingsStore(applicationContext)
+                val id = settings.currentProfileId.first().takeIf { it.isNotBlank() } ?: return@runCatching
+                val store = ProfilesStore(applicationContext)
+                val profile = store.getProfileOnce(id) ?: return@runCatching
+                store.saveProfile(profile.copy(serverVK = profile.serverVK.copy(
+                    deniedCode = code,
+                    deniedMessage = message,
+                    deniedAt = System.currentTimeMillis(),
+                )))
+            }
+        }
         stopAccessHeartbeat()
         TunnelManager.addNetworkLog("[ДОСТУП] Сервер подтвердил отзыв доступа")
         TunnelManager.handleServerAccessDenied(message)

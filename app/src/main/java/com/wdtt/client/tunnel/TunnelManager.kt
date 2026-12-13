@@ -87,6 +87,11 @@ object TunnelManager {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var process: Process? = null
+    /** Monotonic run identity prevents a cancelled start from tearing down a
+     * newer process that replaced it. */
+    @Volatile private var processGeneration = 0L
+    @Volatile private var activeGeneration = 0L
+    private var startGeneration = 0L
     private var readerJob: Job? = null
     private var watchdogJob: Job? = null
     private var detailedLogsJob: Job? = null
@@ -382,16 +387,19 @@ object TunnelManager {
 
     fun start(context: Context, params: TunnelParams, isSwitching: Boolean = false, forceStart: Boolean = false) {
         android.util.Log.d("WDTT", "TunnelManager.start() called. isSwitching=$isSwitching, forceStart=$forceStart, running=${running.value}, connecting=${isConnecting.value}")
-        synchronized(startGate) {
+        val generation = synchronized(startGate) {
             if (running.value && !isSwitching) return
             // Повторный START (сервис/UI) не должен убивать текущий вход в звонок.
             if (!isSwitching && startJob?.isActive == true) {
                 android.util.Log.d("WDTT", "start() ignored: connect already in progress")
                 return
             }
+            startGeneration += 1L
+            startGeneration
         }
         
         val appContext = context.applicationContext // Защита от Memory Leak
+        activeGeneration = generation
         
         if (!isSwitching) {
             resetSessionLogs()
@@ -825,6 +833,7 @@ object TunnelManager {
                 }
 
                 process = pb.start()
+                processGeneration = generation
                 env.remove("SHADOW_VK_COOKIE_HEADER")
                 env.remove("SHADOW_VK_API_TOKEN")
                 env.remove("SHADOW_VK_API_EXPIRES_AT")
@@ -847,7 +856,7 @@ object TunnelManager {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 if (!isSwitching) {
                     updateLog("start_cancelled", "Подключение отменено", 50, false)
-                    finishConnectingFailed()
+                    finishConnectingFailed(generation)
                 }
                 throw e
             } catch (e: Exception) {
@@ -856,7 +865,7 @@ object TunnelManager {
                 } else {
                     updateLog("critical_start_error", "Критическая ошибка запуска: ${e.message}", 99, true)
                     e.printStackTrace()
-                    finishConnectingFailed()
+                    finishConnectingFailed(generation)
                 }
             }
         }
@@ -867,11 +876,12 @@ object TunnelManager {
         if (isSwitching) {
             handleSwitchingStartFailed(message)
         } else {
-            finishConnectingFailed()
+            finishConnectingFailed(processGeneration)
         }
     }
 
-    private fun finishConnectingFailed() {
+    private fun finishConnectingFailed(expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && expectedGeneration != activeGeneration) return
         transportRestartInProgress = false
         isConnecting.value = false
         markRunning(false)
@@ -882,6 +892,42 @@ object TunnelManager {
         ) {
             stats.value = "Ожидание данных..."
         }
+        cleanupRuntime(expectedGeneration)
+    }
+
+    /** Idempotent teardown for every failed/cancelled run. The generation guard
+     * is intentionally checked before touching process/TUN resources. */
+    private fun cleanupRuntime(expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && expectedGeneration != activeGeneration) return
+        watchdogJob?.cancel(); watchdogJob = null
+        readerJob?.cancel(); readerJob = null
+        detailedLogsJob?.cancel(); detailedLogsJob = null
+        vpnRoutingReloadJob?.cancel(); vpnRoutingReloadJob = null
+        cooldownJob?.cancel(); cooldownJob = null
+        pipelineHideJob?.cancel(); pipelineHideJob = null
+        pipelineStepTimeoutJob?.cancel(); pipelineStepTimeoutJob = null
+        runCatching { ManlCaptchaWebViewManager.cancelCaptcha() }
+        interruptDiagnostics()
+        diagTriggerFile?.let { runCatching { it.delete() } }
+        diagTriggerFile = null
+        lastContext?.get()?.let { context ->
+            runCatching { java.io.File(context.filesDir, "vk_turn_creds.json").delete() }
+        }
+        // Capture the helper belonging to this generation before launching the
+        // asynchronous stop.  A new start may replace [wgHelper] immediately;
+        // dereferencing the mutable field inside the coroutine could then stop
+        // the freshly started tunnel instead of the failed one.
+        val wgHelperSnapshot = wgHelper
+        if (expectedGeneration == null || process == null || processGeneration == expectedGeneration) {
+            stopGoProcessGracefully(process)
+        }
+        val context = lastContext?.get()
+        if (context != null && (currentParams?.isRawTunMode == true || usingShadowCore)) {
+            scope.launch(Dispatchers.IO) { runCatching { RawTunEngine.stop(context) } }
+        }
+        scope.launch(Dispatchers.IO) { runCatching { wgHelperSnapshot?.stopTunnel() } }
+        usingShadowCore = false
+        if (expectedGeneration == null || activeGeneration == expectedGeneration) activeGeneration = 0L
     }
 
     /**
@@ -1949,15 +1995,17 @@ object TunnelManager {
     }
 
     // Убивает процесс без изменения running
-    private fun killProcess() {
+    private fun killProcess(observed: Process? = null) {
         watchdogJob?.cancel()
         readerJob?.cancel()
-        stopGoProcessGracefully()
+        stopGoProcessGracefully(observed)
     }
 
-    private fun stopGoProcessGracefully() {
+    private fun stopGoProcessGracefully(observed: Process? = null) {
         val proc = process
+        if (observed != null && proc !== observed) return
         process = null
+        processGeneration = 0L
         if (proc == null) return
         try {
             proc.outputStream.write("STOP\n".toByteArray(Charsets.UTF_8))
@@ -2075,6 +2123,9 @@ object TunnelManager {
         // stopJob, а не блокирует вызывающий (обычно главный) поток.
         watchdogJob?.cancel()
         readerJob?.cancel()
+        detailedLogsJob?.cancel(); detailedLogsJob = null
+        vpnRoutingReloadJob?.cancel(); vpnRoutingReloadJob = null
+        cooldownJob?.cancel(); cooldownJob = null
         markRunning(false)
         isConnecting.value = false
         activeWorkers.value = 0
@@ -2090,9 +2141,12 @@ object TunnelManager {
         val paramsSnapshot = currentParams
         val wgHelperSnapshot = wgHelper
         val shadowCoreSnapshot = usingShadowCore
+        val processSnapshot = process
+        val generationSnapshot = activeGeneration
+        activeGeneration = 0L
         currentParams = null
         stopJob = scope.launch(Dispatchers.IO) {
-            runCatching { stopGoProcessGracefully() }
+            runCatching { stopGoProcessGracefully(processSnapshot) }
             if (paramsSnapshot?.isRawTunMode == true || shadowCoreSnapshot) {
                 val ctx = lastContext?.get()
                 if (ctx != null) {
@@ -2101,6 +2155,12 @@ object TunnelManager {
             }
             runCatching { wgHelperSnapshot?.stopTunnel() }
             usingShadowCore = false
+            diagTriggerFile?.let { runCatching { it.delete() } }
+            diagTriggerFile = null
+            lastContext?.get()?.let { context ->
+                runCatching { java.io.File(context.filesDir, "vk_turn_creds.json").delete() }
+            }
+            if (processGeneration == generationSnapshot) processGeneration = 0L
         }
     }
 

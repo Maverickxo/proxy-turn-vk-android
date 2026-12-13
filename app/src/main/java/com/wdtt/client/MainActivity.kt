@@ -201,9 +201,18 @@ class MainActivity : ComponentActivity() {
         VkAuthWebViewManager.checkAndShowPendingAuth(this)
         profileSyncJob?.cancel()
         profileSyncJob = lifecycleScope.launch {
+            var failureDelayMs: Long? = null
             while (isActive) {
-                runCatching { ProfileSyncCoordinator.synchronizeActive(applicationContext) }
-                delay(20_000L)
+                val succeeded = runCatching {
+                    ProfileSyncCoordinator.synchronizeActive(applicationContext)
+                }.isSuccess
+                val delayMs = ProfileSyncScheduler.nextDelayMs(
+                    previousFailureDelayMs = failureDelayMs,
+                    succeeded = succeeded,
+                    jitterMs = if (succeeded) 0L else ProfileSyncScheduler.jitter(),
+                )
+                failureDelayMs = if (succeeded) null else delayMs.coerceAtMost(ProfileSyncScheduler.MAX_DELAY_MS)
+                delay(delayMs)
             }
         }
     }

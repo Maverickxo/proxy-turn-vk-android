@@ -31,7 +31,7 @@ Foreground-уведомление собиралось в `TunnelService.createN
 - `./gradlew test` — успешно, 101 unit-тест.
 - `./gradlew assembleRelease` — успешно.
 - `git diff --check` — без ошибок.
-- Release APK: `app/build/outputs/apk/release/app-universal-release.apk`.
-- SHA-256 universal APK: `31c1d6cf09c137e37869758fd7ae565d49265157921ac32d0d80f99b92cc0971`.
+- Release APK: `app/build/outputs/apk/release/app-universal-release.apk` (`1.6.4-shadowlink.41`, `versionCode 95`).
+- SHA-256 universal APK: `8f166ba2170a23fd874814f72df7c68fd4217feec7db43b75dddb816f7e27a1e`.
 
 Физическая проверка Samsung/Android 12+ и второй оболочки в этом запуске не выполнена: `adb devices` не обнаружил подключённых устройств или эмуляторов. Поэтому скриншоты закрытого/открытого уведомления, шрифт увеличенного размера, светлая тема и переходы на реальном Samsung нужно пройти на устройстве после установки APK.

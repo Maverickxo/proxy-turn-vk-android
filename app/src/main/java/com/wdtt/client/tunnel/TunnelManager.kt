@@ -198,7 +198,23 @@ object TunnelManager {
 
     private fun markRunning(value: Boolean) {
         running.value = value
-        connectedSinceMs.value = if (value) System.currentTimeMillis() else 0L
+        if (value) {
+            // A transport/TUN recovery is still the same user session. Keep
+            // its original wall-clock start so the notification chronometer
+            // does not jump back to 00:00. A freshly restored core may expose
+            // its uptime before this point; use it when no local timestamp is
+            // available.
+            if (connectedSinceMs.value <= 0L) {
+                val engineUptimeMs = liveStats.value.uptimeSec
+                    .takeIf { it > 0L }
+                    ?.times(1_000L)
+                connectedSinceMs.value = engineUptimeMs?.let {
+                    (System.currentTimeMillis() - it).coerceAtLeast(0L)
+                } ?: System.currentTimeMillis()
+            }
+        } else if (!isReconnecting.value && !transportRestartInProgress) {
+            connectedSinceMs.value = 0L
+        }
         if (!value) {
             activeVkSource.value = ""
             liveStats.value = ShadowLiveStats()
@@ -2126,6 +2142,12 @@ object TunnelManager {
         detailedLogsJob?.cancel(); detailedLogsJob = null
         vpnRoutingReloadJob?.cancel(); vpnRoutingReloadJob = null
         cooldownJob?.cancel(); cooldownJob = null
+        // A user-initiated stop ends the session even if a transport recovery
+        // coroutine is still winding down. This also prevents the next manual
+        // connection from inheriting the old chronometer start.
+        transportRestartInProgress = false
+        preserveVpnDuringReconnect = false
+        isReconnecting.value = false
         markRunning(false)
         isConnecting.value = false
         activeWorkers.value = 0

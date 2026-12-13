@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val ACTION_OPEN_CURRENT_CONNECTION = "net.shadowlink.client.OPEN_CURRENT_CONNECTION"
         var activeActivities = 0
         var isForeground: Boolean
             get() = activeActivities > 0
@@ -166,6 +167,10 @@ class MainActivity : ComponentActivity() {
         // URI файла .qwdtt, ожидающего импорта
         val pendingFileUri = mutableStateOf<Uri?>(null)
 
+        // Notification body clicks always return to the current VPN screen,
+        // even when the singleTask activity was sitting on another tab.
+        val openCurrentConnectionRequest = mutableStateOf(0L)
+
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -176,6 +181,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         when (intent?.action) {
+            ACTION_OPEN_CURRENT_CONNECTION -> {
+                openCurrentConnectionRequest.value = System.currentTimeMillis()
+            }
             AppShortcuts.ACTION_START_TUNNEL -> startTunnelFromShortcut()
             AppShortcuts.ACTION_STOP_TUNNEL -> TunnelControl.stop(applicationContext)
             AppShortcuts.ACTION_START_TRAFFIC_CAPTURE -> TunnelManager.requestTrafficCapture("start")
@@ -390,6 +398,7 @@ fun MainScreen(
     val unreadErrors by TunnelManager.unreadErrorCount.collectAsStateWithLifecycle()
     val tunnelRunning by TunnelManager.running.collectAsStateWithLifecycle()
     val openAppSettingsRequest by TunnelManager.openAppSettingsRequest.collectAsStateWithLifecycle()
+    val openCurrentConnectionRequest = MainActivity.openCurrentConnectionRequest.value
     val view = LocalView.current
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
@@ -466,6 +475,14 @@ fun MainScreen(
     LaunchedEffect(openAppSettingsRequest) {
         if (openAppSettingsRequest > 0L) {
             selectedTab = 0
+        }
+    }
+
+    LaunchedEffect(openCurrentConnectionRequest) {
+        if (openCurrentConnectionRequest > 0L) {
+            selectedTab = 0
+            settingsPage = 0
+            connectionsManager = false
         }
     }
 

@@ -20,6 +20,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ import java.net.Socket
 
 private const val TUNNEL_NOTIFICATION_CHANNEL_ID = NotificationHelper.TUNNEL_CHANNEL_ID
 private const val TUNNEL_NOTIFICATION_ID = 1
+private const val EXTRA_NOTIFICATION_SESSION = "notification_session"
 
 class TunnelService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -43,7 +45,10 @@ class TunnelService : Service() {
     private var updateJob: Job? = null
     private var accessHeartbeatJob: Job? = null
     private var cardObserverJob: Job? = null
-    private var lastNotificationText: String? = null
+    /** Rebuild only when visible content/state/counters change; chronometer runs in SystemUI. */
+    private var lastNotificationKey: String? = null
+    /** Changes for every manual/restore session so delayed old actions cannot stop a new one. */
+    @Volatile private var notificationSessionToken = 0L
     @Volatile private var cardRuntime = VpnCardRuntime()
     
     // Network Monitoring
@@ -116,7 +121,7 @@ class TunnelService : Service() {
                 VpnCardRuntime(appearance, darkMatterPalette, profileName, connectionMode)
             }.collectLatest { next ->
                 cardRuntime = next
-                lastNotificationText = null
+                lastNotificationKey = null
                 if (TunnelManager.running.value || TunnelManager.isConnecting.value) {
                     updateNotification(buildTunnelNotificationText())
                 }
@@ -126,13 +131,31 @@ class TunnelService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
+            ensureNotificationSession()
             restoreTunnel()
             return START_STICKY
         }
 
+        // A notification action from an earlier foreground session must not
+        // tear down a newly started tunnel. Direct app commands without the
+        // extra remain supported and are intentionally treated as current.
+        if ((intent.action == "STOP" || intent.action == "DEPLOY_CANCEL") &&
+            !isCurrentNotificationAction(intent)
+        ) {
+            // If Android created a fresh service only to deliver a stale
+            // action, do not leave an empty sticky service behind. When a
+            // newer session is active, simply ignore the old action.
+            if (notificationSessionToken == 0L) stopSelfResult(startId)
+            return if (notificationSessionToken == 0L) START_NOT_STICKY else START_STICKY
+        }
+
         when (intent.action) {
             "START", "START_FORCED", "START_SAVED" -> {
-                val notification = createNotification("Запуск...")
+                ensureNotificationSession()
+                val notification = createNotification(
+                    "Запуск...",
+                    phaseOverride = VpnNotificationPhase.PREPARING,
+                )
                 startPersistentForeground(notification)
 
                 val appContext = applicationContext
@@ -301,7 +324,12 @@ class TunnelService : Service() {
             "STOP" -> stopTunnel()
             "SWITCH_MODE" -> switchMode(intent.getStringExtra("connection_mode"))
             "DEPLOY_START" -> {
-                val notification = createNotification("Установка на сервер...", "DEPLOY_CANCEL", "Отменить")
+                ensureNotificationSession()
+                val notification = createNotification(
+                    "Установка на сервер...",
+                    actionName = "DEPLOY_CANCEL",
+                    actionTitle = getString(R.string.notification_action_deploy_cancel),
+                )
                 startPersistentForeground(notification)
                 acquireWakeLock()
             }
@@ -309,11 +337,13 @@ class TunnelService : Service() {
                 DeployManager.writeError("[!] ❌ Установка отменена пользователем")
                 DeployManager.stopDeploy("error: Отменена пользователем")
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                clearNotificationSession()
             }
             "DEPLOY_STOP" -> {
                 if (!TunnelManager.running.value) {
                     stopTunnel()
                 } else {
+                    rotateNotificationSession()
                     updateNotification("Туннель активен")
                 }
             }
@@ -322,7 +352,11 @@ class TunnelService : Service() {
     }
 
     private fun restoreTunnel() {
-        val notification = createNotification("Восстановление соединения...")
+        ensureNotificationSession()
+        val notification = createNotification(
+            "Восстановление соединения...",
+            phaseOverride = VpnNotificationPhase.RESTORING,
+        )
         startPersistentForeground(notification)
         
         val appContext = applicationContext
@@ -444,7 +478,8 @@ class TunnelService : Service() {
         // Учитываем и невалидированный Wi‑Fi: иначе через секунду VALIDATED
         // выглядит как «переход на Wi‑Fi» и стоп по опции убивает ручной старт.
         wasOnWifi = isUnderlyingWifiActive() || isUnderlyingWifiPresent()
-        updateNotification("Подключение...")
+        ensureNotificationSession()
+        updateNotification("Подключение...", phaseOverride = VpnNotificationPhase.CONNECTING)
         acquireWakeLock()
         acquireWifiLock()
 
@@ -521,6 +556,7 @@ class TunnelService : Service() {
         releaseWifiLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(TUNNEL_NOTIFICATION_ID)
+        clearNotificationSession()
         TunnelWidgetProvider.updateWidgetState(applicationContext, false, message)
         QuickToggleTileService.requestTileUpdate(applicationContext)
         AppShortcuts.refreshAsync(applicationContext)
@@ -535,6 +571,7 @@ class TunnelService : Service() {
         releaseWifiLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(TUNNEL_NOTIFICATION_ID)
+        clearNotificationSession()
         TunnelWidgetProvider.updateWidgetState(applicationContext, false, "Ошибка подключения")
         QuickToggleTileService.requestTileUpdate(applicationContext)
         AppShortcuts.refreshAsync(applicationContext)
@@ -563,7 +600,11 @@ class TunnelService : Service() {
                 stopAccessHeartbeat()
                 TunnelManager.stop(force = true)
                 TunnelManager.beginConnecting("Переключаемся на $title…")
-                updateNotification("Переключаемся на $title…")
+                rotateNotificationSession()
+                updateNotification(
+                    "Переключаемся на $title…",
+                    phaseOverride = VpnNotificationPhase.CONNECTING,
+                )
                 onStartCommand(Intent(appContext, TunnelService::class.java).apply { action = "START_SAVED" }, 0, 0)
             }
         }
@@ -582,6 +623,7 @@ class TunnelService : Service() {
         releaseWifiLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(TUNNEL_NOTIFICATION_ID)
+        clearNotificationSession()
         TunnelWidgetProvider.updateWidgetState(applicationContext, false, "Нажмите для подключения")
         QuickToggleTileService.requestTileUpdate(applicationContext)
         AppShortcuts.refreshAsync(applicationContext)
@@ -1066,50 +1108,174 @@ class TunnelService : Service() {
         NotificationHelper.ensureTunnelChannel(this)
     }
 
-    private fun createNotification(text: String, actionName: String = "STOP", actionTitle: String = "Отключить"): Notification {
+    private fun rotateNotificationSession() {
+        notificationSessionToken = SystemClock.elapsedRealtimeNanos().coerceAtLeast(1L)
+        lastNotificationKey = null
+    }
+
+    private fun ensureNotificationSession() {
+        if (notificationSessionToken == 0L) rotateNotificationSession()
+    }
+
+    private fun clearNotificationSession() {
+        notificationSessionToken = 0L
+        lastNotificationKey = null
+    }
+
+    private fun isCurrentNotificationAction(intent: Intent): Boolean {
+        if (!intent.hasExtra(EXTRA_NOTIFICATION_SESSION)) return true
+        val received = intent.getLongExtra(EXTRA_NOTIFICATION_SESSION, 0L)
+        return received != 0L && received == notificationSessionToken
+    }
+
+    private fun titleForNotification(phase: VpnNotificationPhase): String = when (phase) {
+        VpnNotificationPhase.PREPARING -> getString(R.string.notification_title_preparing)
+        VpnNotificationPhase.CONNECTING -> getString(R.string.notification_title_connecting)
+        VpnNotificationPhase.CONNECTED -> getString(R.string.notification_title_connected)
+        VpnNotificationPhase.RESTORING -> getString(R.string.notification_title_restoring)
+        VpnNotificationPhase.DISCONNECTING -> getString(R.string.notification_title_disconnecting)
+        VpnNotificationPhase.ERROR -> getString(R.string.notification_title_error)
+    }
+
+    private fun createNotification(
+        text: String,
+        actionName: String? = null,
+        actionTitle: String? = null,
+        phaseOverride: VpnNotificationPhase? = null,
+    ): Notification {
+        val isDeployment = actionName == "DEPLOY_CANCEL"
+        val phase = phaseOverride ?: VpnNotificationContent.phaseFor(
+            statusText = text,
+            running = TunnelManager.running.value,
+            connecting = TunnelManager.isConnecting.value,
+            reconnecting = TunnelManager.isReconnecting.value,
+        )
+        val profileName = if (isDeployment) {
+            ""
+        } else {
+            VpnNotificationContent.cleanProfileName(cardRuntime.profileName)
+        }
+        val contentText = when {
+            isDeployment -> ""
+            phase == VpnNotificationPhase.ERROR -> VpnNotificationContent.cleanProfileName(text)
+            else -> profileName
+        }
+        val live = TunnelManager.liveStats.value
+        val showTimer = !isDeployment &&
+            phase in setOf(VpnNotificationPhase.CONNECTED, VpnNotificationPhase.RESTORING) &&
+            TunnelManager.connectedSinceMs.value > 0L
+        val sessionStart = if (showTimer) {
+            VpnNotificationContent.wallClockStartMs(TunnelManager.connectedSinceMs.value)
+        } else {
+            0L
+        }
+
         val openIntent = PendingIntent.getActivity(
             this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        
-        val stopIntent = PendingIntent.getService(
-            this, if (actionName == "STOP") 1 else 2,
-            Intent(this, TunnelService::class.java).apply { action = actionName },
+            Intent(this, MainActivity::class.java).apply {
+                action = MainActivity.ACTION_OPEN_CURRENT_CONNECTION
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val card = VpnCardNotification.create(
-            context = this,
-            runtime = cardRuntime,
-            statusText = text,
-            running = TunnelManager.running.value,
-            connectedSinceMs = TunnelManager.connectedSinceMs.value,
-            live = TunnelManager.liveStats.value,
-        )
-        return NotificationCompat.Builder(this, TUNNEL_NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("Shadow Link")
-            .setContentText(text)
+        val resolvedActionName = actionName ?: when (phase) {
+            VpnNotificationPhase.PREPARING,
+            VpnNotificationPhase.CONNECTING,
+            VpnNotificationPhase.CONNECTED,
+            VpnNotificationPhase.RESTORING -> "STOP"
+            VpnNotificationPhase.DISCONNECTING,
+            VpnNotificationPhase.ERROR -> null
+        }
+        val resolvedActionTitle = actionTitle ?: when {
+            resolvedActionName == "DEPLOY_CANCEL" -> getString(R.string.notification_action_deploy_cancel)
+            phase == VpnNotificationPhase.PREPARING || phase == VpnNotificationPhase.CONNECTING ->
+                getString(R.string.notification_action_cancel)
+            else -> getString(R.string.notification_action_disconnect)
+        }
+        val actionPendingIntent = resolvedActionName?.let { name ->
+            ensureNotificationSession()
+            val token = notificationSessionToken
+            val requestCode = ((token xor (token ushr 32)).toInt() and 0x7fffffff)
+                .coerceAtLeast(1)
+            PendingIntent.getService(
+                this,
+                requestCode,
+                Intent(this, TunnelService::class.java).apply {
+                    action = name
+                    putExtra(EXTRA_NOTIFICATION_SESSION, token)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
+
+        val expandedParts = if (!isDeployment &&
+            phase in setOf(VpnNotificationPhase.CONNECTED, VpnNotificationPhase.RESTORING)
+        ) {
+            buildList {
+                if (profileName.isNotBlank()) add(profileName)
+                if (VpnNotificationContent.hasTraffic(live)) {
+                    add(
+                        getString(
+                            R.string.notification_stats,
+                            VpnNotificationContent.formatBytes(live.rxBytes),
+                            VpnNotificationContent.formatBytes(live.txBytes),
+                        )
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        val builder = NotificationCompat.Builder(this, TUNNEL_NOTIFICATION_CHANNEL_ID)
+            .setContentTitle(if (isDeployment) text else titleForNotification(phase))
             .setSmallIcon(R.drawable.ic_stat_connected)
             .setOngoing(true)
             .setLocalOnly(true)
             .setContentIntent(openIntent)
-            .addAction(R.drawable.ic_stop, actionTitle, stopIntent)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFAULT)
-            // ВАЖНО: Делаем уведомление публичным (видимым на локскрине)
+            // Preserve the existing lock-screen privacy policy and channel behavior.
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            // Категория SERVICE помогает системе понять важность
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setShowWhen(true)
-            .setUsesChronometer(false)
-            .setWhen(System.currentTimeMillis())
+            .setShowWhen(showTimer)
+            .setUsesChronometer(showTimer)
+            .setWhen(sessionStart)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setCustomContentView(card)
-            .setCustomBigContentView(card)
-            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-            .build()
+
+        // The standard template owns text metrics, line height, icon placement,
+        // radii and padding. No RemoteViews/custom background is supplied.
+        if (contentText.isNotBlank()) {
+            builder.setContentText(contentText)
+        }
+        if (actionPendingIntent != null) {
+            builder.addAction(R.drawable.ic_stop, resolvedActionTitle, actionPendingIntent)
+        }
+        if (expandedParts.isNotEmpty()) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(expandedParts.joinToString("\n")))
+        }
+        return builder.build()
+    }
+
+    private fun notificationKey(text: String, phaseOverride: VpnNotificationPhase?): String {
+        val phase = phaseOverride ?: VpnNotificationContent.phaseFor(
+            statusText = text,
+            running = TunnelManager.running.value,
+            connecting = TunnelManager.isConnecting.value,
+            reconnecting = TunnelManager.isReconnecting.value,
+        )
+        val profile = VpnNotificationContent.cleanProfileName(cardRuntime.profileName)
+        val live = TunnelManager.liveStats.value
+        return listOf(
+            text,
+            phase.name,
+            profile,
+            TunnelManager.connectedSinceMs.value,
+            live.rxBytes,
+            live.txBytes,
+            notificationSessionToken,
+        ).joinToString("|")
     }
 
     private fun startPersistentForeground(notification: Notification) {
@@ -1120,16 +1286,32 @@ class TunnelService : Service() {
         }
     }
 
-    private fun updateNotification(text: String) {
-        if (lastNotificationText == text) return
-        lastNotificationText = text
-        val notification = createNotification(text)
-        // Обновляем через startForeground — так надёжнее на Android 13+ и китайских прошивках.
+    private fun updateNotification(
+        text: String,
+        phaseOverride: VpnNotificationPhase? = null,
+    ) {
+        ensureNotificationSession()
+        val key = notificationKey(text, phaseOverride)
+        if (lastNotificationKey == key) return
+        lastNotificationKey = key
+        val notification = createNotification(text, phaseOverride = phaseOverride)
+        // Update the same foreground ID; SystemUI's chronometer keeps ticking
+        // without an Android-side rebuild every second.
         startPersistentForeground(notification)
         TunnelWidgetProvider.updateWidgetState(applicationContext, TunnelManager.running.value, text)
         QuickToggleTileService.requestTileUpdate(applicationContext)
         AppShortcuts.refreshAsync(applicationContext)
     }
+
+    /*
+     * The old implementation used to build a custom RemoteViews card here.
+     * It intentionally remains absent: Samsung SystemUI clipped its second
+     * line because DecoratedCustomViewStyle measured the fixed-height card as
+     * a single-row notification.
+     */
+    /*
+    private fun createNotificationLegacy(...) = ...
+    */
 
     override fun onDestroy() {
         networkRecoveryJob?.cancel()

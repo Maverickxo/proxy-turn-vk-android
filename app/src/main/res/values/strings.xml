@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="notification_title_preparing">Подготовка VPN</string>
+    <string name="notification_title_connecting">Подключение VPN</string>
+    <string name="notification_title_connected">VPN подключён</string>
+    <string name="notification_title_restoring">Восстановление связи</string>
+    <string name="notification_title_disconnecting">Отключение VPN</string>
+    <string name="notification_title_error">VPN недоступен</string>
+    <string name="notification_stats">Получено %1$s · Отправлено %2$s</string>
+    <string name="notification_action_disconnect">Отключить</string>
+    <string name="notification_action_cancel">Отмена</string>
+    <string name="notification_action_deploy_cancel">Отменить</string>
     <string name="shortcut_start_short">Подключить</string>
     <string name="shortcut_start_long">Подключить Shadow Link</string>
     <string name="shortcut_stop_short">Отключить</string>

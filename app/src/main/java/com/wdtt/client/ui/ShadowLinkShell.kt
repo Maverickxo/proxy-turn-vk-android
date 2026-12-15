@@ -126,6 +126,7 @@ import com.wdtt.client.ServerVKClient
 import com.wdtt.client.ServerVKConnection
 import com.wdtt.client.VKCreatedRoomSync
 import com.wdtt.client.VKLocalRoomArchive
+import com.wdtt.client.VkRoomPool
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.ProfileSyncCoordinator
 import kotlinx.coroutines.delay
@@ -999,13 +1000,11 @@ private fun ShadowAccessSourceScreen(
 ) {
     BackHandler(onBack = onBack)
     val globalHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
-    val personalCount = profile.personalVkHashes.split(Regex("[,;\\s]+"))
-        .count { it.isNotBlank() }
-    val profileCount = profile.vkHashes.split(Regex("[,;\\s]+"))
-        .count { it.isNotBlank() }
-    val globalCount = globalHashes.split(Regex("[,;\\s]+"))
-        .count { it.isNotBlank() }
+    val personalCount = VkRoomPool.parse(profile.personalVkHashes).size
+    val profileCount = VkRoomPool.parse(profile.vkHashes).size
+    val globalCount = VkRoomPool.parse(globalHashes).size
     val serverCount = profile.serverVK.hashList().size
+    val serverLimit = profile.serverVK.effectiveRoomPoolLimit()
 
     ShadowLinkDetailFrame("Источник доступа", onBack) {
         Column(
@@ -1030,7 +1029,7 @@ private fun ShadowAccessSourceScreen(
             SLCard {
                 SLMenuRow(
                     "Личный VK",
-                    "Сохранено личных ссылок: $personalCount из 4",
+                    "Сохранено личных ссылок: $personalCount из ${VkRoomPool.MAX}",
                     Icons.Outlined.VpnKey,
                     showChevron = true,
                     onClick = onOpenPersonal,
@@ -1039,8 +1038,8 @@ private fun ShadowAccessSourceScreen(
                 SLMenuRow(
                     "VK сервера",
                     when {
-                        profile.vkHashSource == VKHashSource.SERVER -> "Назначен для подключения · $serverCount из 4"
-                        serverCount > 0 -> "Сохранено для устройства: $serverCount из 4"
+                        profile.vkHashSource == VKHashSource.SERVER -> "Назначен для подключения · $serverCount из $serverLimit"
+                        serverCount > 0 -> "Сохранено для устройства: $serverCount из $serverLimit"
                         else -> "Набор устройства ещё не создан"
                     },
                     Icons.Outlined.Storage,
@@ -1304,8 +1303,7 @@ private fun ShadowPersonalVkScreen(
         )
     }
     var policyLoading by remember(profile.id) { androidx.compose.runtime.mutableStateOf(false) }
-    val personalHashList = personalHashes.split(Regex("[,\\s\\n]+"), limit = 4)
-        .map { it.trim() }.filter { it.isNotEmpty() }
+    val personalHashList = VkRoomPool.parse(personalHashes)
     var personalResults by remember(profile.id) { androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap()) }
     var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
@@ -1356,7 +1354,7 @@ private fun ShadowPersonalVkScreen(
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
                         Text(
                             if (personalHashList.isEmpty()) "Личные ссылки ещё не созданы"
-                            else "Личных ссылок: ${personalHashList.size} из 4",
+                            else "Личных ссылок: ${personalHashList.size} из ${VkRoomPool.MAX}",
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
@@ -1413,7 +1411,7 @@ private fun ShadowPersonalVkScreen(
                     policyLoading -> "Проверяем выбор…"
                     busy -> "Выполняется…"
                     !loggedIn -> "Войти в VK и создать личные ссылки"
-                    personalHashList.size < 4 -> "Создать недостающие личные ссылки"
+                    personalHashList.size < VkRoomPool.MAX -> "Создать недостающие личные ссылки"
                     else -> "Пересоздать личные ссылки"
                 },
                 enabled = !policyLoading && !busy,
@@ -1432,15 +1430,15 @@ private fun ShadowPersonalVkScreen(
                             // an anonymous flow or by another VK account. Replace the
                             // whole profile-owned set. A later repair of an incomplete
                             // set only creates the missing links.
-                            val replaceAll = !hadVkSession || personalHashList.size >= 4
-                            val count = if (replaceAll) 4 else 4 - personalHashList.size
+                            val replaceAll = !hadVkSession || personalHashList.size >= VkRoomPool.MAX
+                            val count = if (replaceAll) VkRoomPool.MAX else VkRoomPool.MAX - personalHashList.size
                             val created = VkCallHashGenerator.generateHashes(context, count).getOrThrow()
                             val updated = if (replaceAll) {
-                                created.distinct().take(4)
+                                created.distinct().take(VkRoomPool.MAX)
                             } else {
-                                (personalHashList + created).distinct().take(4)
+                                (personalHashList + created).distinct().take(VkRoomPool.MAX)
                             }
-                            check(updated.size == 4) { "VK создал не все четыре ссылки" }
+                            check(updated.size == VkRoomPool.MAX) { "VK создал не все личные ссылки" }
                             val newPersonalHashes = updated.joinToString(",")
                             val latest = profilesStore.getProfileOnce(profile.id) ?: profile
                             val keepManagedSource = managedSource && latest.vkHashSource in setOf(
@@ -1628,6 +1626,7 @@ private fun ShadowServerVkScreen(
     var confirmReplace by remember { androidx.compose.runtime.mutableStateOf(false) }
     var confirmNewAttempt by remember { androidx.compose.runtime.mutableStateOf(false) }
     val hashes = saved.hashList()
+    val poolLimit = saved.effectiveRoomPoolLimit()
     val hasPending = saved.pendingRequest.isNotBlank()
     val serverPolicyAllowed = profile.vkHashSource == VKHashSource.SERVER ||
         profile.vkHashSource == VKHashSource.UNSPECIFIED
@@ -1718,7 +1717,8 @@ private fun ShadowServerVkScreen(
                     ""
                 } else {
                     val reply = ServerVKClient.request(connection, operation, requestId)
-                    check(reply.hashes.isNotEmpty() && reply.hashes.size <= 4) { "Сервер вернул неверный набор хешей" }
+                    val replyLimit = VkRoomPool.effectiveLimit(reply.roomPoolLimit ?: poolLimit)
+                    check(reply.hashes.isNotEmpty() && reply.hashes.size <= replyLimit) { "Сервер вернул неверный набор хешей" }
                     val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено")
                     check(latest.password == profile.password && latest.serverVK.pendingRequest == requestId) {
                         "Настройки подключения изменились; ответ не применён"
@@ -1731,13 +1731,14 @@ private fun ShadowServerVkScreen(
                         pendingRequest = "",
                         pendingOperation = "",
                         pendingEndpoint = "",
+                        roomPoolLimit = reply.roomPoolLimit ?: saved.roomPoolLimit,
                     )
                     profilesStore.saveProfile(latest.copy(serverVK = updated))
                     serverHashResults = emptyMap()
-                    if (reply.hashes.size == 4) {
-                        "Набор из 4 хешей ${if (operation == "replace") "обновлён" else "готов"}. Он будет использован при следующем подключении."
+                    if (reply.hashes.size == replyLimit) {
+                        "Набор из ${replyLimit} хешей ${if (operation == "replace") "обновлён" else "готов"}. Он будет использован при следующем подключении."
                     } else {
-                        "Сохранено ${reply.hashes.size} из 4. Нажмите «Дополнить до 4 хешей»."
+                        "Сохранено ${reply.hashes.size} из $replyLimit. Нажмите «Дополнить до $replyLimit хешей»."
                     }
                 }
             }.onSuccess { message = it }.onFailure { error ->
@@ -1757,7 +1758,7 @@ private fun ShadowServerVkScreen(
             SLCard {
                 Text("Cookies VK остаются на сервере", fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Этот телефон получает собственные 4 хеша и временные TURN-данные. Вход пользователя в VK не требуется.",
+                    "Этот телефон получает собственные хеши (до $poolLimit) и временные TURN-данные. Вход пользователя в VK не требуется.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -1791,7 +1792,7 @@ private fun ShadowServerVkScreen(
                     Text(
                         when {
                             !serverPolicyAllowed -> "Не используется: администратор выбрал другой источник"
-                            hashes.size == 4 -> "Используется автоматически при подключении"
+                            hashes.size == poolLimit -> "Используется автоматически при подключении"
                             else -> "Набор будет получен автоматически при подключении"
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1799,7 +1800,7 @@ private fun ShadowServerVkScreen(
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("Сохранено хешей: ${hashes.size} из 4", modifier = Modifier.padding(vertical = 8.dp))
+                Text("Сохранено хешей: ${hashes.size} из $poolLimit", modifier = Modifier.padding(vertical = 8.dp))
                 hashes.forEachIndexed { index, hash ->
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Column(
@@ -1848,14 +1849,14 @@ private fun ShadowServerVkScreen(
             SLPrimaryButton(
                 title = when {
                     busy -> "Связываемся с сервером…"
-                    hashes.size == 4 -> "Пересоздать мои хеши"
-                    hashes.isNotEmpty() -> "Дополнить до 4 хешей"
+                    hashes.size == poolLimit -> "Пересоздать мои хеши"
+                    hashes.isNotEmpty() -> "Дополнить до $poolLimit хешей"
                     else -> "Создать мои хеши"
                 },
                 enabled = !busy,
                 onClick = {
                     when {
-                        hashes.size == 4 -> confirmReplace = true
+                        hashes.size == poolLimit -> confirmReplace = true
                         hasPending -> confirmNewAttempt = true
                         else -> runOperation("create")
                     }
@@ -1866,7 +1867,7 @@ private fun ShadowServerVkScreen(
                 enabled = !busy && hashes.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
-            ) { Text(if (checkingServerHashes) "Проверяем…" else "Проверить все ${hashes.size} из 4") }
+            ) { Text(if (checkingServerHashes) "Проверяем…" else "Проверить все ${hashes.size} из $poolLimit") }
             if (hasPending) {
                 androidx.compose.material3.OutlinedButton(
                     onClick = { runOperation(saved.pendingOperation.ifBlank { "create" }, retry = true) },
@@ -1902,9 +1903,9 @@ private fun ShadowServerVkScreen(
         SLConfirmationDialog(
             title = "Пересоздать хеши этого телефона?",
             message = if (hasPending) {
-                "Есть незавершённая предыдущая операция. Сервер создаст отдельный набор из 4 новых хешей; старый набор сохранится до успешного ответа. Работающий VPN не отключится."
+                "Есть незавершённая предыдущая операция. Сервер создаст отдельный набор из $poolLimit новых хешей; старый набор сохранится до успешного ответа. Работающий VPN не отключится."
             } else {
-                "Сервер создаст 4 новых хеша. Старый набор сохранится до успешной проверки всех четырёх. Работающий VPN не отключится."
+                "Сервер создаст $poolLimit новых хешей. Старый набор сохранится до успешной проверки всего набора. Работающий VPN не отключится."
             },
             confirmTitle = "Пересоздать",
             onDismiss = { confirmReplace = false },

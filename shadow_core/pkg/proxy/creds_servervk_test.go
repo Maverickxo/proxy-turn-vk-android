@@ -93,6 +93,22 @@ func TestServerVKRejectsUnsafeConfiguration(t *testing.T) {
 	}
 }
 
+func TestServerVKAcceptsTenRoomsAndRejectsAnEleventh(t *testing.T) {
+	t.Cleanup(func() { SetVKCookieAuth(false, "", nil) })
+	c := brokerConfig()
+	c.Hashes = make([]string, serverVKMaxRooms)
+	for i := range c.Hashes {
+		c.Hashes[i] = "room_hash_" + string(rune('a'+i))
+	}
+	if err := SetServerVK(c); err != nil {
+		t.Fatalf("ten-room server configuration rejected: %v", err)
+	}
+	c.Hashes = append(c.Hashes, "room_hash_extra")
+	if err := SetServerVK(c); err == nil {
+		t.Fatal("eleven-room server configuration accepted")
+	}
+}
+
 func TestServerVKTransientFailureUsesOnlyVerifiedCache(t *testing.T) {
 	old := serverVKHTTPClient
 	t.Cleanup(func() { serverVKHTTPClient = old })

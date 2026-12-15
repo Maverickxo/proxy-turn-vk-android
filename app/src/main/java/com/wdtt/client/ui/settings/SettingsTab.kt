@@ -93,6 +93,7 @@ import androidx.compose.ui.draw.scale
 import com.wdtt.client.NotificationHelper
 import com.wdtt.client.isNewerVersion
 import com.wdtt.client.stripVkUrlStatic
+import com.wdtt.client.VkRoomPool
 
 private const val WORKERS_PER_GROUP = 9
 
@@ -650,7 +651,7 @@ fun SettingsTabContent(
     }
 
     if (showHashesDialog) {
-        val activeParts = currentHashesRaw.split(Regex("[,\\s\\n]+")).filter { it.isNotEmpty() }
+        val activeParts = VkRoomPool.parse(currentHashesRaw)
         val captchaModeForCheck by settingsStore.captchaMode.collectAsStateWithLifecycle(initialValue = "auto")
         val goDnsArgForCheck = remember(goDnsPreset, goDnsCustomInput, goDnsDohCustomInput) {
             when (SettingsStore.normalizeGoDnsPreset(goDnsPreset)) {
@@ -672,19 +673,30 @@ fun SettingsTabContent(
             hash4 = activeParts.getOrElse(3) { "" },
             hash5 = activeParts.getOrElse(4) { "" },
             hash6 = activeParts.getOrElse(5) { "" },
+            hash7 = activeParts.getOrElse(6) { "" },
+            hash8 = activeParts.getOrElse(7) { "" },
+            hash9 = activeParts.getOrElse(8) { "" },
+            hash10 = activeParts.getOrElse(9) { "" },
             captchaMode = captchaModeForCheck,
             vkAnonPath = vkAnonPath,
             goDnsArg = goDnsArgForCheck,
             authorizationMode = profiles.firstOrNull { it.id == currentProfileId }?.vkAuthorizationMode
                 ?: if (vkAccountAuth) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.ANONYMOUS,
-            onSave = { h1, h2, h3, h4, h5, h6 ->
+            onSave = { h1, h2, h3, h4, h5, h6, h7, h8, h9, h10 ->
                 val cleaned1 = stripVkUrlStatic(h1)
                 val cleaned2 = stripVkUrlStatic(h2)
                 val cleaned3 = stripVkUrlStatic(h3)
                 val cleaned4 = stripVkUrlStatic(h4)
                 val cleaned5 = stripVkUrlStatic(h5)
                 val cleaned6 = stripVkUrlStatic(h6)
-                val combined = normalizeHashes(cleaned1, cleaned2, cleaned3, cleaned4, cleaned5, cleaned6)
+                val cleaned7 = stripVkUrlStatic(h7)
+                val cleaned8 = stripVkUrlStatic(h8)
+                val cleaned9 = stripVkUrlStatic(h9)
+                val cleaned10 = stripVkUrlStatic(h10)
+                val combined = normalizeHashes(
+                    cleaned1, cleaned2, cleaned3, cleaned4, cleaned5,
+                    cleaned6, cleaned7, cleaned8, cleaned9, cleaned10,
+                )
                 
                 scope.launch {
                     val currentProfileIdStr = settingsStore.currentProfileId.first()
@@ -2587,11 +2599,15 @@ fun HashesDialog(
     hash4: String,
     hash5: String = "",
     hash6: String = "",
+    hash7: String = "",
+    hash8: String = "",
+    hash9: String = "",
+    hash10: String = "",
     captchaMode: String = "auto",
     vkAnonPath: String = "vkcalls",
     goDnsArg: String = "yandex",
     authorizationMode: VKAuthorizationMode = VKAuthorizationMode.AUTOMATIC,
-    onSave: (String, String, String, String, String, String) -> Unit,
+    onSave: (String, String, String, String, String, String, String, String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2602,14 +2618,18 @@ fun HashesDialog(
     var h4 by remember { mutableStateOf(hash4) }
     var h5 by remember { mutableStateOf(hash5) }
     var h6 by remember { mutableStateOf(hash6) }
+    var h7 by remember { mutableStateOf(hash7) }
+    var h8 by remember { mutableStateOf(hash8) }
+    var h9 by remember { mutableStateOf(hash9) }
+    var h10 by remember { mutableStateOf(hash10) }
     var isChecking by remember { mutableStateOf(false) }
     var isGenerating by remember { mutableStateOf(false) }
     var checkJob by remember { mutableStateOf<Job?>(null) }
     var checkResults by remember { mutableStateOf<Map<Int, com.wdtt.client.HashCheckResult>>(emptyMap()) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val currentHashes = remember(h1, h2, h3, h4, h5, h6) {
-        listOf(h1, h2, h3, h4, h5, h6).map { stripVkUrlStatic(it) }
+    val currentHashes = remember(h1, h2, h3, h4, h5, h6, h7, h8, h9, h10) {
+        listOf(h1, h2, h3, h4, h5, h6, h7, h8, h9, h10).map { stripVkUrlStatic(it) }
     }
     val filledHashes = remember(currentHashes) {
         currentHashes.filter { it.isNotBlank() }
@@ -2652,7 +2672,7 @@ fun HashesDialog(
                 }
                 result.fold(
                     onSuccess = { newHashes ->
-                        val slots = mutableListOf(h1, h2, h3, h4, h5, h6)
+                        val slots = mutableListOf(h1, h2, h3, h4, h5, h6, h7, h8, h9, h10)
                         newHashes.forEach { hash ->
                             val idx = slots.indexOfFirst { it.isBlank() }
                             if (idx >= 0) slots[idx] = hash
@@ -2663,6 +2683,10 @@ fun HashesDialog(
                         h4 = slots[3]
                         h5 = slots[4]
                         h6 = slots[5]
+                        h7 = slots[6]
+                        h8 = slots[7]
+                        h9 = slots[8]
+                        h10 = slots[9]
                         Toast.makeText(
                             context,
                             "Создано хешей: ${newHashes.size}",
@@ -2905,7 +2929,11 @@ fun HashesDialog(
                         Triple("3", h3) { v: String -> h3 = v },
                         Triple("4", h4) { v: String -> h4 = v },
                         Triple("5", h5) { v: String -> h5 = v },
-                        Triple("6", h6) { v: String -> h6 = v }
+                        Triple("6", h6) { v: String -> h6 = v },
+                        Triple("7", h7) { v: String -> h7 = v },
+                        Triple("8", h8) { v: String -> h8 = v },
+                        Triple("9", h9) { v: String -> h9 = v },
+                        Triple("10", h10) { v: String -> h10 = v }
                     ).take(SettingsStore.MAX_VK_HASHES).forEachIndexed { idx, (label, value, onChange) ->
                         HashSlotCard(
                             slot = idx + 1,
@@ -2968,7 +2996,7 @@ fun HashesDialog(
                     Button(
                         onClick = {
                             cancelHashCheck(updateUi = false)
-                            onSave(h1, h2, h3, h4, h5, h6)
+                            onSave(h1, h2, h3, h4, h5, h6, h7, h8, h9, h10)
                         },
                         modifier = Modifier.weight(1f).height(44.dp),
                         shape = RoundedCornerShape(12.dp),

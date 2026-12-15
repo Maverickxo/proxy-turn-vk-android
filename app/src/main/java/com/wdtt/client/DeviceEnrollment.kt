@@ -556,8 +556,18 @@ internal object DeviceEnrollmentClient {
             VKHashSource.PERSONAL -> bundle.personalHashes
             else -> emptyList()
         }
-        if (source == VKHashSource.CATALOG && hashes.size !in 1..4) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        // The enrollment QR/bundle payload remains legacy-limited to four
+        // personal/provided rooms. A broker that explicitly advertises the
+        // room-pool capability may return up to ten catalog/assigned rooms.
+        // Never infer the larger contract from a legacy reply.
+        val poolLimit = VkRoomPool.effectiveLimit(reply.roomPoolLimit ?: 0)
+        if (source == VKHashSource.CATALOG && hashes.size !in 1..poolLimit) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        }
         val serverHashes = reply.assignedHashes.takeIf { source == VKHashSource.SERVER }.orEmpty()
+        if (source == VKHashSource.SERVER && (serverHashes.isEmpty() || serverHashes.size > poolLimit)) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        }
         return ConnectionProfile(
             id = existing?.id ?: UUID.randomUUID().toString(), name = link.name, peer = link.peer,
             vkHashes = hashes.joinToString(","), workersPerHash = link.workers,
@@ -568,11 +578,12 @@ internal object DeviceEnrollmentClient {
             vkAuthorizationMode = if (source == VKHashSource.CATALOG || source == VKHashSource.PERSONAL) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.AUTOMATIC,
             vkHashSource = source, personalVkHashes = bundle.personalHashes.joinToString(","),
             serverVK = ServerVKSettings(
-                endpoint = link.brokerUrl, enabled = source == VKHashSource.SERVER && serverHashes.size == 4,
+                endpoint = link.brokerUrl, enabled = source == VKHashSource.SERVER && serverHashes.isNotEmpty(),
                 hashes = serverHashes.joinToString(","), deviceId = deviceId,
                 catalogHashes = hashes.takeIf { source == VKHashSource.CATALOG }.orEmpty().joinToString(","),
                 assignmentId = reply.assignmentId, managedSource = source.storedValue,
                 clientProtocol = reply.clientProtocol, bootstrapVersion = reply.bootstrapVersion,
+                roomPoolLimit = reply.roomPoolLimit ?: 0,
                 lastSyncAt = System.currentTimeMillis(),
             ),
         )

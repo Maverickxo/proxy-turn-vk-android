@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,10 @@ type ServerVKCachedTURN struct {
 var serverVK atomic.Pointer[ServerVKConfig]
 var serverVKHTTPClient = &http.Client{Timeout: 35 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+const serverVKMaxRooms = 10
+
+var serverVKHashPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,512}$`)
+
 // SetServerVK is configured at tunnel startup. Broker errors never fall back
 // to personal cookies or anonymous VK.
 func SetServerVK(c *ServerVKConfig) error {
@@ -46,8 +51,18 @@ func SetServerVK(c *ServerVKConfig) error {
 		return nil
 	}
 	u, err := url.Parse(c.URL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/v1/vk" || c.Password == "" || len(c.Hashes) == 0 || len(c.Hashes) > 4 {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/v1/vk" || c.Password == "" || len(c.Hashes) == 0 || len(c.Hashes) > serverVKMaxRooms {
 		return errors.New("invalid server VK configuration")
+	}
+	seen := make(map[string]struct{}, len(c.Hashes))
+	for _, hash := range c.Hashes {
+		if !serverVKHashPattern.MatchString(hash) {
+			return errors.New("invalid server VK hash")
+		}
+		if _, ok := seen[hash]; ok {
+			return errors.New("duplicate server VK hash")
+		}
+		seen[hash] = struct{}{}
 	}
 	if _, err = uuid.Parse(c.DeviceID); err != nil {
 		return errors.New("invalid server VK device")

@@ -26,6 +26,24 @@ class ServerVkClientTest {
     }
 
     @Test
+    fun parsesTenRoomCapabilityWithoutTruncation() {
+        val hashes = (1..10).joinToString(",") { "\"hash%04d\"".format(it) }
+        val reply = ServerVKClient.parseReply(
+            """{"ok":true,"roomPoolLimit":10,"hashes":[$hashes],"catalogHashes":[$hashes]}"""
+        )
+
+        assertEquals(10, reply.hashes.size)
+        assertEquals(10, reply.catalogHashes.size)
+        assertEquals(10, reply.roomPoolLimit)
+    }
+
+    @Test(expected = ServerVKFailure::class)
+    fun rejectsAnEleventhRoomInsteadOfTruncating() {
+        val hashes = (1..11).joinToString(",") { "\"hash%04d\"".format(it) }
+        ServerVKClient.parseReply("""{"ok":true,"roomPoolLimit":10,"hashes":[$hashes]}""")
+    }
+
+    @Test
     fun parsesAuthoritativeServerSource() {
         val reply = ServerVKClient.parseReply("""{"ok":true,"vkSource":"server"}""")
 
@@ -90,5 +108,21 @@ class ServerVkClientTest {
         )
 
         assertEquals(source, ServerVKSettings.fromJson(source.toJson()))
+    }
+
+    @Test
+    fun settingsJsonRoundTripsTenRoomsAndCapability() {
+        val hashes = (1..10).joinToString(",") { "hash%04d".format(it) }
+        val source = ServerVKSettings(
+            endpoint = "https://vpn.example:8443/v1/vk",
+            enabled = true,
+            hashes = hashes,
+            deviceId = "11111111-1111-4111-8111-111111111111",
+            roomPoolLimit = 10,
+        )
+
+        val restored = ServerVKSettings.fromJson(source.toJson())
+        assertEquals(source, restored)
+        assertEquals(10, restored.hashList().size)
     }
 }

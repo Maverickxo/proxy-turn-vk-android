@@ -33,12 +33,16 @@ data class ServerVKSettings(
     val deniedCode: String = "",
     val deniedMessage: String = "",
     val deniedAt: Long = 0L,
+    /** Broker-advertised room-pool capability; 0 means an older/unknown broker. */
+    val roomPoolLimit: Int = 0,
 ) {
     fun hashList(): List<String> = hashes.split(Regex("[,\\s\\n]+"))
-        .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
+        .map { stripVkUrlStatic(it) }.map(String::trim).filter(String::isNotEmpty).distinct()
 
     fun catalogHashList(): List<String> = catalogHashes.split(Regex("[,\\s\\n]+"))
-        .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
+        .map { stripVkUrlStatic(it) }.map(String::trim).filter(String::isNotEmpty).distinct()
+
+    fun effectiveRoomPoolLimit(): Int = VkRoomPool.effectiveLimit(roomPoolLimit)
 
     fun toJson(): String = JSONObject().apply {
         put("endpoint", endpoint)
@@ -60,6 +64,7 @@ data class ServerVKSettings(
         put("deniedCode", deniedCode)
         put("deniedMessage", deniedMessage)
         put("deniedAt", deniedAt)
+        if (roomPoolLimit > 0) put("roomPoolLimit", roomPoolLimit)
     }.toString()
 
     companion object {
@@ -67,18 +72,10 @@ data class ServerVKSettings(
             if (raw.isNullOrBlank()) return ServerVKSettings()
             return runCatching {
                 val value = JSONObject(raw)
-                val hashes = buildList {
-                    val array = value.optJSONArray("hashes") ?: JSONArray()
-                    for (index in 0 until minOf(array.length(), 4)) {
-                        array.optString(index).trim().takeIf(String::isNotEmpty)?.let(::add)
-                    }
-                }.distinct().joinToString(",")
-                val catalogHashes = buildList {
-                    val array = value.optJSONArray("catalogHashes") ?: JSONArray()
-                    for (index in 0 until minOf(array.length(), 4)) {
-                        array.optString(index).trim().takeIf(String::isNotEmpty)?.let(::add)
-                    }
-                }.distinct().joinToString(",")
+                val hashes = VkRoomPool.parseJson(value.optJSONArray("hashes")).joinToString(",")
+                val catalogHashes = VkRoomPool.parseJson(value.optJSONArray("catalogHashes")).joinToString(",")
+                val roomPoolLimit = value.optInt("roomPoolLimit", 0)
+                    .takeIf { it in 1..VkRoomPool.MAX } ?: 0
                 ServerVKSettings(
                     endpoint = value.optString("endpoint"),
                     enabled = value.optBoolean("enabled") && hashes.isNotBlank(),
@@ -99,6 +96,7 @@ data class ServerVKSettings(
                     deniedCode = value.optString("deniedCode"),
                     deniedMessage = value.optString("deniedMessage"),
                     deniedAt = value.optLong("deniedAt"),
+                    roomPoolLimit = roomPoolLimit,
                 )
             }.getOrDefault(ServerVKSettings())
         }
@@ -164,6 +162,7 @@ data class ServerVKReply(
     val syncPayload: String = "",
     val syncSchema: Int? = null,
     val syncSupportedSchema: Int? = null,
+    val roomPoolLimit: Int? = null,
 )
 
 class ServerVKFailure(
@@ -175,7 +174,7 @@ class ServerVKFailure(
 ) : IllegalStateException(messageFor(code, stage, completed, retryable)) {
     companion object {
         private fun messageFor(code: String, stage: String, completed: Int, retryable: Boolean): String {
-            val progress = if (completed > 0) " Подтверждено хешей: ${completed.coerceIn(0, 4)} из 4." else ""
+            val progress = if (completed > 0) " Подтверждено хешей: ${completed.coerceIn(0, VkRoomPool.MAX)}." else ""
             val continuation = if (retryable) " Повторите это же действие: сервер продолжит сохранённый запрос без создания дублей." else ""
             return when (code) {
             "server_vk_session_expired" -> if (stage == "create") {
@@ -302,6 +301,10 @@ object ServerVKClient {
             // Capability lives in a header because legacy brokers reject
             // unknown JSON fields with DisallowUnknownFields.
             setRequestProperty("X-ShadowLink-Sync-Schema", "2")
+            // Room-pool capability is also a header. Brokers that predate the
+            // capability ignore it and continue returning the legacy four-room
+            // set; no new JSON key is sent to their strict decoder.
+            setRequestProperty("X-ShadowLink-Room-Pool", VkRoomPool.CAPABILITY_HEADER_VALUE)
             // Broker authentication is profile-password/device based. Never
             // let a process-wide CookieHandler attach the user's VK session.
             setRequestProperty("Cookie", "")
@@ -339,14 +342,10 @@ object ServerVKClient {
 
     internal fun parseReply(raw: String): ServerVKReply {
         val value = runCatching { JSONObject(raw) }.getOrElse { throw ServerVKFailure("invalid_reply") }
-        fun hashes(name: String): List<String> = buildList {
-            val array = value.optJSONArray(name) ?: JSONArray()
-            require(array.length() <= 4) { "too many hashes" }
-            for (index in 0 until array.length()) add(array.getString(index).trim())
-        }.also { parsed ->
-            if (parsed.size != parsed.distinct().size || parsed.any { !hashPattern.matches(it) }) {
-                throw ServerVKFailure("invalid_reply")
-            }
+        fun hashes(name: String): List<String> = try {
+            VkRoomPool.parseJson(value.optJSONArray(name))
+        } catch (_: IllegalArgumentException) {
+            throw ServerVKFailure("invalid_reply")
         }
         val currentHashes = hashes("hashes")
         val catalogHashes = hashes("catalogHashes")
@@ -388,7 +387,7 @@ object ServerVKClient {
             catalogUploadSupported = value.optBoolean("catalogUploadSupported"),
             minimumReadySupported = value.optBoolean("minimumReadySupported"),
             stage = value.optString("stage"),
-            completed = value.optInt("completed").coerceIn(0, 4),
+            completed = value.optInt("completed").coerceIn(0, VkRoomPool.MAX),
             retryable = value.optBoolean("retryable"),
             bootstrapVersion = value.optInt("bootstrapVersion"),
             clientProtocol = value.optInt("clientProtocol"),
@@ -403,11 +402,12 @@ object ServerVKClient {
             syncPayload = syncPayload,
             syncSchema = syncSchema,
             syncSupportedSchema = syncSupportedSchema,
+            roomPoolLimit = value.optInt("roomPoolLimit").takeIf { it in 1..VkRoomPool.MAX },
         )
     }
 
     fun validSingleReplacement(old: List<String>, new: List<String>, target: String): Boolean {
-        if (old.size !in 1..4 || new.size != old.size || new.distinct().size != new.size) return false
+        if (old.size !in 1..VkRoomPool.MAX || new.size != old.size || new.distinct().size != new.size) return false
         val index = old.indexOf(target)
         if (index < 0 || old.contains(new[index]) || new.any { !hashPattern.matches(it) }) return false
         return old.indices.all { it == index || old[it] == new[it] }

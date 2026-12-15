@@ -40,11 +40,12 @@ class SettingsStore(context: Context) {
         const val VK_ACCOUNT_MAX_WORKERS = 4
         /** Потоков в одной группе Go-клиента (workersPerGroup). */
         const val WORKERS_PER_VK_GROUP = 9
-        const val MAX_VK_HASHES = 6
+        /** Local modern room-pool limit. Legacy QR/guest exports keep four. */
+        const val MAX_VK_HASHES = 10
         /** Потолок потоков Go-клиента (go_client/main.go, maxWorkers). */
         const val MAX_TOTAL_WORKERS = 162
 
-        /** Макс. потоков: 27 на каждый хеш (1→27, 2→54 … 6→162). */
+        /** Макс. потоков: 27 на каждый хеш, capped at the core's 162 workers. */
         fun maxAnonymousWorkers(hashCount: Int): Int {
             val n = hashCount.coerceIn(1, MAX_VK_HASHES)
             return (n * WORKERS_PER_VK_GROUP * 3).coerceAtMost(MAX_TOTAL_WORKERS)

@@ -174,8 +174,9 @@ func parseVKLinkIDs(primary string, links []string) []string {
 }
 
 // linkIDForSlot gives every anonymous credential slot a stable call link.
-// With four imported hashes the pool rotates h1,h2,h3,h4,h1...; a reconnect
-// therefore keeps the same slot-to-call mapping.
+// With an imported hash list the pool rotates through the list; a reconnect
+// therefore keeps the same slot-to-call mapping (legacy lists still contain
+// at most four entries).
 func (p *Proxy) linkIDForSlot(slot int) string {
 	if len(p.linkIDs) == 0 {
 		return p.linkID
@@ -528,6 +529,11 @@ func (cp *credPool) growLoop(ctx context.Context, pace growPace, hold func() boo
 	// fast fill, even if the pool later drops below it (only a cred expiry
 	// does that, and one extra slow refill does not hurt).
 	coldStartMet := false
+	// Authenticated pools have a deliberately cold reserve. The normal
+	// working set is enough for the configured connections; reserve rooms are
+	// minted only when a real connection deficit appears. Anonymous/legacy
+	// pools retain the historical staggered maintenance fill behaviour.
+	reserveOnDemand := cookieAuthEnabled.Load()
 	interval := pace.fast
 
 	for {
@@ -542,6 +548,17 @@ func (cp *credPool) growLoop(ctx context.Context, pace growPace, hold func() boo
 		if hold != nil && hold() {
 			interval = pace.slow
 			continue
+		}
+
+		if coldStartMet && reserveOnDemand {
+			_, withUsableCreds, _ := cp.snapshotSize()
+			if withUsableCreds >= coldStartSlots {
+				interval = pace.slow
+				continue
+			}
+			coldStartMet = false
+			interval = pace.fast
+			log.Printf("credpool-grow: authenticated warm set fell below %d — activating cold reserve", coldStartSlots)
 		}
 
 		slot := cp.pickSlotToFill()
@@ -585,6 +602,13 @@ func (cp *credPool) growLoop(ctx context.Context, pace growPace, hold func() boo
 		}
 
 		if coldStartMet {
+			if reserveOnDemand {
+				interval = pace.slow
+				if success {
+					log.Printf("credpool-grow: authenticated reserve remains cold after warm target")
+				}
+				continue
+			}
 			interval = pace.staggerMin + time.Duration(mathrand.Int63n(int64(pace.staggerMax-pace.staggerMin)))
 			if success {
 				log.Printf("credpool-grow: maintenance fill succeeded, next fill in %v", interval.Round(time.Second))

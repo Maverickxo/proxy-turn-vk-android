@@ -19,9 +19,12 @@ internal data class ManagedVkSnapshot(
     val revision: Long,
     val verifiedAt: Long,
     val turns: Map<String, ServerVKTurn>,
+    val roomPoolLimit: Int = 0,
 ) {
     fun connection(password: String, deviceId: String): ServerVKConnection =
         ServerVKConnection(endpoint, password, deviceId, hashes, turns)
+
+    fun effectiveRoomPoolLimit(): Int = VkRoomPool.effectiveLimit(roomPoolLimit)
 
     fun matches(settings: ServerVKSettings, endpointValue: String, sourceValue: VKHashSource): Boolean =
         endpoint == endpointValue && source == sourceValue &&
@@ -32,6 +35,7 @@ internal data class ManagedVkSnapshot(
         put("source", source.storedValue)
         put("hashes", JSONArray(hashes))
         put("catalogHashes", JSONArray(catalogHashes))
+        if (roomPoolLimit > 0) put("roomPoolLimit", roomPoolLimit)
         put("assignmentID", assignmentId)
         put("revision", revision)
         put("verifiedAt", verifiedAt)
@@ -48,9 +52,7 @@ internal data class ManagedVkSnapshot(
         fun fromJson(value: JSONObject): ManagedVkSnapshot {
             fun strings(name: String): List<String> {
                 val array = value.optJSONArray(name) ?: JSONArray()
-                require(array.length() <= 4)
-                return (0 until array.length()).map { array.getString(it).trim() }
-                    .filter(String::isNotEmpty).distinct()
+                return VkRoomPool.parseJson(array)
             }
             val turns = buildMap {
                 val objectValue = value.optJSONObject("turns") ?: JSONObject()
@@ -70,6 +72,7 @@ internal data class ManagedVkSnapshot(
                 source = VKHashSource.fromStored(value.optString("source")),
                 hashes = strings("hashes"),
                 catalogHashes = strings("catalogHashes"),
+                roomPoolLimit = value.optInt("roomPoolLimit").takeIf { it in 1..VkRoomPool.MAX } ?: 0,
                 assignmentId = value.optString("assignmentID"),
                 revision = value.optLong("revision"),
                 verifiedAt = value.optLong("verifiedAt"),

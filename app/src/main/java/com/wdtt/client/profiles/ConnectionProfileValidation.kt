@@ -38,7 +38,10 @@ fun ConnectionProfile.connectionValidationIssue(
 
     if (vkHashSource == VKHashSource.SERVER) {
         if (ServerVKClient.endpoint(serverVK.endpoint) == null) return "Проверьте адрес VK сервера."
-        if (serverVK.hashList().size != 4) return "Сервер не подготовил 4 VK-хеша для этого телефона."
+        val limit = serverVK.effectiveRoomPoolLimit()
+        if (serverVK.hashList().isEmpty() || serverVK.hashList().size > limit) {
+            return "Сервер не подготовил допустимый набор VK-хешей (до $limit)."
+        }
         return null
     }
 

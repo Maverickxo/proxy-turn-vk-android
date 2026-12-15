@@ -185,7 +185,8 @@ class TunnelService : Service() {
                         )?.let { throw IllegalStateException(it) }
                         val serverVK = activeProfile?.serverVK?.takeIf {
                             activeProfile?.vkHashSource == VKHashSource.SERVER &&
-                                it.hashList().size == 4 && ServerVKClient.endpoint(it.endpoint) != null &&
+                            it.hashList().isNotEmpty() && it.hashList().size <= it.effectiveRoomPoolLimit() &&
+                                ServerVKClient.endpoint(it.endpoint) != null &&
                                 runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
                         }
                         val accessHeartbeat = activeProfile?.let {
@@ -380,7 +381,8 @@ class TunnelService : Service() {
                 )?.let { throw IllegalStateException(it) }
                 val serverVK = activeProfile?.serverVK?.takeIf {
                     activeProfile?.vkHashSource == VKHashSource.SERVER &&
-                        it.hashList().size == 4 && ServerVKClient.endpoint(it.endpoint) != null &&
+                        it.hashList().isNotEmpty() && it.hashList().size <= it.effectiveRoomPoolLimit() &&
+                            ServerVKClient.endpoint(it.endpoint) != null &&
                         runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
                 }
                 val accessHeartbeat = activeProfile?.let {

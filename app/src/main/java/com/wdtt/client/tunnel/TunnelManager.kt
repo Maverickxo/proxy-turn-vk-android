@@ -505,15 +505,16 @@ object TunnelManager {
                 val targetHash = if (activeHashIndex == 0) params.vkHashes else params.secondaryVkHash
                 
                 // Robust hash parsing: split by comma, newline, or whitespace
-                val hashList = targetHash
-                    .split(Regex("[,\\s\\n]+"))
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .take(SettingsStore.MAX_VK_HASHES)
+                val hashList = VkRoomPool.parse(targetHash)
 
                 if (hashList.isEmpty()) {
                     updateLog("hash_error", "Ошибка: Хеш не указан", 99, true)
                     abortStart(isSwitching, "Хеш не указан")
+                    return@launch
+                }
+                if (hashList.size > SettingsStore.MAX_VK_HASHES) {
+                    updateLog("hash_error", "Ошибка: указано больше ${SettingsStore.MAX_VK_HASHES} VK-хешей", 99, true)
+                    abortStart(isSwitching, "Слишком много VK-хешей")
                     return@launch
                 }
                 if (params.connectionPassword.isBlank()) {

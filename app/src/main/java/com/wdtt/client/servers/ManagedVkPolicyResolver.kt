@@ -75,10 +75,15 @@ object ManagedVkPolicyResolver {
             val config = ServerVKClient.request(connection, "config")
             val policy = config.source.let { if (it == VKHashSource.UNSPECIFIED) policyHint else it }
             observedPolicy = policy
+            // A missing advertisement is an old broker and therefore stays on
+            // the four-room lane. Only an explicit 10 response unlocks the
+            // larger local pool.
+            val poolLimit = VkRoomPool.effectiveLimit(config.roomPoolLimit ?: 0)
             val syncedCurrent = current.copy(
                 endpoint = endpoint,
                 clientProtocol = config.clientProtocol,
                 bootstrapVersion = config.bootstrapVersion,
+                roomPoolLimit = poolLimit,
                 lastSyncAt = System.currentTimeMillis(),
                 deniedCode = "",
                 deniedMessage = "",
@@ -103,7 +108,9 @@ object ManagedVkPolicyResolver {
                             "create", requestId,
                         ).hashes
                     }
-                    check(hashes.size == 4) { "VK сервера не подготовил 4 хеша устройства" }
+                    check(hashes.isNotEmpty() && hashes.size <= poolLimit) {
+                        "VK сервера вернул недопустимый набор хешей"
+                    }
                     val turns = hashes.associateWith { hash ->
                         ServerVKClient.seed(ServerVKConnection(endpoint, profile.password, deviceId, hashes), hash)
                     }
@@ -111,7 +118,7 @@ object ManagedVkPolicyResolver {
                     ManagedVkSnapshotStore.save(
                         context, profile.id,
                         ManagedVkSnapshot(endpoint, policy, hashes, emptyList(), config.assignmentId,
-                            profile.managedConfigRevision.toLong(), verifiedAt, turns),
+                            profile.managedConfigRevision.toLong(), verifiedAt, turns, poolLimit),
                     )
                     profile.copy(
                         vkHashes = "",
@@ -128,20 +135,23 @@ object ManagedVkPolicyResolver {
                             assignmentId = config.assignmentId,
                             managedSource = policy.storedValue,
                             lastVerifiedAt = verifiedAt,
+                            roomPoolLimit = poolLimit,
                         ),
                     )
                 }
                 VKHashSource.PERSONAL -> {
-                    val hashes = profile.personalVkHashes
-                    if (hashes.isBlank()) throw ServerVKFailure("personal_vk_required")
+                    val hashes = VkRoomPool.parse(profile.personalVkHashes)
+                    if (!VkRoomPool.isValid(hashes, VkRoomPool.MAX, allowEmpty = false)) {
+                        throw ServerVKFailure("personal_vk_required")
+                    }
                     val verifiedAt = System.currentTimeMillis()
                     ManagedVkSnapshotStore.save(
                         context, profile.id,
-                        ManagedVkSnapshot(endpoint, policy, hashes.split(Regex("[,\\s]+")), emptyList(),
-                            config.assignmentId, profile.managedConfigRevision.toLong(), verifiedAt, emptyMap()),
+                        ManagedVkSnapshot(endpoint, policy, hashes, emptyList(),
+                            config.assignmentId, profile.managedConfigRevision.toLong(), verifiedAt, emptyMap(), poolLimit),
                     )
                     profile.copy(
-                        vkHashes = hashes,
+                        vkHashes = hashes.joinToString(","),
                         useGlobalHashes = false,
                         vkHashSource = policy,
                         serverVK = syncedCurrent.copy(enabled = false, managedSource = policy.storedValue,
@@ -150,12 +160,14 @@ object ManagedVkPolicyResolver {
                 }
                 VKHashSource.CATALOG -> {
                     val assigned = config.catalogHashes
-                    check(assigned.isNotEmpty()) { "Администратор ещё не назначил хеши из базы этому устройству" }
+                    check(assigned.isNotEmpty() && assigned.size <= poolLimit) {
+                        "Администратор ещё не назначил хеши из базы этому устройству"
+                    }
                     val verifiedAt = System.currentTimeMillis()
                     ManagedVkSnapshotStore.save(
                         context, profile.id,
                         ManagedVkSnapshot(endpoint, policy, assigned, assigned, config.assignmentId,
-                            profile.managedConfigRevision.toLong(), verifiedAt, emptyMap()),
+                            profile.managedConfigRevision.toLong(), verifiedAt, emptyMap(), poolLimit),
                     )
                     profile.copy(
                         vkHashes = assigned.joinToString(","),
@@ -199,6 +211,7 @@ object ManagedVkPolicyResolver {
                             endpoint = endpoint,
                             enabled = policy == VKHashSource.SERVER,
                             hashes = snapshot.hashes.joinToString(","),
+                            roomPoolLimit = snapshot.roomPoolLimit,
                             managedSource = policy.storedValue,
                             lastVerifiedAt = snapshot.verifiedAt,
                         ),

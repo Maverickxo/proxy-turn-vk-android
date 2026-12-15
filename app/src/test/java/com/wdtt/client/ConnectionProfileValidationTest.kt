@@ -101,4 +101,36 @@ class ConnectionProfileValidationTest {
         assertEquals("personalHashAAAA1234", value.effectiveVkHashes(""))
         assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
     }
+
+    @Test fun negotiatedTenRoomServerPoolIsAccepted() {
+        val hashes = (1..10).joinToString(",") { "serverHash%04d".format(it) }
+        val value = profile(hashes = "").copy(
+            vkHashSource = VKHashSource.SERVER,
+            serverVK = ServerVKSettings(
+                endpoint = "https://vpn.example:8443/v1/vk",
+                enabled = true,
+                hashes = hashes,
+                roomPoolLimit = 10,
+            ),
+        )
+
+        assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+    }
+
+    @Test fun oldServerLaneRejectsMoreThanFourRooms() {
+        val hashes = (1..5).joinToString(",") { "serverHash%04d".format(it) }
+        val value = profile(hashes = "").copy(
+            vkHashSource = VKHashSource.SERVER,
+            serverVK = ServerVKSettings(
+                endpoint = "https://vpn.example:8443/v1/vk",
+                enabled = true,
+                hashes = hashes,
+            ),
+        )
+
+        assertEquals(
+            "Сервер не подготовил допустимый набор VK-хешей (до 4).",
+            value.connectionValidationIssue("", managedPolicyAlreadySynced = true),
+        )
+    }
 }

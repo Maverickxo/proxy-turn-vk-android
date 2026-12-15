@@ -34,4 +34,37 @@ class ManagedVkSnapshotTest {
             ManagedVkSnapshot.fromJson(corrupt)
         }
     }
+
+    @Test fun tenRoomSnapshotRoundTripsWithoutTruncation() {
+        val hashes = (1..10).map { "hash%04d".format(it) }
+        val snapshot = ManagedVkSnapshot(
+            endpoint = "https://vpn.example:8443/v1/vk",
+            source = VKHashSource.CATALOG,
+            hashes = hashes,
+            catalogHashes = hashes,
+            assignmentId = "assignment",
+            revision = 8,
+            verifiedAt = 1_800_000_000_000,
+            turns = emptyMap(),
+            roomPoolLimit = 10,
+        )
+
+        val restored = ManagedVkSnapshot.fromJson(snapshot.toJson())
+        assertEquals(snapshot, restored)
+        assertEquals(10, restored.hashes.size)
+    }
+
+    @Test fun oversizedSnapshotIsRejectedRatherThanTruncated() {
+        val hashes = (1..11).map { "hash%04d".format(it) }
+        val value = JSONObject().apply {
+            put("endpoint", "https://vpn.example:8443/v1/vk")
+            put("source", "catalog")
+            put("hashes", JSONArray(hashes))
+            put("catalogHashes", JSONArray(hashes))
+            put("verifiedAt", 1_800_000_000_000)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ManagedVkSnapshot.fromJson(value)
+        }
+    }
 }

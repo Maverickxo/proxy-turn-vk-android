@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -177,5 +178,40 @@ func TestCaptchaPendingReadsTheStoredURL(t *testing.T) {
 	p.captchaImageURL.Store("")
 	if p.captchaPending() {
 		t.Fatal("still pending after the URL was cleared")
+	}
+}
+
+// Authenticated pools keep the configured working set warm and leave their
+// extra rooms cold. A reserve room is activated by get() when the real usable
+// set falls below the cold-start target; it must not be pre-warmed by the
+// background grower merely because the pool has spare capacity.
+func TestAuthenticatedGrowerKeepsExtraRoomsCold(t *testing.T) {
+	t.Cleanup(func() { SetVKCookieAuth(false, "", nil) })
+	links := make([]string, 10)
+	for i := range links {
+		links[i] = fmt.Sprintf("https://vk.ru/call/join/room%dreserve", i)
+	}
+	SetVKCookieAuth(true, "remixsid=x", links)
+
+	m := &fakeMinter{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cp := newCredPool(ctx, 20, 2*time.Minute, "", m.fetch)
+	cp.setColdStartTarget(30)
+	pace := growPace{fast: time.Millisecond, slow: 15 * time.Millisecond,
+		staggerMin: 2 * time.Millisecond, staggerMax: 3 * time.Millisecond}
+	go cp.growLoop(ctx, pace, nil)
+
+	deadline := time.After(2 * time.Second)
+	for m.count() < 3 {
+		select {
+		case <-deadline:
+			t.Fatalf("working set did not reach three credentials: %d", m.count())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if got := m.count(); got != 3 {
+		t.Fatalf("authenticated grower minted %d credentials, want only the 3-slot working set", got)
 	}
 }

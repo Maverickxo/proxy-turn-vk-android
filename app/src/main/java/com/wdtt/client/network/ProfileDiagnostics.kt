@@ -119,8 +119,9 @@ object ProfileDiagnostics {
     private suspend fun buildCommand(context: Context, profile: ConnectionProfile, hashes: String): List<String>? {
         val binary = File(context.applicationInfo.nativeLibraryDir, "libclient.so")
         if (!binary.exists()) return null
-        val hashList = hashes.split(Regex("[,\\s\\n]+")).map { it.trim() }.filter { it.isNotEmpty() }
+        val hashList = VkRoomPool.parse(hashes)
         if (profile.peer.isBlank() || profile.password.isBlank() || hashList.isEmpty()) return null
+        if (hashList.size > SettingsStore.MAX_VK_HASHES) return null
 
         val store = SettingsStore(context)
         val mode = SettingsStore.normalizeConnectionMode(store.connectionMode.first())
@@ -145,7 +146,7 @@ object ProfileDiagnostics {
             add(binary.absolutePath)
             add("-diag")
             addAll(listOf("-peer", peer))
-            addAll(listOf("-vk", hashList.take(SettingsStore.MAX_VK_HASHES).joinToString(",")))
+            addAll(listOf("-vk", hashList.joinToString(",")))
             addAll(listOf("-password", profile.password))
             addAll(listOf("-device-id", deviceId))
             addAll(listOf("-mode", if (isRaw) "rawtun" else "vpn"))

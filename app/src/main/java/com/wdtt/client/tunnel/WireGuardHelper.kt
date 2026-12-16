@@ -12,6 +12,7 @@ import com.wireguard.config.Peer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -118,6 +119,7 @@ class WireGuardHelper(context: Context) {
                 if (peer.persistentKeepalive.isPresent) peerBuilder.parsePersistentKeepalive(peer.persistentKeepalive.get().toString())
             }
             val bypassExcludeCount: Int
+            val russianSitesDirect = settingsStore.russianSitesDirect.first()
             if (FORCE_FULL_TUNNEL) {
                 Log.w("WG", "FORCE_FULL_TUNNEL: игнорирую bypass routes — 0.0.0.0/0")
                 peerBuilder.parseAllowedIPs("0.0.0.0/0")
@@ -125,8 +127,14 @@ class WireGuardHelper(context: Context) {
                 bypassExcludeCount = 0
             } else {
                 val bypassRaw = settingsStore.bypassRoutes.first()
-                val russianSitesDirect = settingsStore.russianSitesDirect.first()
-                val bypass = BypassRoutes.buildAllowedIps(bypassRaw, appContext, russianSitesDirect)
+                val protectedDns = parsedConfig.`interface`.dnsServers
+                    .mapNotNull { it.hostAddress }
+                val bypass = BypassRoutes.buildAllowedIps(
+                    bypassRaw,
+                    appContext,
+                    russianSitesDirect,
+                    protectedDns,
+                )
                 if (bypass.unresolved.isNotEmpty()) {
                     Log.w("WG", "Bypass unresolved: ${bypass.unresolved.joinToString()}")
                 }
@@ -176,6 +184,19 @@ class WireGuardHelper(context: Context) {
             BypassRoutes.startAutoRefresh(TunnelManager.scope, appContext) {
                 TunnelManager.addNetworkLog("[ОБХОД] IP доменов изменились — обновляю маршруты VPN")
                 TunnelManager.reloadWireGuard()
+            }
+            if (russianSitesDirect) {
+                // Refresh the optional remote list only after the tunnel is
+                // usable. A valid update is applied on the next WG reload;
+                // failures retain the previous snapshot and are non-fatal.
+                TunnelManager.scope.launch(Dispatchers.IO) {
+                    if (RussianBypassRouteStore.refreshIfDue(appContext) ==
+                        RussianBypassRouteStore.RefreshOutcome.UPDATED
+                    ) {
+                        TunnelManager.addNetworkLog("[ОБХОД] Обновлён проверенный список RU-маршрутов")
+                        TunnelManager.reloadWireGuard()
+                    }
+                }
             }
             Log.d("WG", "WireGuard tunnel started successfully")
         } catch (e: Exception) {

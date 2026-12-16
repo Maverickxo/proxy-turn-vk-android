@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 internal data class TunInterfaceAddress(val address: String, val prefixLength: Int)
@@ -117,7 +118,7 @@ class RawTunVpnService : VpnService() {
         }
 
         applyAppFilters(builder)
-        applyBypassRoutes(builder)
+        applyBypassRoutes(builder, dnsServers)
 
         closeTun()
         diag("Calling Builder.establish()...")
@@ -134,6 +135,21 @@ class RawTunVpnService : VpnService() {
         tunFd = pfd
         diag("Raw TUN established OK: fd=${pfd.fd} ip=$ip mtu=$mtu")
         Log.i(TAG, "Raw TUN established fd=${pfd.fd} ip=$ip mtu=$mtu")
+        val russianSitesDirect = runBlocking(Dispatchers.IO) {
+            SettingsStore(applicationContext).russianSitesDirect.first()
+        }
+        if (russianSitesDirect) {
+            // Raw TUN routes cannot be changed in place. Fetch in the
+            // background so the validated snapshot is ready for the next
+            // connection without delaying or interrupting this one.
+            TunnelManager.scope.launch(Dispatchers.IO) {
+                if (RussianBypassRouteStore.refreshIfDue(applicationContext) ==
+                    RussianBypassRouteStore.RefreshOutcome.UPDATED
+                ) {
+                    diag("Validated RU route snapshot updated; it will apply on the next Raw TUN connection")
+                }
+            }
+        }
         return pfd
     }
 
@@ -149,7 +165,7 @@ class RawTunVpnService : VpnService() {
      * маршрутов уже установленного интерфейса. Если список меняют при
      * активном Raw-туннеле, применится только при следующем подключении.
      */
-    private fun applyBypassRoutes(builder: Builder) {
+    private fun applyBypassRoutes(builder: Builder, protectedDns: Collection<String>) {
         if (FORCE_FULL_TUNNEL) {
             diag("FORCE_FULL_TUNNEL: игнорирую bypass routes — 0.0.0.0/0")
             runCatching {
@@ -170,7 +186,12 @@ class RawTunVpnService : VpnService() {
             }.onFailure { diag("Builder.addRoute(0.0.0.0/0) FAILED: ${it}", isError = true) }
             return
         }
-        val result = BypassRoutes.buildAllowedIps(raw, applicationContext, russianSitesDirect)
+        val result = BypassRoutes.buildAllowedIps(
+            raw,
+            applicationContext,
+            russianSitesDirect,
+            protectedDns,
+        )
         diag("BypassRoutes.buildAllowedIps: excludeCount=${result.excludeCount} truncated=${result.truncated} unresolved=${result.unresolved}")
         if (result.unresolved.isNotEmpty()) {
             Log.w(TAG, "Bypass unresolved: ${result.unresolved.joinToString()}")

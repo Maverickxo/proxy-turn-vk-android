@@ -194,6 +194,7 @@ object BypassRoutes {
         rawRules: String,
         context: Context,
         russianSitesDirect: Boolean = false,
+        protectedDns: Collection<String> = emptyList(),
     ): BuildResult {
         val manualRules = limitRules(parseRules(rawRules)).toSet()
         val rules = effectiveRules(rawRules, russianSitesDirect)
@@ -245,7 +246,20 @@ object BypassRoutes {
             }
         }
 
+        // Prefer the validated remote snapshot when it is available.  The
+        // bundled domain/DNS fallback is still evaluated below, so a failed
+        // refresh never disables the existing routing behavior.
+        val validatedRussianRoutes = if (russianSitesDirect) {
+            RussianBypassRouteStore.snapshot(app, protectedDns)
+                .mapNotNull(RussianBypassRouteStore::parseCanonicalCidr)
+        } else {
+            emptyList()
+        }
         val excludes = linkedSetOf<Ipv4Cidr>()
+        excludes.addAll(validatedRussianRoutes)
+        if (validatedRussianRoutes.isNotEmpty()) {
+            Log.d(TAG, "using ${validatedRussianRoutes.size} validated RU route(s) from last-good snapshot")
+        }
         val unresolved = mutableListOf<String>()
         val resolvedPreview = mutableListOf<String>()
         var truncated = false

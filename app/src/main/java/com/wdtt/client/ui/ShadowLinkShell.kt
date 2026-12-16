@@ -437,6 +437,7 @@ fun ShadowLinkConnections(
 ) {
     val context = LocalContext.current
     val profilesStore = remember { ProfilesStore(context) }
+    val serversStore = remember { ServersStore(context) }
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
     val groups by profilesStore.groups.collectAsStateWithLifecycle(initialValue = emptyList())
     val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -444,6 +445,7 @@ fun ShadowLinkConnections(
     val running by TunnelManager.running.collectAsStateWithLifecycle()
     val connecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
     val activeProfileId by TunnelManager.activeProfileId.collectAsStateWithLifecycle()
+    val selectedServerId by serversStore.selectedServerId.collectAsStateWithLifecycle(initialValue = null)
     val globalHashes by settingsStore.globalVkHashes.collectAsStateWithLifecycle(initialValue = "")
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var inspectingProfileId by rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
@@ -541,6 +543,7 @@ fun ShadowLinkConnections(
                     Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (selected) Text("Выбран", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                        if (selectedServerId == profile.id) Text("Мой VPS", color = Color(0xFF43A047), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                         if (active) Text(if (markers.sessionStarting) "Запускается" else "VPN активен", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
                     }
                     when {

@@ -98,6 +98,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 private enum class SetupStage { ACCESS, REVIEW, INSTALLING, VK, READY }
 private enum class ReadyPage { CHECKS, UPDATE, HISTORY, MIGRATE, SNAPSHOT_EXPORT, SNAPSHOT_RESTORE, ACCESS, INFO }
@@ -305,6 +306,81 @@ fun DeployScreen(
         checkVps()
     }
 
+    fun attachExistingShadowLink() {
+        val issue = validationError()
+        if (issue != null) { error = issue; return }
+        if (!fingerprint.startsWith("SHA256:")) {
+            error = "Сначала проверьте и подтвердите SSH-ключ VPS."
+            return
+        }
+        scope.launch {
+            busy = true; error = null; message = "Читаем установленный Shadow Link…"
+            try {
+                val result = runner.run(request("profile"))
+                if (!result.ok) { error = VpsProvisionRunner.errorText(result.error); return@launch }
+                val remote = result.data
+                val remoteHashes = buildList {
+                    val array = remote.optJSONArray("hashes")
+                    if (array != null) for (index in 0 until array.length()) {
+                        array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+                if (remoteHashes.isEmpty()) {
+                    error = "На VPS не найдены настроенные VK-хеши."
+                    return@launch
+                }
+                val id = serverId ?: UUID.randomUUID().toString()
+                val remoteName = remote.optString("name").ifBlank { displayName }
+                val savedServer = ManagedServer(
+                    id = id,
+                    name = remoteName,
+                    ip = host.trim(),
+                    sshLogin = "root",
+                    sshPassword = if (rememberAccess && !useKey) password else "",
+                    sshUseKey = useKey,
+                    sshPrivateKey = if (rememberAccess && useKey) privateKey else "",
+                    sshKeyPassphrase = if (rememberAccess && useKey) passphrase else "",
+                    sshKeyName = "",
+                    sshPort = port,
+                    dns1 = "1.1.1.1",
+                    dns2 = "1.0.0.1",
+                    adminPassword = "",
+                    dtlsPort = 56000,
+                    wgPort = 56001,
+                    vpnHost = effectiveEndpoint,
+                    sshFingerprint = fingerprint,
+                    setupStep = SetupStage.READY.persisted(),
+                    vkHashes = remoteHashes,
+                    rememberAccess = rememberAccess,
+                    installationStarted = true,
+                )
+                if (serverId == null) serversStore.addServer(savedServer) else serversStore.updateServer(savedServer)
+                val savedProfile = ConnectionProfile(
+                    id = id,
+                    name = remoteName,
+                    peer = remote.optString("peer", "$effectiveEndpoint:56000"),
+                    vkHashes = remoteHashes.joinToString(","),
+                    workersPerHash = remote.optInt("workers", 30),
+                    listenPort = 9000,
+                    password = remote.optString("password"),
+                    useGlobalHashes = false,
+                    serverWgPort = 56001,
+                    serverRawPort = 56003,
+                    serverDirectPort = 56002,
+                )
+                profilesStore.saveProfile(savedProfile)
+                profilesStore.applyProfile(context, id)
+                serversStore.setSelectedServerId(id)
+                serverId = id
+                name = remoteName
+                hashes = remoteHashes
+                stage = SetupStage.READY
+                message = "Существующий Shadow Link добавлен. Установка не запускалась."
+                Toast.makeText(context, "Существующий сервер добавлен", Toast.LENGTH_LONG).show()
+            } finally { busy = false }
+        }
+    }
+
     suspend fun pollInstallation() {
         while (scope.isActive) {
             message = "Проверяем состояние на VPS…"
@@ -416,15 +492,22 @@ fun DeployScreen(
         targetEndpoint: String,
         targetFingerprint: String,
         targetPassword: String,
+        moveDomain: Boolean,
     ) {
         val profileData = data.optJSONObject("profile") ?: JSONObject()
-        val id = serverId ?: return
-        val existingProfile = profilesStore.getProfileOnce(id)
-        val migratedProfile = (existingProfile ?: ConnectionProfile(
-            id = id,
+        val sourceId = serverId ?: return
+        val existingProfile = profilesStore.getProfileOnce(sourceId)
+        val resultHashes = buildList {
+            val array = profileData.optJSONArray("hashes")
+            if (array != null) for (index in 0 until array.length()) {
+                array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }.ifEmpty { hashes }
+        val profileTemplate = (existingProfile ?: ConnectionProfile(
+            id = sourceId,
             name = displayName,
             peer = "$targetEndpoint:56000",
-            vkHashes = hashes.joinToString(","),
+            vkHashes = resultHashes.joinToString(","),
             workersPerHash = 30,
             listenPort = 9000,
             password = profileData.optString("password"),
@@ -432,20 +515,88 @@ fun DeployScreen(
             serverWgPort = 56001,
             serverRawPort = 56003,
             serverDirectPort = 56002,
-        )).copy(
-            name = profileData.optString("name", existingProfile?.name ?: displayName),
+        ))
+        val migratedProfile = profileTemplate.copy(
+            name = profileData.optString("name", profileTemplate.name),
             peer = profileData.optString("peer", "$targetEndpoint:56000"),
-            password = profileData.optString("password", existingProfile?.password.orEmpty()),
+            password = profileData.optString("password", profileTemplate.password),
+            vkHashes = resultHashes.joinToString(","),
         )
-        profilesStore.saveProfile(migratedProfile)
-        host = targetHost
-        vpnHost = targetEndpoint
-        fingerprint = targetFingerprint
-        useKey = false
-        password = targetPassword
-        privateKey = ""
-        passphrase = ""
-        checkpoint(SetupStage.READY)
+        if (moveDomain) {
+            // Explicit move: update the existing identity in place. This is
+            // the only branch allowed to replace the source endpoint/profile.
+            profilesStore.saveProfile(migratedProfile.copy(id = sourceId))
+            val source = serversStore.getServerOnce(sourceId)
+            if (source != null) {
+                serversStore.updateServer(source.copy(
+                    ip = targetHost,
+                    vpnHost = targetEndpoint,
+                    sshPassword = if (source.rememberAccess) targetPassword else "",
+                    sshUseKey = false,
+                    sshPrivateKey = "",
+                    sshKeyPassphrase = "",
+                    sshFingerprint = targetFingerprint,
+                    setupStep = SetupStage.READY.persisted(),
+                    vkHashes = resultHashes,
+                    installationStarted = true,
+                ))
+            }
+            serverId = sourceId
+            profilesStore.applyProfile(context, sourceId)
+            serversStore.setSelectedServerId(sourceId)
+        } else {
+            // Safe-copy default: source server/profile remain untouched. Use a
+            // fresh id for both records and select the new destination only
+            // after it passed the remote profile check.
+            val destinationId = UUID.randomUUID().toString()
+            val source = serversStore.getServerOnce(sourceId) ?: ManagedServer(
+                id = sourceId,
+                name = displayName,
+                ip = host,
+                sshLogin = "root",
+                sshPassword = "",
+                sshUseKey = false,
+                sshPrivateKey = "",
+                sshKeyPassphrase = "",
+                sshKeyName = "",
+                sshPort = port,
+                dns1 = "1.1.1.1",
+                dns2 = "1.0.0.1",
+                adminPassword = "",
+            )
+            val destination = source.copy(
+                id = destinationId,
+                name = "${source.name.ifBlank { displayName }} · $targetHost",
+                ip = targetHost,
+                vpnHost = targetEndpoint,
+                sshPassword = if (source.rememberAccess) targetPassword else "",
+                sshUseKey = false,
+                sshPrivateKey = "",
+                sshKeyPassphrase = "",
+                sshFingerprint = targetFingerprint,
+                setupStep = SetupStage.READY.persisted(),
+                vkHashes = resultHashes,
+                installationStarted = true,
+            )
+            serversStore.addServer(destination)
+            profilesStore.saveProfile(migratedProfile.copy(
+                id = destinationId,
+                name = migratedProfile.name.ifBlank { destination.name },
+            ))
+            serverId = destinationId
+            host = targetHost
+            vpnHost = targetEndpoint
+            name = destination.name
+            fingerprint = targetFingerprint
+            useKey = false
+            password = targetPassword
+            privateKey = ""
+            passphrase = ""
+            hashes = resultHashes
+            stage = SetupStage.READY
+            serversStore.setSelectedServerId(destinationId)
+            profilesStore.applyProfile(context, destinationId)
+        }
         readyPage = null
     }
 
@@ -619,10 +770,24 @@ fun DeployScreen(
                             Text(candidateFingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                             Text("Сверьте отпечаток с консолью провайдера. Пароль ещё не отправлен.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             SLPrimaryButton("Доверять этому ключу", onClick = ::trustFingerprint)
+                            TextButton(
+                                onClick = {
+                                    fingerprint = candidateFingerprint
+                                    candidateFingerprint = ""
+                                    attachExistingShadowLink()
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Добавить существующий Shadow Link (только чтение)") }
                             TextButton(onClick = { candidateFingerprint = "" }, modifier = Modifier.fillMaxWidth()) { Text("Отмена") }
                         }
                     } else item {
                         SLPrimaryButton("Проверить VPS", onClick = ::checkVps, enabled = !busy)
+                        TextButton(
+                            onClick = ::attachExistingShadowLink,
+                            enabled = !busy && fingerprint.startsWith("SHA256:"),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Добавить существующий Shadow Link (только чтение)") }
                         Text("Нужен чистый VPS: Ubuntu 24.04, amd64, root и TUN. Проверка ничего не устанавливает.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
@@ -779,27 +944,36 @@ fun DeployScreen(
                                         candidateMigrationFingerprint = ""
                                     }
                                 },
-                                onRunMigration = { restoreSnapshot, targetHost, targetEndpoint, targetPassword, snapshotPassword ->
+                                onRunMigration = { restoreSnapshot, moveDomain, targetHost, targetEndpoint, targetPassword, snapshotPassword ->
                                     scope.launch {
                                         busy = true; error = null
                                         message = if (restoreSnapshot) "Разворачиваем снимок на новом VPS…" else "Переносим сервер на новый VPS…"
                                         try {
-                                            val endpoint = targetEndpoint.ifBlank { targetHost }
+                                            val endpoint = if (moveDomain) {
+                                                targetEndpoint.ifBlank { effectiveEndpoint }
+                                            } else {
+                                                targetEndpoint.ifBlank { targetHost }
+                                            }
                                             val target = VpsMigrationRequest(
                                                 host = targetHost,
                                                 endpoint = endpoint,
                                                 password = targetPassword,
                                                 fingerprint = migrationFingerprint,
+                                                moveDomain = moveDomain,
                                             )
                                             val action = if (restoreSnapshot) "snapshot_restore" else "migrate"
                                             val result = runner.run(request(action).copy(
                                                 migration = target,
                                                 snapshotPath = if (restoreSnapshot) pendingSnapshotRestore?.absolutePath.orEmpty() else "",
                                                 snapshotPassword = if (restoreSnapshot) snapshotPassword else "",
-                                            ))
+                                            )) { progress ->
+                                                if (progress.title.isNotBlank()) {
+                                                    scope.launch { message = progress.title }
+                                                }
+                                            }
                                             if (!result.ok) error = VpsProvisionRunner.errorText(result.error)
                                             else {
-                                                applyMigrationResult(result.data, targetHost, endpoint, migrationFingerprint, targetPassword)
+                                                applyMigrationResult(result.data, targetHost, endpoint, migrationFingerprint, targetPassword, moveDomain)
                                                 pendingSnapshotRestore?.delete()
                                                 pendingSnapshotRestore = null
                                                 Toast.makeText(context, if (restoreSnapshot) "Снимок развёрнут" else "Перенос завершён", Toast.LENGTH_LONG).show()
@@ -944,7 +1118,7 @@ private fun ReadyDetailContent(
     onSelectSnapshot: () -> Unit,
     onCheckDestination: (String, String, String) -> Unit,
     onTrustDestination: () -> Unit,
-    onRunMigration: (Boolean, String, String, String, String) -> Unit,
+    onRunMigration: (Boolean, Boolean, String, String, String, String) -> Unit,
 ) {
     var targetHost by rememberSaveable { mutableStateOf("") }
     var targetEndpoint by rememberSaveable { mutableStateOf("") }
@@ -1045,6 +1219,7 @@ private fun ReadyDetailContent(
             }
             ReadyPage.MIGRATE, ReadyPage.SNAPSHOT_RESTORE -> {
                 val restoresSnapshot = page == ReadyPage.SNAPSHOT_RESTORE
+                var moveDomain by rememberSaveable(page) { mutableStateOf(false) }
                 if (restoresSnapshot) {
                     SectionTitle("Снимок")
                     SetupCard {
@@ -1079,6 +1254,26 @@ private fun ReadyDetailContent(
                         SLPrimaryButton("Подтвердить", onClick = onTrustDestination)
                     }
                 }
+                if (migrationFingerprint.isNotBlank()) {
+                    SetupCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Перенести домен на новый VPS", fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (moveDomain) "Текущий профиль будет заменён после проверки."
+                                    else "По умолчанию создаётся отдельный VPS и подключение; исходный не изменяется.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (moveDomain) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = moveDomain, onCheckedChange = { moveDomain = it }, enabled = !busy)
+                        }
+                    }
+                }
                 if (migrationFingerprint.isBlank()) {
                     SLPrimaryButton(
                         title = "Проверить новый VPS",
@@ -1089,7 +1284,7 @@ private fun ReadyDetailContent(
                     FeatureRow("SSH-ключ нового VPS подтверждён")
                     SLPrimaryButton(
                         title = if (restoresSnapshot) "Развернуть снимок" else "Перенести сервер",
-                        onClick = { onRunMigration(restoresSnapshot, targetHost, targetEndpoint, targetPassword, snapshotPassword) },
+                        onClick = { onRunMigration(restoresSnapshot, moveDomain, targetHost, targetEndpoint, targetPassword, snapshotPassword) },
                         enabled = !busy && (!restoresSnapshot || (snapshotRestoreSelected && snapshotPassword.length >= 8)),
                     )
                 }

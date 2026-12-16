@@ -9,6 +9,9 @@ class AppUpdateVersionTest {
     fun shadowLinkBuildSuffixIsCompared() {
         assertTrue(isNewerVersion("1.6.4-shadowlink.3", "v1.6.4-shadowlink.4"))
         assertFalse(isNewerVersion("1.6.4-shadowlink.4", "v1.6.4-shadowlink.3"))
+        // GitHub may publish releases out of order; the updater must still
+        // prefer the higher build from the releases list.
+        assertTrue(isNewerVersion("v1.6.4-shadowlink.40", "v1.6.4-shadowlink.41"))
     }
 
     @Test

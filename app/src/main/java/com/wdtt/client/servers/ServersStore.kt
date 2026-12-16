@@ -67,6 +67,7 @@ class ServersStore(context: Context) {
         private val Context.dataStore by preferencesDataStore("servers")
         private const val IDS_KEY = "servers_ids"
         private fun idsKey() = stringPreferencesKey(IDS_KEY)
+        private val SELECTED_SERVER_ID = stringPreferencesKey("selected_server_id")
         private val LEGACY_MIGRATED = booleanPreferencesKey("legacy_server_migrated")
 
         private fun nameKey(id: String) = stringPreferencesKey("server_name_$id")
@@ -101,6 +102,20 @@ class ServersStore(context: Context) {
     val servers: Flow<List<ManagedServer>> = dataStore.data
         .catch { emit(emptyPreferences()) }
         .map { prefs -> parseServers(prefs) }
+
+    /** Stable user-selected managed VPS. It is independent of the active VPN profile. */
+    val selectedServerId: Flow<String?> = dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs -> prefs[SELECTED_SERVER_ID]?.trim()?.takeIf { it.isNotEmpty() } }
+
+    suspend fun setSelectedServerId(id: String?) = withContext(Dispatchers.IO) {
+        dataStore.edit { prefs ->
+            val requested = id?.trim().orEmpty()
+            val ids = (prefs[idsKey()] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (requested.isNotEmpty() && requested in ids) prefs[SELECTED_SERVER_ID] = requested
+            else prefs.remove(SELECTED_SERVER_ID)
+        }
+    }
 
     private fun parseServers(prefs: androidx.datastore.preferences.core.Preferences): List<ManagedServer> {
         val idsRaw = prefs[idsKey()] ?: ""
@@ -195,6 +210,7 @@ class ServersStore(context: Context) {
             val ids = idsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
             ids.remove(id)
             prefs[idsKey()] = ids.joinToString(",")
+            if (prefs[SELECTED_SERVER_ID] == id) prefs.remove(SELECTED_SERVER_ID)
             prefs.remove(nameKey(id))
             prefs.remove(ipKey(id))
             prefs.remove(sshLoginKey(id))

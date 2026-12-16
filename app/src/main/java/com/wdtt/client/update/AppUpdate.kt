@@ -70,13 +70,16 @@ suspend fun fetchLatestReleaseInfo(
 ): AppReleaseInfo? = withContext(Dispatchers.IO) {
     // Сначала API — там есть assets/.apk. Веб-редирект раньше брался первым и
     // возвращал версию без downloadUrl → в UI всегда «В браузере».
-    var latestRelease = if (includePrerelease) {
-        // GitHub /releases/latest deliberately excludes prereleases.
-        fetchLatestReleaseFromList(includePrerelease = true)
-    } else {
-        fetchReleaseFromLatestEndpoint(includePrerelease = false)
-            ?: fetchLatestReleaseFromList(includePrerelease = false)
-    }
+    // `/releases/latest` follows GitHub publication order rather than the
+    // semantic version. Select the highest release tag from the list first;
+    // the single-release endpoint is only a network/rate-limit fallback.
+    var latestRelease = fetchLatestReleaseFromList(includePrerelease)
+        ?: if (includePrerelease) {
+            // GitHub /releases/latest deliberately excludes prereleases.
+            null
+        } else {
+            fetchReleaseFromLatestEndpoint(includePrerelease = false)
+        }
         ?: fetchReleaseFromLatestWebRedirect(includePrerelease)
 
     if (latestRelease != null &&

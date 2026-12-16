@@ -85,6 +85,7 @@ type MigrationRequest struct {
 	Passphrase   string `json:"passphrase"`
 	Fingerprint  string `json:"fingerprint"`
 	DuckDNSToken string `json:"duckdns_token,omitempty"`
+	MoveDomain   bool   `json:"move_domain,omitempty"`
 }
 
 // No arbitrary panel path, password or shell command can cross this boundary.
@@ -163,6 +164,24 @@ type Response struct {
 	OK    bool            `json:"ok"`
 	Error string          `json:"error,omitempty"`
 	Data  json.RawMessage `json:"data,omitempty"`
+}
+
+// Progress is deliberately small and non-sensitive. It contains only the
+// current bounded stage of a VPS migration; no host credentials, hashes or
+// remote output ever cross this callback.
+type Progress struct {
+	Stage     string `json:"stage"`
+	Title     string `json:"title"`
+	Completed int    `json:"completed"`
+	Total     int    `json:"total"`
+}
+
+type progressContextKey struct{}
+
+func reportProgress(ctx context.Context, stage, title string, completed, total int) {
+	if callback, ok := ctx.Value(progressContextKey{}).(func(Progress)); ok && callback != nil {
+		callback(Progress{Stage: stage, Title: title, Completed: completed, Total: total})
+	}
 }
 
 func failure(code string) Response { return Response{Error: code} }
@@ -303,6 +322,13 @@ func validEndpoint(value string) bool {
 
 // RunJSON accepts only the wizard's operations, never an arbitrary shell command.
 func RunJSON(ctx context.Context, raw []byte) Response {
+	return RunJSONWithProgress(ctx, raw, nil)
+}
+
+func RunJSONWithProgress(ctx context.Context, raw []byte, callback func(Progress)) Response {
+	if callback != nil {
+		ctx = context.WithValue(ctx, progressContextKey{}, callback)
+	}
 	if len(raw) > MaxRequest {
 		return failure("invalid_request")
 	}
@@ -418,12 +444,13 @@ func run(parent context.Context, r Request, dial dialFunc) Response {
 }
 
 type migrationResult struct {
-	Host     string          `json:"host"`
-	Endpoint string          `json:"endpoint"`
-	Profile  json.RawMessage `json:"profile"`
-	Users    int             `json:"users"`
-	Devices  int             `json:"devices"`
-	DNS      string          `json:"dns"`
+	Host        string          `json:"host"`
+	Endpoint    string          `json:"endpoint"`
+	Profile     json.RawMessage `json:"profile"`
+	Users       int             `json:"users"`
+	Devices     int             `json:"devices"`
+	DNS         string          `json:"dns"`
+	MovedDomain bool            `json:"movedDomain"`
 }
 
 func runMigration(parent context.Context, r Request, dial dialFunc) Response {
@@ -440,8 +467,10 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 		}
 		return failure(code)
 	}
+	reportProgress(ctx, "prepare", "Подготавливаем перенос…", 0, 6)
 	var archive []byte
 	if r.Action == "snapshot_restore" {
+		reportProgress(ctx, "snapshot", "Проверяем снимок…", 1, 6)
 		protected, err := os.ReadFile(r.SnapshotPath)
 		if err != nil || len(protected) < 1 || len(protected) > maxProtectedSnapshotBytes {
 			return failure("snapshot_read_failed")
@@ -465,6 +494,7 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 		stopSource := context.AfterFunc(ctx, func() { source.Close() })
 		defer stopSource()
 	}
+	reportProgress(ctx, "destination", "Проверяем новый VPS…", 2, 6)
 	destination, _, code := openMigrationSSH(ctx, target.Host, target.Port, target.Password, target.PrivateKey, target.Passphrase, target.Fingerprint, false, dial)
 	if code != "" {
 		return failure("migration_destination_" + code)
@@ -498,6 +528,7 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 		"name": r.Name, "action": "start", "sizes": []int{len(serverBundle), len(serverSource)}})
 	payload := io.MultiReader(bytes.NewReader(append(header, '\n')), bytes.NewReader(serverBundle), bytes.NewReader(serverSource))
 	started := commandStream(destination, startCommand, payload)
+	reportProgress(ctx, "install", "Устанавливаем Shadow Link на новый VPS…", 3, 6)
 	if !started.OK {
 		return failure("migration_destination_" + started.Error)
 	}
@@ -506,6 +537,7 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 	}
 
 	if r.Action != "snapshot_restore" {
+		reportProgress(ctx, "snapshot_source", "Создаём снимок исходного VPS…", 4, 6)
 		archive, code = createRemoteSnapshot(source)
 		if code != "" {
 			return failure(code)
@@ -516,6 +548,7 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 		}
 	}
 	manifest, code := restoreRemoteSnapshot(destination, archive, target.Endpoint)
+	reportProgress(ctx, "restore", "Восстанавливаем пользователей и настройки…", 5, 6)
 	clear(archive)
 	if code != "" {
 		return failure(code)
@@ -524,6 +557,7 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 		return failure(code)
 	}
 	profile := execute(destination, destinationRequest, "profile")
+	reportProgress(ctx, "verify", "Проверяем новое подключение…", 6, 6)
 	if !profile.OK || len(profile.Data) == 0 {
 		return failure("migration_verify_failed")
 	}
@@ -538,7 +572,7 @@ func runMigration(parent context.Context, r Request, dial dialFunc) Response {
 		dnsStatus = "manual"
 	}
 	return success(migrationResult{Host: target.Host, Endpoint: target.Endpoint, Profile: profile.Data,
-		Users: manifest.Users, Devices: manifest.Devices, DNS: dnsStatus})
+		Users: manifest.Users, Devices: manifest.Devices, DNS: dnsStatus, MovedDomain: target.MoveDomain})
 }
 
 func protectSnapshot(archive []byte, password string) ([]byte, error) {

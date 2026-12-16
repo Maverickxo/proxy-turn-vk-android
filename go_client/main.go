@@ -215,7 +215,10 @@ func main() {
 			fmt.Printf("PROVISION_RESULT|%s\n", encoded)
 			return
 		}
-		result := provision.RunJSON(ctx, raw)
+		result := provision.RunJSONWithProgress(ctx, raw, func(progress provision.Progress) {
+			encoded, _ := json.Marshal(progress)
+			fmt.Printf("PROVISION_PROGRESS|%s\n", encoded)
+		})
 		encoded, _ := json.Marshal(result)
 		fmt.Printf("PROVISION_RESULT|%s\n", encoded)
 		return

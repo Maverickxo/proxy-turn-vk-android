@@ -49,6 +49,7 @@ data class VpsProvisionRequest(
                 put("passphrase", if (discoveryOnly) "" else target.passphrase)
                 put("fingerprint", target.fingerprint)
                 put("duckdns_token", target.duckDnsToken)
+                if (target.moveDomain) put("move_domain", true)
             })
         }
         if (snapshotPath.isNotBlank()) put("snapshot_path", snapshotPath)
@@ -95,6 +96,8 @@ data class VpsMigrationRequest(
     val passphrase: String = "",
     val fingerprint: String = "",
     val duckDnsToken: String = "",
+    /** Explicit opt-in; false creates a second local VPS/profile identity. */
+    val moveDomain: Boolean = false,
 )
 
 data class VpsProvisionResult(
@@ -103,12 +106,22 @@ data class VpsProvisionResult(
     val data: JSONObject = JSONObject(),
 )
 
+data class VpsProvisionProgress(
+    val stage: String,
+    val title: String,
+    val completed: Int,
+    val total: Int,
+)
+
 /**
  * Executes the audited iOS provisioning transport from the app's private Go
  * binary. Secrets are passed in a mode-0600 cache file, never in argv/logcat.
  */
 class VpsProvisionRunner(private val context: Context) {
-    suspend fun run(request: VpsProvisionRequest): VpsProvisionResult = withContext(Dispatchers.IO) {
+    suspend fun run(
+        request: VpsProvisionRequest,
+        onProgress: (VpsProvisionProgress) -> Unit = {},
+    ): VpsProvisionResult = withContext(Dispatchers.IO) {
         val requestFile = File.createTempFile("shadowlink-vps-", ".json", context.cacheDir)
         runCatching { requestFile.setReadable(false, false) }
         runCatching { requestFile.setWritable(false, false) }
@@ -124,11 +137,28 @@ class VpsProvisionRunner(private val context: Context) {
                     environment()["TMPDIR"] = context.cacheDir.absolutePath
                 }
                 .start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
+            var payload: String? = null
+            process.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    when {
+                        line.startsWith(PROGRESS_PREFIX) -> {
+                            runCatching {
+                                val json = JSONObject(line.removePrefix(PROGRESS_PREFIX))
+                                onProgress(
+                                    VpsProvisionProgress(
+                                        stage = json.optString("stage"),
+                                        title = json.optString("title"),
+                                        completed = json.optInt("completed", 0),
+                                        total = json.optInt("total", 0),
+                                    )
+                                )
+                            }
+                        }
+                        line.startsWith(RESULT_PREFIX) -> payload = line.removePrefix(RESULT_PREFIX)
+                    }
+                }
+            }
             val exitCode = process.waitFor()
-            val payload = output.lineSequence()
-                .lastOrNull { it.startsWith(RESULT_PREFIX) }
-                ?.removePrefix(RESULT_PREFIX)
             if (exitCode != 0 || payload.isNullOrBlank()) {
                 val result = VpsProvisionResult(false, "transport_failed")
                 journal(request, result)
@@ -164,6 +194,7 @@ class VpsProvisionRunner(private val context: Context) {
 
     companion object {
         private const val RESULT_PREFIX = "PROVISION_RESULT|"
+        private const val PROGRESS_PREFIX = "PROVISION_PROGRESS|"
 
         fun errorText(code: String): String = when (code) {
             "invalid_request" -> "Проверьте публичный IPv4, SSH-порт и данные доступа."

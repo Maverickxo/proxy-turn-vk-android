@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.ManagedServer
 import com.wdtt.client.ServersStore
@@ -455,6 +456,15 @@ private fun ServerListScreen(
 
     LaunchedEffect(Unit) { serversStore.migrateLegacyServerIfNeeded() }
     val servers by serversStore.servers.collectAsStateWithLifecycle(initialValue = emptyList())
+    val selectedServerId by serversStore.selectedServerId.collectAsStateWithLifecycle(initialValue = null)
+    LaunchedEffect(servers, selectedServerId) {
+        val ready = servers.firstOrNull { it.setupStep == "ready" }
+        when {
+            ready == null && selectedServerId != null -> serversStore.setSelectedServerId(null)
+            ready != null && servers.none { it.id == selectedServerId && it.setupStep == "ready" } ->
+                serversStore.setSelectedServerId(ready.id)
+        }
+    }
 
     var multiSelectMode by rememberSaveable { mutableStateOf(false) }
     var selectedForDeploy by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
@@ -511,6 +521,8 @@ private fun ServerListScreen(
                                 isChecked = false,
                                 onCheckedChange = {},
                                 onOpenServer = { onOpenServer(server.id) },
+                                isSelected = selectedServerId == server.id,
+                                onSelectServer = { scope.launch { serversStore.setSelectedServerId(server.id) } },
                             )
                         }
                     }
@@ -523,6 +535,8 @@ private fun ServerListScreen(
                                 isChecked = false,
                                 onCheckedChange = {},
                                 onOpenServer = { onResumeSetup(server.id) },
+                                isSelected = false,
+                                onSelectServer = {},
                             )
                         }
                     }
@@ -597,6 +611,8 @@ private fun ServerCard(
     isChecked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     onOpenServer: () -> Unit,
+    isSelected: Boolean,
+    onSelectServer: () -> Unit,
 ) {
     SLCard(
         modifier = Modifier.clickable {
@@ -617,19 +633,31 @@ private fun ServerCard(
                 showChevron = true,
             )
         }
-        Text(
-            when (server.setupStep) {
-                "review" -> "Готов к установке"
-                "installing" -> "Установка · проверить состояние"
-                "vk" -> "Осталось настроить VK"
-                "ready" -> "Сервер настроен"
-                else -> "Не завершён ввод доступа"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                when (server.setupStep) {
+                    "review" -> "Готов к установке"
+                    "installing" -> "Установка · проверить состояние"
+                    "vk" -> "Осталось настроить VK"
+                    "ready" -> "Сервер настроен"
+                    else -> "Не завершён ввод доступа"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (server.setupStep == "ready") {
+                TextButton(onClick = onSelectServer) {
+                    Text(
+                        if (isSelected) "Выбран" else "Выбрать",
+                        color = if (isSelected) Color(0xFF43A047) else MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
         Text(
             "Состояние сервера ещё не проверено",
             style = MaterialTheme.typography.labelSmall,

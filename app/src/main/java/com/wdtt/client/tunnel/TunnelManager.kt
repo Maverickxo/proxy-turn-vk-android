@@ -534,7 +534,15 @@ object TunnelManager {
                 }
 
                 val hashCount = hashList.size.coerceIn(1, SettingsStore.MAX_VK_HASHES)
-                val vkAuthorizationMode = VKAuthorizationMode.fromStored(params.vkAuthMode)
+                val configuredVkAuthorizationMode = VKAuthorizationMode.fromStored(params.vkAuthMode)
+                // Old profiles may still carry "anonymous"/"automatic".
+                // They must never start the removed anonymous path: require a
+                // local VK credential and fail with the normal login prompt.
+                val vkAuthorizationMode = when (configuredVkAuthorizationMode) {
+                    VKAuthorizationMode.AUTHORIZED -> VKAuthorizationMode.AUTHORIZED
+                    VKAuthorizationMode.AUTOMATIC,
+                    VKAuthorizationMode.ANONYMOUS -> VKAuthorizationMode.AUTHORIZED
+                }
                 val serverVKMode = params.serverVkConfigJson.isNotBlank()
                 val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED || serverVKMode
                 val maxWorkers = if (accountMode) {
@@ -594,12 +602,6 @@ object TunnelManager {
 
                 cmd.add("-vk-auth")
                 cmd.add(vkAuthorizationMode.storedValue)
-
-                if (vkAuthorizationMode != VKAuthorizationMode.AUTHORIZED && !serverVKMode) {
-                    cmd.add("-vk-anon-path")
-                    cmd.add(params.vkAnonPath)
-                    updateLog("vk_anon_path", "[КЛИЕНТ] Режим VK: ${params.vkAnonPath}", 1, false)
-                }
 
                 cmd.add("-go-dns")
                 cmd.add(params.goDnsArg)
@@ -2818,7 +2820,7 @@ data class TunnelParams(
     val protocol: String = "udp",
     val captchaMode: String = "auto", // "auto", "wv" или "rjs"
     val captchaSolveMethod: String = "auto", // "manual" или "auto"
-    val vkAuthMode: String = "anonymous", // automatic | anonymous | authorized
+    val vkAuthMode: String = "authorized", // automatic | anonymous (legacy) | authorized
     val vkSource: String = "", // provided | server | personal; displayed, never sent to VK
     val vkAnonPath: String = "vkcalls", // "vkcalls" или "legacy" (только anonymous)
     val goDnsArg: String = "yandex", // yandex/cloudflare/google, doh-*, custom:IP, doh:URL

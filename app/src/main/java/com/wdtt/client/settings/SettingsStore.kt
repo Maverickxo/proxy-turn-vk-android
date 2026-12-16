@@ -454,7 +454,9 @@ class SettingsStore(context: Context) {
     // ═══ Captcha Solve Mode ═══
     val captchaMode: Flow<String> = dataStore.data.map { it[CAPTCHA_MODE] ?: "auto" }
     val captchaSolveMethod: Flow<String> = dataStore.data.map { it[CAPTCHA_SOLVE_METHOD] ?: "auto" }
-    val vkAuthMode: Flow<String> = dataStore.data.map { it[VK_AUTH_MODE] ?: "anonymous" }
+    // Anonymous VK calls were removed.  Missing/legacy values are normalized
+    // by VKAuthorizationMode.fromStored() to the account login flow.
+    val vkAuthMode: Flow<String> = dataStore.data.map { it[VK_AUTH_MODE] ?: "automatic" }
     val vkAnonPath: Flow<String> = dataStore.data.map { it[VK_ANON_PATH] ?: "vkcalls" }
     val goDnsPreset: Flow<String> = dataStore.data.map { normalizeGoDnsPreset(it[GO_DNS_PRESET]) }
     val goDnsCustom: Flow<String> = dataStore.data.map { it[GO_DNS_CUSTOM] ?: "" }

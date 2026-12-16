@@ -8,10 +8,12 @@ import org.junit.Test
 
 class VkCookieHeaderTest {
     @Test
-    fun profileModeMigrationKeepsOldProfilesAnonymous() {
-        assertEquals(VKAuthorizationMode.ANONYMOUS, VKAuthorizationMode.fromStored(null))
+    fun profileModeMigrationNeverRestoresAnonymousCalls() {
+        assertEquals(VKAuthorizationMode.AUTOMATIC, VKAuthorizationMode.fromStored(null))
+        assertEquals(VKAuthorizationMode.AUTOMATIC, VKAuthorizationMode.fromStored("anonymous"))
         assertEquals(VKAuthorizationMode.AUTHORIZED, VKAuthorizationMode.fromStored("account"))
         assertEquals(VKAuthorizationMode.AUTOMATIC, VKAuthorizationMode.fromStored("automatic"))
+        assertEquals(VKAuthorizationMode.AUTOMATIC, VKAuthorizationMode.fromStored("unknown"))
     }
 
     @Test

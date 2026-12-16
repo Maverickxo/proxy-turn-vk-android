@@ -232,7 +232,9 @@ fun SettingsTabContent(
     var useWVCaptcha by rememberSaveable { mutableStateOf(false) }
     var isManualMode by rememberSaveable { mutableStateOf(true) }
     var wbvManualMode by rememberSaveable { mutableStateOf(true) }
-    var vkAccountAuth by rememberSaveable { mutableStateOf(false) }
+    // Anonymous VK calls are no longer offered.  Keep this state for the
+    // existing layout/worker calculation, but it is always enabled.
+    var vkAccountAuth by rememberSaveable { mutableStateOf(true) }
     var vkAuthBusy by remember { mutableStateOf(false) }
     var vkLoggedIn by remember { mutableStateOf(false) }
     var manualPortsEnabled by rememberSaveable { mutableStateOf(false) }
@@ -361,7 +363,7 @@ fun SettingsTabContent(
         useWVCaptcha = captchaMode != "rjs"
         wbvManualMode = wbvCaptchaMethod != "auto"
         isManualMode = if (captchaMode == "wv") wbvManualMode else captchaMethod != "auto"
-        vkAccountAuth = !vkAuthMode.equals("anonymous", ignoreCase = true)
+        vkAccountAuth = true
         goDnsCustomInput = settingsStore.goDnsCustom.first()
         goDnsDohCustomInput = settingsStore.goDnsDohCustom.first().ifBlank {
             val legacy = settingsStore.goDnsCustom.first()
@@ -2230,23 +2232,16 @@ fun SettingsTabContent(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "Если анонимный режим не работает — включите и войдите в свой аккаунт VK. Подключение стабильнее.",
+                            "Вход в аккаунт VK обязателен для проверки хешей и подключения.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
-                        checked = vkAccountAuth,
-                        enabled = !tunnelRunning && !vkAuthBusy,
-                        onCheckedChange = { enabled ->
-                            vkAccountAuth = enabled
-                            scope.launch {
-                                val profile = profiles.firstOrNull { it.id == currentProfileId }
-                                val next = if (enabled) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.ANONYMOUS
-                                if (profile != null) profilesStore.saveProfile(profile.copy(vkAuthorizationMode = next))
-                                else settingsStore.saveVkAuthMode(next.storedValue)
-                            }
-                        }
+                    Text(
+                        "Обязательно",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
 

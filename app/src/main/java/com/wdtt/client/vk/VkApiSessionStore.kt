@@ -99,6 +99,9 @@ internal sealed interface VkSelectedCredential {
         fun usable(context: Context, nowSeconds: Long = System.currentTimeMillis() / 1_000L): VkSelectedCredential? {
             val apiStore = VkApiSessionStore(context)
             val api = apiStore.load()
+            // A stored API identity always owns the selection. Do not
+            // silently resurrect an older browser cookie when its token is
+            // expired or rejected; the user must renew this same account.
             if (api != null) return api.takeIf { it.isUsable(nowSeconds) }?.let(::Api)
             return VkSessionStore(context).cookieHeader().takeIf(String::isNotBlank)?.let(::Cookie)
         }

@@ -45,6 +45,7 @@ object VkCallHashGenerator {
         }
         var usingCachedToken = cachedToken != null
         val usingTypedAPI = apiSession != null
+        var forcedRenewAttempted = false
 
         val hashes = mutableListOf<String>()
         val total = count.coerceIn(1, SettingsStore.MAX_VK_HASHES)
@@ -54,10 +55,26 @@ object VkCallHashGenerator {
                 startCall(token)
             } catch (failure: VkCallApiFailure) {
                 if (usingTypedAPI) {
-                    if (failure.code in setOf(5, 10, 27, 28, 1117)) {
+                    if (VkSessionRenewalPolicy.shouldForceRefreshAfterCallError(failure.code, forcedRenewAttempted) &&
+                        apiSession?.commonToken != null
+                    ) {
+                        forcedRenewAttempted = true
+                        val refreshed = try {
+                            VkSessionRenewal.ensureFresh(context, force = true)
+                        } catch (refreshFailure: Exception) {
+                            throw IllegalStateException(
+                                "Сессия VK завершена. Войдите в VK повторно",
+                                refreshFailure,
+                            )
+                        }
+                        token = refreshed?.token?.takeIf(String::isNotBlank)
+                            ?: throw IllegalStateException("Сессия VK завершена. Войдите в VK повторно")
+                        startCall(token)
+                    } else if (failure.code in setOf(5, 10, 27, 28, 1117)) {
                         throw IllegalStateException("Сессия VK завершена. Войдите в VK повторно")
+                    } else {
+                        throw failure
                     }
-                    throw failure
                 }
                 if (failure.code == 10) {
                     // VK uses code 10 for a token/session pair that may still

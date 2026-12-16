@@ -78,6 +78,9 @@ class VkNativeQrAuthTest {
         assertFalse(VkSessionRenewalPolicy.canUseAfterRefreshFailure(expired, now))
         val valid = expired.copy(expiresAtSeconds = (now + 300).toDouble())
         assertTrue(VkSessionRenewalPolicy.canUseAfterRefreshFailure(valid, now))
+        assertTrue(VkSessionRenewalPolicy.shouldForceRefreshAfterCallError(1117, false))
+        assertFalse(VkSessionRenewalPolicy.shouldForceRefreshAfterCallError(1117, true))
+        assertFalse(VkSessionRenewalPolicy.shouldForceRefreshAfterCallError(9005, false))
     }
 
     @Test

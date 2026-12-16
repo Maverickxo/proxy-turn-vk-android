@@ -13,6 +13,9 @@ internal object VkSessionRenewalPolicy {
 
     fun canUseAfterRefreshFailure(session: VkApiSession, nowSeconds: Long): Boolean =
         session.isUsable(nowSeconds)
+
+    fun shouldForceRefreshAfterCallError(code: Int, alreadyAttempted: Boolean): Boolean =
+        code == 1117 && !alreadyAttempted
 }
 
 /** Rotates QR API credentials before expiry without touching rooms or connection profiles. */
@@ -23,6 +26,7 @@ internal object VkSessionRenewal {
         context: Context,
         nowSeconds: Long = System.currentTimeMillis() / 1_000L,
         transportFactory: (Context) -> VkQrHttpTransport = VkQrHttpTransport::forContext,
+        force: Boolean = false,
     ): VkApiSession? = mutex.withLock {
         val store = VkApiSessionStore(context)
         val current = store.load() ?: return@withLock null
@@ -31,7 +35,7 @@ internal object VkSessionRenewal {
             if (current.isUsable(nowSeconds)) return@withLock current
             throw VkQrFailure(VkQrFailureReason.EXPIRED)
         }
-        if (!VkSessionRenewalPolicy.needsRefresh(current, nowSeconds)) return@withLock current
+        if (!force && !VkSessionRenewalPolicy.needsRefresh(current, nowSeconds)) return@withLock current
 
         val refreshed = try {
             transportFactory(context).refresh(commonToken, current.userID)

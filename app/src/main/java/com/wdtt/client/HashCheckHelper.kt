@@ -31,34 +31,10 @@ object HashCheckHelper {
     ): Map<Int, HashCheckResult> {
         if (hashes.isEmpty()) return emptyMap()
 
-        if (authorizationMode == VKAuthorizationMode.AUTHORIZED) {
-            return checkAuthorizedHashes(context, hashes, onUpdate)
-        }
-
-        val anonymous = checkAnonymousHashes(
-            context = context,
-            hashes = hashes,
-            captchaMode = captchaMode,
-            vkAnonPath = vkAnonPath,
-            goDnsArg = goDnsArg,
-            onUpdate = onUpdate,
-        )
-        if (authorizationMode != VKAuthorizationMode.AUTOMATIC) return anonymous
-
-        val authRequired = hashes.filter { (slot, _) ->
-            anonymous[slot]?.let { result ->
-                result.status == "auth_required" || isVkAuthRequiredHashCheck(result.message)
-            } == true
-        }
-        if (authRequired.isEmpty()) return anonymous
-
-        if (!VkSelectedCredential.hasStored(context)) {
-            return anonymous + authRequired.associate { (slot, hash) ->
-                slot to HashCheckResult(hash, "auth_required", "Требуется вход в VK")
-            }
-        }
-
-        return anonymous + checkAuthorizedHashes(context, authRequired, onUpdate)
+        // The anonymous VK Calls path was retired after VK disabled anonymous
+        // calls.  Keep the old arguments for snapshot/source compatibility,
+        // but every user-facing check now uses the typed/cookie account path.
+        return checkAuthorizedHashes(context, hashes, onUpdate)
     }
 
     private suspend fun checkAuthorizedHashes(

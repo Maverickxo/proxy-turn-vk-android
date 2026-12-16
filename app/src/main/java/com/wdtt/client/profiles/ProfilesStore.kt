@@ -22,6 +22,12 @@ import org.json.JSONObject
 
 enum class VKAuthorizationMode(val storedValue: String) {
     AUTOMATIC("automatic"),
+    /**
+     * Kept only so old snapshots can still be decoded.  Anonymous user
+     * authorization is no longer a valid Android tunnel mode; callers must
+     * normalize it before starting a tunnel.
+     */
+    @Deprecated("Anonymous VK calls are no longer supported")
     ANONYMOUS("anonymous"),
     AUTHORIZED("authorized");
 
@@ -29,7 +35,11 @@ enum class VKAuthorizationMode(val storedValue: String) {
         fun fromStored(value: String?): VKAuthorizationMode = when (value?.trim()?.lowercase()) {
             "automatic" -> AUTOMATIC
             "authorized", "account" -> AUTHORIZED
-            else -> ANONYMOUS
+            // Legacy profiles used null/anonymous as the default.  Keep the
+            // automatic state in the model so the user can be prompted for
+            // VK login, but never silently fall back to anonymous calls.
+            "anonymous", null, "" -> AUTOMATIC
+            else -> AUTOMATIC
         }
     }
 }

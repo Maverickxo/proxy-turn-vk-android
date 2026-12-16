@@ -1189,6 +1189,9 @@ type credCacheFile struct {
 	// lease on it ended (Unix seconds) — the relay's quota clock, which is the
 	// RELAY's under one okcdn user id, not any slot's. Absent in older files.
 	RelayUsedAt map[string]int64 `json:"relay_used_at,omitempty"`
+	// PathGhosts (authenticated mode): exact seats that may still exist on a
+	// relay after a network handover. Older cache files simply have none.
+	PathGhosts map[string]relayGhostCache `json:"path_ghosts,omitempty"`
 }
 
 type credCacheEntry struct {
@@ -1263,6 +1266,13 @@ type credPool struct {
 	// relayUsedAt (cookie mode): relay → the last moment a lease on it ended;
 	// the quota clock of the RELAY — see relayQuarantineUntilLocked.
 	relayUsedAt map[string]time.Time
+	// relayGhosts is the bounded old-path quota reservation. It is separate
+	// from relayUsedAt: the former is an exact seat count, the latter only a
+	// timestamp used by cookie-mode cache quarantine.
+	relayGhosts      map[string]relayGhost
+	ghostOutstanding map[leaseKey]map[string]int
+	pathGhostTimer   *time.Timer
+	pathGhostWakeAt  time.Time
 	// the override list's re-resolution (credpool_relay.go reresolveOverride)
 	overrideResolving  bool
 	overrideResolvedAt time.Time
@@ -1793,10 +1803,12 @@ func newCredPool(ctx context.Context, size int, cooldown time.Duration, cachePat
 		// (size = ceil(N·2/5) ⇒ ceil(size/4) = ceil(N/10)) and for pools
 		// built without a connection count (tests); production callers
 		// overwrite it through setColdStartTarget.
-		coldStartTarget: (size + 3) / 4,
-		health:          newRelayHealth(),
-		cursor:          map[int]int{},
-		relayUsedAt:     map[string]time.Time{},
+		coldStartTarget:  (size + 3) / 4,
+		health:           newRelayHealth(),
+		cursor:           map[int]int{},
+		relayUsedAt:      map[string]time.Time{},
+		relayGhosts:      map[string]relayGhost{},
+		ghostOutstanding: map[leaseKey]map[string]int{},
 	}
 	if cachePath != "" {
 		cp.loadFromDisk()
@@ -2060,6 +2072,15 @@ func (cp *credPool) loadFromDisk() {
 			}
 		}
 	}
+	if authenticatedCredMode(cp.mode) && len(f.PathGhosts) > 0 {
+		for relay, cached := range f.PathGhosts {
+			if relay == "" || cached.Seats <= 0 || cached.Until <= now.Unix() {
+				continue
+			}
+			cp.relayGhosts[relay] = relayGhost{Seats: cached.Seats, Until: time.Unix(cached.Until, 0)}
+		}
+		cp.armPathGhostTimerLocked()
+	}
 	log.Printf("credpool: loaded %d slots from disk (%d skipped); file saved at %s",
 		loaded, skipped, time.Unix(f.SavedAt, 0).Format(time.RFC3339))
 }
@@ -2159,6 +2180,14 @@ func (cp *credPool) saveToDisk() {
 					f.RelayUsedAt = map[string]int64{}
 				}
 				f.RelayUsedAt[relay] = at.Unix()
+			}
+		}
+		for relay, ghost := range cp.relayGhosts {
+			if ghost.Seats > 0 && now.Before(ghost.Until) {
+				if f.PathGhosts == nil {
+					f.PathGhosts = make(map[string]relayGhostCache)
+				}
+				f.PathGhosts[relay] = relayGhostCache{Seats: ghost.Seats, Until: ghost.Until.Unix()}
 			}
 		}
 	}
@@ -2889,6 +2918,11 @@ func (cp *credPool) release(slot int, creds *TURNCreds, addr string) {
 	on := addr != "" && cp.seats[k][addr] > 0
 	seatsBefore := cp.seats[k][addr]
 	if on {
+		// If this lease belonged to the old-path snapshot, stop treating it as
+		// a local overlap once it is released. The relayGhost reservation stays
+		// until its bounded lifetime expires, because the deallocate may have
+		// been sent over the dead interface.
+		cp.releasePathGhostOutstandingLocked(k, addr)
 		cp.seats[k][addr]--
 		if cp.seats[k][addr] == 0 {
 			delete(cp.seats[k], addr)
@@ -3230,6 +3264,7 @@ func (cp *credPool) MarkInUseSlotsForPathChange() {
 	// (subsequent "skipping slot 4 (VK-saturated)" lines confirm) — only
 	// the marking log itself was lost.
 	markedSlots := make([]int, 0, cp.size)
+	ghostsChanged := false
 	// live: sessions run on this pool's credentials right now — this event has
 	// something to protect and counts for cascade detection. 🚨 Read from the
 	// record of leases still out (credPool.holders), not from the entries: a
@@ -3286,6 +3321,23 @@ func (cp *credPool) MarkInUseSlotsForPathChange() {
 			active := e.active
 			if relay != "" {
 				active = cp.seatsOnLocked(slot, relay)
+			}
+			// An authenticated relay may have spare quota after the handover.
+			// Preserve that headroom instead of benching the entire credential:
+			// reserve the exact old-path seats and let roomOnLocked use the rest.
+			// A full relay is still marked as saturated, while anonymous pools
+			// retain their historical all-or-nothing path pause.
+			if active > 0 && authenticatedCredMode(cp.mode) {
+				cap := cp.capOnLocked(relay)
+				if cap < unlimitedCap {
+					if cp.capturePathGhostLocked(slot, relay, active, now.Add(vkAllocLifetime+safetyBuffer)) {
+						ghostsChanged = true
+					}
+					if active < cap {
+						log.Printf("credpool: path-change — reserved %d old-path seat(s) on %s; %d seat(s) remain usable", active, relay, cap-active)
+						continue
+					}
+				}
 			}
 
 			// Smart-pause anchor selection:
@@ -3372,6 +3424,12 @@ func (cp *credPool) MarkInUseSlotsForPathChange() {
 		cp.lastPathEventAt = now
 	} else {
 		log.Printf("credpool: path event with nothing live — not counted for cascade detection")
+	}
+	if ghostsChanged {
+		// Persistence is best-effort and deliberately outside the pool lock;
+		// the periodic saver provides a second chance if the process exits
+		// before this write completes.
+		go cp.saveToDisk()
 	}
 }
 

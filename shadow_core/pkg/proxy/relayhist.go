@@ -233,7 +233,12 @@ func (cp *credPool) unattributedLocked(slot int) int {
 // FIRST unmarked candidate while the connection's cursor dialled the second
 // — a third seat on a relay with a quota of two). Caller holds cp.mu.
 func (cp *credPool) roomOnLocked(slot int, relay string) bool {
-	return cp.seatsOnLocked(slot, relay)+cp.unattributedLocked(slot) < cp.capOnLocked(relay)
+	// After a network handover, some of the local leases may still exist on
+	// the old physical path while the relay keeps their allocations alive. A
+	// path ghost reserves those exact seats; subtract the overlap so they are
+	// not counted twice, then leave only the remaining relay quota available.
+	seats := cp.effectiveRelaySeatsLocked(slot, relay, time.Now())
+	return seats+cp.unattributedLocked(slot) < cp.capOnLocked(relay)
 }
 
 // freshOnLocked: the credential in slot may be handed out for relay as far as

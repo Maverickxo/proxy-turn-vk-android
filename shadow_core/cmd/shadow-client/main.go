@@ -580,6 +580,10 @@ func readCommands(ctx context.Context, cancel context.CancelFunc, p *proxy.Proxy
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
 		switch {
+		case strings.HasPrefix(line, "UI_STATS|"):
+			liveUI.Store(line == "UI_STATS|live")
+		case strings.HasPrefix(line, "DETAIL_LOGS|"):
+			proxy.SetDetailedDiagnostics(line == "DETAIL_LOGS|on")
 		case line == "STOP":
 			cancel()
 			return
@@ -658,20 +662,27 @@ func emitDiagnostics(p *proxy.Proxy) {
 	emit(map[string]any{"ev": "end"})
 }
 
+var liveUI atomic.Bool
+
 func publishStats(ctx context.Context, p *proxy.Proxy) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	lastCaptcha := ""
+	var schedule statsSchedule
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			stats := p.GetStats()
-			if stats.CaptchaImageURL != "" && stats.CaptchaImageURL != lastCaptcha {
-				lastCaptcha = stats.CaptchaImageURL
-				fmt.Printf("CAPTCHA_SOLVE|selected|%s|\n", stats.CaptchaImageURL)
+		case now := <-ticker.C:
+			active, rtt, captcha := p.HealthSample()
+			if captcha != "" && captcha != lastCaptcha {
+				fmt.Printf("CAPTCHA_SOLVE|selected|%s|\n", captcha)
 			}
+			lastCaptcha = captcha
+			if !schedule.due(now, liveUI.Load(), active, rtt) {
+				continue
+			}
+			stats := p.GetStats()
 			payload, _ := json.Marshal(map[string]any{
 				"active":            stats.ActiveConns,
 				"total":             stats.TotalConns,

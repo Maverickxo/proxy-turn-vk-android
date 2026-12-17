@@ -494,7 +494,7 @@ fun ProfilesTab(
         onImportHandled()
     }
 
-    LaunchedEffect(profiles) {
+    com.wdtt.client.VisibleEffect(profiles, savedManualPortsEnabled, savedServerDtlsPort) {
         val androidId = DeviceIdentity.stableUuid(context)
         val dtlsPort = if (savedManualPortsEnabled) savedServerDtlsPort else 56000
         while (true) {

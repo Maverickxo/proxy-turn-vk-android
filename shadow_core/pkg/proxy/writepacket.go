@@ -50,11 +50,15 @@ func (p *Proxy) writePacket(item sendItem, txConnIdx int, write func(pkt []byte,
 
 	// One clock read serves both the residence stamp and the write deadline.
 	now := time.Now()
-	p.sendWait.observe(item.at, now.UnixNano())
-
-	w0 := time.Now()
-	err := write(item.buf, now)
-	p.writeWait.observe(w0.UnixNano(), time.Now().UnixNano())
+	var err error
+	if item.at != 0 && detailedDiagnostics.Load() {
+		p.sendWait.observe(item.at, now.UnixNano())
+		w0 := time.Now()
+		err = write(item.buf, now)
+		p.writeWait.observe(w0.UnixNano(), time.Now().UnixNano())
+	} else {
+		err = write(item.buf, now)
+	}
 	if err != nil {
 		return err
 	}

@@ -186,13 +186,17 @@ class ProfilesStore(context: Context) {
                 val workers = prefs[workersKey(id)] ?: 9
                 val port = prefs[portKey(id)] ?: 9000
                 val enc = prefs[passKey(id)] ?: ""
-                val pass = secureStore.decrypt(enc) ?: ""
+                // A failed decrypt means the keystore is unavailable or the
+                // record is corrupt. Do not surface an empty password and
+                // later overwrite the durable profile with that value.
+                val pass = secureStore.decrypt(enc)
+                if (enc.startsWith("v1:") && pass == null) continue
                 val traffic = prefs[trafficKey(id)] ?: 0.0
                 val groupId = prefs[groupIdKey(id)] ?: ""
                 val useGlobal = prefs[useGlobalHashesKey(id)] ?: true
                 val diagKey = secureStore.decrypt(prefs[diagKeyKey(id)] ?: "") ?: ""
                 list.add(ConnectionProfile(
-                    id, name, peer, hashes, workers, port, pass, traffic, groupId, useGlobal, diagKey,
+                    id, name, peer, hashes, workers, port, pass ?: "", traffic, groupId, useGlobal, diagKey,
                     prefs[serverWgPortKey(id)] ?: 0,
                     prefs[serverRawPortKey(id)] ?: 0,
                     prefs[serverDirectPortKey(id)] ?: 0,
@@ -772,13 +776,14 @@ class ProfilesStore(context: Context) {
         val workers = prefs[workersKey(id)] ?: 9
         val port = prefs[portKey(id)] ?: 9000
         val enc = prefs[passKey(id)] ?: ""
-        val pass = secureStore.decrypt(enc) ?: ""
+        val pass = secureStore.decrypt(enc)
+        if (enc.startsWith("v1:") && pass == null) return null
         val traffic = prefs[trafficKey(id)] ?: 0.0
         val groupId = prefs[groupIdKey(id)] ?: ""
         val useGlobal = prefs[useGlobalHashesKey(id)] ?: hashes.isBlank()
         val diagKey = secureStore.decrypt(prefs[diagKeyKey(id)] ?: "") ?: ""
         return ConnectionProfile(
-            id, name, peer, hashes, workers, port, pass, traffic, groupId, useGlobal, diagKey,
+            id, name, peer, hashes, workers, port, pass ?: "", traffic, groupId, useGlobal, diagKey,
             prefs[serverWgPortKey(id)] ?: 0,
             prefs[serverRawPortKey(id)] ?: 0,
             prefs[serverDirectPortKey(id)] ?: 0,

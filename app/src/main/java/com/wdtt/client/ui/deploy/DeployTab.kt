@@ -199,7 +199,7 @@ private fun LegacyDeployScreen(initialServerId: String?, onBack: () -> Unit) {
     var successCountdown by rememberSaveable { mutableIntStateOf(5) }
     var wizardStep by rememberSaveable { mutableIntStateOf(0) }
 
-    LaunchedEffect(showSuccessBanner) {
+    com.wdtt.client.VisibleEffect(showSuccessBanner) {
         if (showSuccessBanner) {
             while (successCountdown > 0) {
                 kotlinx.coroutines.delay(1000)

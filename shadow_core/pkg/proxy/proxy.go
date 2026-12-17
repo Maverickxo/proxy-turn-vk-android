@@ -1526,6 +1526,9 @@ func (p *Proxy) runDiagnosticHeartbeat(ctx context.Context, window, interval tim
 				log.Printf("proxy: heartbeat window expired — stopping diagnostic")
 				return
 			}
+			if !detailedDiagnostics.Load() {
+				continue
+			}
 			var ms runtime.MemStats
 			runtime.ReadMemStats(&ms)
 			rss := "n/a"
@@ -1737,7 +1740,10 @@ func (p *Proxy) SendPacket(data []byte) error {
 	// over-statement is BOUNDED, per interval, by the `sendch-block` total
 	// printed beside it on the same memstats line. When that reads `0s/0`, every
 	// residence in the interval is exact.
-	item := sendItem{buf: buf, at: time.Now().UnixNano()}
+	item := sendItem{buf: buf}
+	if detailedDiagnostics.Load() {
+		item.at = time.Now().UnixNano()
+	}
 	// Try without blocking first, so the slow path below runs ONLY when there
 	// was genuinely no room. That is what makes the blocked-time counter exact:
 	// it measures waiting, not the cost of measuring.
@@ -1834,7 +1840,9 @@ func (p *Proxy) ReceivePacketUntil(done <-chan struct{}, buf []byte) (int, error
 		// "the downlink arrives near-ordered". This point is single-threaded
 		// (one conn.ReceiveFunc ⇒ one RoutineReceiveIncoming) and is by
 		// construction the order wireguard-go gets. → rxreorder.go
-		downlinkReorder.observeRx(pkt)
+		if detailedDiagnostics.Load() {
+			downlinkReorder.observeRx(pkt)
+		}
 		n := copy(buf, pkt)
 		// pkt was allocated via recvPktPoolGet by the producer recv
 		// goroutine — return to pool now that contents are copied out.
@@ -4003,6 +4011,9 @@ func (p *Proxy) logConnStatsLoop(ctx context.Context) {
 // 540 KB) as not-idle, which is intentional — we want to see those in
 // the per-conn list, not bucket them away.
 func (p *Proxy) dumpConnStats(prevTx, prevRx []int64, prevTime time.Time, label string) {
+	if !detailedDiagnostics.Load() {
+		return
+	}
 	n := len(p.connTxBytes)
 	if n == 0 {
 		return
@@ -4194,6 +4205,16 @@ var TaskVMInfoFn func() TaskVMInfo
 // A/B logs collected that night, one had 1 s ticks over the interesting burst,
 // one had them over the dead gap between runs, and one had none at all.
 // A diagnostic you cannot aim is not an instrument.
+var detailedDiagnostics atomic.Bool
+
+func SetDetailedDiagnostics(on bool) { detailedDiagnostics.Store(on) }
+
+// Fast health sampling must not walk the credential pool or build UI snapshots.
+func (p *Proxy) HealthSample() (int32, time.Duration, string) {
+	url, _ := p.captchaImageURL.Load().(string)
+	return p.activeConns.Load(), time.Duration(p.turnRTTns.Load()), url
+}
+
 var memstatsFastTicks atomic.Bool
 
 // SetMemstatsFastTicks turns the forced 1 s cadence on or off. Safe at any time:
@@ -4299,6 +4320,14 @@ func (p *Proxy) logMemStatsLoop(ctx context.Context) {
 	var prevForced bool
 
 	dump := func(label string) {
+		if !detailedDiagnostics.Load() {
+			if curInterval != normalInterval {
+				tick.Reset(normalInterval)
+				curInterval = normalInterval
+			}
+			prevHeapAlloc = 0
+			return
+		}
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		rssStr := "n/a"
@@ -4581,6 +4610,9 @@ func (p *Proxy) OnPathTransition() {
 }
 
 func (p *Proxy) LogPathSnapshot(label string) {
+	if !detailedDiagnostics.Load() {
+		return
+	}
 	osDefault := pathSnapshotOSDefault()
 
 	inSync := 0

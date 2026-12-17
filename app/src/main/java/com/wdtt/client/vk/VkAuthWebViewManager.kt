@@ -1658,9 +1658,21 @@ class VkAuthActivity : ComponentActivity() {
                 }
             }
         }
-        if (screenMode == VkAuthScreenMode.LOGIN || awaitingLoginBeforeJoin) {
+    }
+
+    override fun onStart() {
+        super.onStart()
+        webViewRef?.onResume()
+        cookiePollHandler.removeCallbacks(cookiePoll)
+        if (!isFinishing && (screenMode == VkAuthScreenMode.LOGIN || awaitingLoginBeforeJoin)) {
             cookiePollHandler.post(cookiePoll)
         }
+    }
+
+    override fun onStop() {
+        cookiePollHandler.removeCallbacks(cookiePoll)
+        webViewRef?.onPause()
+        super.onStop()
     }
 
     private fun checkTokenAndClose(pageUrl: String?) {

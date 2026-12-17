@@ -21,10 +21,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,6 +102,8 @@ import com.wdtt.client.ui.ShadowBackgroundScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.ui.draw.drawWithContent
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -201,13 +199,39 @@ class MainActivity : ComponentActivity() {
         prepareVpnThen { TunnelControl.startFromSavedSettings(applicationContext) }
     }
 
+    private val uiVisible = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val displayReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            updateVisibility()
+        }
+    }
+
+    private fun updateVisibility() {
+        uiVisible.value = getSystemService(android.os.PowerManager::class.java).isInteractive &&
+            !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+        if (!uiVisible.value) {
+            TunnelManager.setUiDemand(false, false)
+            profileSyncJob?.cancel()
+        } else if (profileSyncJob?.isActive != true) {
+            startProfileSync()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        registerReceiver(displayReceiver, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        })
+        updateVisibility()
         activeActivities++
         currentActivity = this
         ManlCaptchaWebViewManager.checkAndShowPendingCaptcha(this)
         VkAuthWebViewManager.checkAndShowPendingAuth(this)
-        profileSyncJob?.cancel()
+    }
+
+    private fun startProfileSync() {
         profileSyncJob = lifecycleScope.launch {
             var failureDelayMs: Long? = null
             while (isActive) {
@@ -227,11 +251,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateVisibility()
         // Continue automatically after the user grants "install unknown apps".
         UpdateInstaller.resumePendingInstall(this)
     }
 
     override fun onStop() {
+        unregisterReceiver(displayReceiver)
+        uiVisible.value = false
+        if (currentActivity === this) TunnelManager.setUiDemand(false, false)
         ProfileSyncCoordinator.captureOnBackground(applicationContext)
         profileSyncJob?.cancel()
         profileSyncJob = null
@@ -261,24 +289,26 @@ class MainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
 
             WDTTTheme(themeMode = themeMode, dynamicColor = isDynamicColor, themePalette = themePalette) {
-                MainScreen(
-                    settingsStore = settingsStore,
-                    themeMode = themeMode,
-                    onThemeChange = { mode ->
-                        scope.launch {
-                            settingsStore.saveThemeMode(mode)
+                CompositionLocalProvider(LocalUiVisibility provides uiVisible) {
+                    MainScreen(
+                        settingsStore = settingsStore,
+                        themeMode = themeMode,
+                        onThemeChange = { mode ->
+                            scope.launch {
+                                settingsStore.saveThemeMode(mode)
+                            }
+                        },
+                        isDynamicColor = isDynamicColor,
+                        onDynamicColorChange = { enabled ->
+                            scope.launch { settingsStore.saveDynamicColor(enabled) }
+                        },
+                        currentPalette = themePalette,
+                        onPaletteChange = { palette ->
+                            scope.launch { settingsStore.saveThemePalette(palette) }
                         }
-                    },
-                    isDynamicColor = isDynamicColor,
-                    onDynamicColorChange = { enabled ->
-                        scope.launch { settingsStore.saveDynamicColor(enabled) }
-                    },
-                    currentPalette = themePalette,
-                    onPaletteChange = { palette ->
-                        scope.launch { settingsStore.saveThemePalette(palette) }
-                    }
-                )
-                ProfileSyncConflictDialog()
+                    )
+                    ProfileSyncConflictDialog()
+                }
             }
         }
     }
@@ -406,6 +436,13 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var settingsPage by rememberSaveable { mutableIntStateOf(0) }
+    val detailedStats = selectedTab == 3 && settingsPage == 8
+    val cardStats by settingsStore.vpnCardStats.collectAsStateWithLifecycle(initialValue = true)
+    val routeAnimation by settingsStore.darkMatterRoutes.collectAsStateWithLifecycle(initialValue = true)
+    val liveStats = detailedStats || (selectedTab == 0 && (cardStats || routeAnimation))
+    VisibleEffect(liveStats, detailedStats) {
+        TunnelManager.setUiDemand(liveStats, detailedStats)
+    }
     var connectionsManager by rememberSaveable { mutableStateOf(false) }
     var showNewVpsWizard by rememberSaveable { mutableStateOf(false) }
     var requestCreateProfile by remember { mutableStateOf(false) }
@@ -416,7 +453,6 @@ fun MainScreen(
     )
     val includeBetaUpdates by settingsStore.includeBetaUpdates.collectAsStateWithLifecycle(initialValue = false)
     val autoSwitchToLogs by settingsStore.autoSwitchToLogs.collectAsStateWithLifecycle(initialValue = true)
-    val dockPulse by settingsStore.dockPulse.collectAsStateWithLifecycle(initialValue = true)
     val dockAccentMode by settingsStore.dockAccentMode.collectAsStateWithLifecycle(initialValue = "ice")
     val darkMatterColor by settingsStore.darkMatterColor.collectAsStateWithLifecycle(initialValue = "iceBlue")
     var pendingSwitchToLogs by remember { mutableStateOf(false) }
@@ -540,8 +576,9 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(updateCheckIntervalHours, includeBetaUpdates) {
-        if (updateCheckIntervalHours == UPDATE_CHECK_NEVER) return@LaunchedEffect
+    var startupChecked by remember { mutableStateOf(false) }
+    VisibleEffect(updateCheckIntervalHours, includeBetaUpdates) {
+        if (updateCheckIntervalHours == UPDATE_CHECK_NEVER) return@VisibleEffect
 
         val intervalMillis = updateIntervalHoursToMillis(updateCheckIntervalHours)
             ?: updateIntervalHoursToMillis(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS)
@@ -576,13 +613,16 @@ fun MainScreen(
             }
         }
 
-        runUpdateCheck("startup")
+        if (!startupChecked) {
+            runUpdateCheck("startup")
+            startupChecked = true
+        }
 
         while (isActive) {
             val now = System.currentTimeMillis()
             val lastCheck = settingsStore.updateLastCheckAt.first()
             val nextCheckAt = lastCheck + intervalMillis
-            val waitMs = (nextCheckAt - now).coerceAtLeast(intervalMillis)
+            val waitMs = (nextCheckAt - now).coerceAtLeast(1_000L)
             delay(waitMs)
             if (isActive) {
                 runUpdateCheck("periodic")
@@ -600,9 +640,11 @@ fun MainScreen(
         showNewVpsWizard = false
     }
 
+    val drawUi by LocalUiVisibility.current.collectAsState()
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .drawWithContent { if (drawUi) drawContent() }
             .background(if (selectedTab == 0) ShadowLinkColors.Base else MaterialTheme.colorScheme.background)
     ) {
 
@@ -753,7 +795,6 @@ fun MainScreen(
                     dragProgress = dragProgress,
                     unreadErrors = unreadErrors,
                     tunnelRunning = tunnelRunning,
-                    pulseEnabled = dockPulse,
                     syncAccent = dockAccentMode == "sync",
                     darkMatterColor = darkMatterColor,
                     darkScene = selectedTab == 0,
@@ -835,7 +876,6 @@ private fun ProxyNavigationBar(
     dragProgress: Float,
     unreadErrors: Int,
     tunnelRunning: Boolean,
-    pulseEnabled: Boolean,
     syncAccent: Boolean,
     darkMatterColor: String,
     darkScene: Boolean,
@@ -856,14 +896,6 @@ private fun ProxyNavigationBar(
     val indicatorIndex = remember { Animatable(0f) }
     val selectedVisualIndex = navItems.indexOfFirst { it.id == selectedTab }.coerceAtLeast(0)
     val dragVisualIndex = indicatorIndex.value
-    val pulseTransition = rememberInfiniteTransition(label = "dock_pulse")
-    val pulse by pulseTransition.animateFloat(
-        initialValue = .55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
-        label = "dock_pulse_alpha",
-    )
-
     LaunchedEffect(selectedVisualIndex, navItems) {
         if (dragTargetIndex !in navItems.indices) {
             indicatorIndex.animateTo(
@@ -1082,5 +1114,22 @@ private fun AppBackdrop(modifier: Modifier = Modifier) {
                     if (isDark) Modifier else Modifier.border(1.dp, lightOrbOutline.copy(alpha = 0.20f), androidx.compose.foundation.shape.CircleShape)
                 )
         )
+    }
+}
+
+internal val LocalUiVisibility = staticCompositionLocalOf<kotlinx.coroutines.flow.StateFlow<Boolean>> {
+    error("Missing activity visibility")
+}
+
+// Lifecycle can pause Compose frames before a recomposition sees ON_STOP.
+// Cancel the work directly from the visibility flow, independent of rendering.
+@Composable
+internal fun VisibleEffect(vararg keys: Any?, block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+    val visibility = LocalUiVisibility.current
+    val currentBlock by rememberUpdatedState(block)
+    LaunchedEffect(visibility, *keys) {
+        visibility.collectLatest { visible ->
+            if (visible) kotlinx.coroutines.coroutineScope { currentBlock() }
+        }
     }
 }

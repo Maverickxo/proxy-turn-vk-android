@@ -582,10 +582,15 @@ fun ShadowNetworkActivityScreen(settingsStore: SettingsStore) {
     var message by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        TunnelManager.requestTrafficCapture("status")
+    val canCapture = connected && TunnelManager.supportsTrafficCapture()
+    com.wdtt.client.VisibleEffect(canCapture) {
+        if (canCapture) TunnelManager.requestTrafficCapture("status")
+    }
+    com.wdtt.client.VisibleEffect(capture.running, capture.untilMs) {
+        if (!capture.running) return@VisibleEffect
         while (true) {
             now = System.currentTimeMillis()
+            if (now >= capture.untilMs) break
             delay(1_000)
         }
     }
@@ -633,6 +638,7 @@ fun ShadowNetworkActivityScreen(settingsStore: SettingsStore) {
                 "Состояние",
                 when {
                     !connected -> "VPN отключён"
+                    !canCapture -> "Доступно только в режиме Raw TUN"
                     capture.running -> "Собираем · ${remaining} с"
                     capture.updatedAtMs > 0 -> "Сбор остановлен"
                     else -> "Готов к сбору"
@@ -645,7 +651,7 @@ fun ShadowNetworkActivityScreen(settingsStore: SettingsStore) {
                     val action = if (capture.running) "stop" else "start"
                     if (!TunnelManager.requestTrafficCapture(action)) message = "VPN-процесс не ответил."
                 },
-                enabled = connected,
+                enabled = canCapture,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             ) {
                 Icon(if (capture.running) Icons.Outlined.Terminal else Icons.Outlined.Language, null)
@@ -1327,7 +1333,6 @@ fun ShadowAdvancedScreen(
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
     val enabled by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
     val detailedLogs by settingsStore.detailedLogs.collectAsStateWithLifecycle(initialValue = false)
-    val vkPath by settingsStore.vkAnonPath.collectAsStateWithLifecycle(initialValue = "vkcalls")
     val scope = rememberCoroutineScope()
     var page by rememberSaveable { mutableStateOf("main") }
 
@@ -1361,12 +1366,6 @@ fun ShadowAdvancedScreen(
                 }
                 FormSection("Инструменты VK") {
                     SLMenuRow("Общий список ссылок", "До четырёх VK Call Link", Icons.Outlined.Link, showChevron = true) { page = "shared" }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ToggleRow(
-                        "Старый способ проверки VK",
-                        "Принудительно использует путь с капчей",
-                        vkPath == "legacy",
-                    ) { legacy -> scope.launch { settingsStore.saveVkAnonPath(if (legacy) "legacy" else "vkcalls") } }
                     profiles.forEach { profile ->
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SLMenuRow("Проверка: ${profile.name}", "Состояние VK-хешей подключения", Icons.Outlined.Checklist, showChevron = true) {
@@ -1375,7 +1374,7 @@ fun ShadowAdvancedScreen(
                     }
                 }
                 FormSection("Обслуживание") {
-                    ToggleRow("Подробный журнал каждую секунду", "Увеличивает объём диагностических сообщений", detailedLogs) {
+                    ToggleRow("Расширенная диагностика", "Увеличивает объём диагностических сообщений", detailedLogs) {
                         scope.launch { settingsStore.saveDetailedLogs(it) }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

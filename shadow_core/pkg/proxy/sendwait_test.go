@@ -122,6 +122,8 @@ func TestObserveAllocatesNothing(t *testing.T) {
 
 // SendPacket must stamp, or every residence below is measured from the epoch.
 func TestSendPacketStampsTheEnqueueInstant(t *testing.T) {
+	defer SetDetailedDiagnostics(detailedDiagnostics.Load())
+	SetDetailedDiagnostics(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := &Proxy{ctx: ctx, sendCh: make(chan sendItem, 4)}

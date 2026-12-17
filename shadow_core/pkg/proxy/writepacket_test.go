@@ -191,3 +191,27 @@ func stripComments(src string) string {
 	}
 	return b.String()
 }
+
+func TestPacketTimingFollowsDiagnosticSwitch(t *testing.T) {
+	defer SetDetailedDiagnostics(detailedDiagnostics.Load())
+	p := newWriterProxy(4, 1)
+	for _, enabled := range []bool{false, true, false} {
+		SetDetailedDiagnostics(enabled)
+		if err := p.SendPacket([]byte{42}); err != nil {
+			t.Fatal(err)
+		}
+		item := <-p.sendCh
+		if (item.at != 0) != enabled {
+			t.Fatal("unexpected enqueue timing")
+		}
+		if err := p.writePacket(item, 0, func([]byte, time.Time) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if (p.sendWait.summary() != "") != enabled || (p.writeWait.summary() != "") != enabled {
+			t.Fatal("unexpected queue/write sample")
+		}
+	}
+	if p.connTxBytes[0].Load() != 3 {
+		t.Fatal("diagnostic toggle affected byte accounting")
+	}
+}

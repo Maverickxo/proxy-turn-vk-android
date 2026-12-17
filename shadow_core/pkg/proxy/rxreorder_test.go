@@ -184,6 +184,8 @@ func TestSummaryIsSilentWhenNothingArrived(t *testing.T) {
 // has shipped before. This test goes through ReceivePacket, which is also the
 // only correct observation point: see the comment on downlinkReorder.
 func TestTheInstrumentIsFedByReceivePacket(t *testing.T) {
+	defer SetDetailedDiagnostics(detailedDiagnostics.Load())
+	SetDetailedDiagnostics(true)
 	saved := downlinkReorder
 	downlinkReorder = freshRx()
 	defer func() { downlinkReorder = saved }()
@@ -217,6 +219,13 @@ func TestTheInstrumentIsFedByReceivePacket(t *testing.T) {
 	downlinkReorder.mu.Lock()
 	total := downlinkReorder.total
 	downlinkReorder.mu.Unlock()
+	SetDetailedDiagnostics(false)
+	if !p.enqueueRecv(ctx, wgTransportPkt(9, 4)) {
+		t.Fatal("enqueueRecv failed")
+	}
+	if _, err := p.ReceivePacket(buf); err != nil || downlinkReorder.total != total {
+		t.Fatal("disabling diagnostics must preserve delivery without recording packets")
+	}
 	if total != 4 {
 		t.Fatalf("the receive path fed the instrument %d packets, want 4 — "+
 			"observeRx is not being called from ReceivePacket", total)

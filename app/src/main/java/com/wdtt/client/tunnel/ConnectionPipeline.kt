@@ -5,6 +5,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.runtime.collectAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -167,16 +168,19 @@ private fun PipelineNode(
     pendingColor: Color,
     failedColor: Color,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pipeline_pulse")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
-    )
+    val pulse = if (visual == StepVisual.Current && com.wdtt.client.LocalUiVisibility.current.collectAsState().value) {
+        val infiniteTransition = rememberInfiniteTransition(label = "pipeline_pulse")
+        val pulse by infiniteTransition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulse",
+        )
+        pulse
+    } else 1f
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,

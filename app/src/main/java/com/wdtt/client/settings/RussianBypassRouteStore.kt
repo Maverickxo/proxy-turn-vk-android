@@ -35,6 +35,7 @@ internal object RussianBypassRouteStore {
 
     enum class RefreshOutcome { UPDATED, NOT_DUE, FAILED }
 
+    private const val REVALIDATED_AT = "revalidated_at"
     private val lock = Any()
     private var refreshing = false
 
@@ -66,13 +67,17 @@ internal object RussianBypassRouteStore {
         withContext(Dispatchers.IO) {
             val app = context.applicationContext
             val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            // SharedPreferences rewrites the entire XML file even for one timestamp.
+            val metadata = app.getSharedPreferences(PREFS + "_metadata", Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
             val shouldRefresh = synchronized(lock) {
                 if (refreshing) {
                     false
                 } else {
-                    val confirmedAt = load(prefs.getString(CACHE_KEY, null))?.confirmedAtMillis
-                    val lastAttempt = prefs.getLong(LAST_ATTEMPT_KEY, 0L)
+                    val confirmedAt = load(prefs.getString(CACHE_KEY, null))?.let {
+                        maxOf(it.confirmedAtMillis, metadata.getLong(REVALIDATED_AT, 0L))
+                    }
+                    val lastAttempt = metadata.getLong(LAST_ATTEMPT_KEY, 0L)
                     val successIsFresh = confirmedAt != null &&
                         now - confirmedAt < SUCCESS_REFRESH_INTERVAL_MS
                     val failureIsRecent = lastAttempt > 0L &&
@@ -81,7 +86,7 @@ internal object RussianBypassRouteStore {
                         false
                     } else {
                         refreshing = true
-                        prefs.edit().putLong(LAST_ATTEMPT_KEY, now).apply()
+                        metadata.edit().putLong(LAST_ATTEMPT_KEY, now).apply()
                         true
                     }
                 }
@@ -91,6 +96,11 @@ internal object RussianBypassRouteStore {
             try {
                 val payload = download()
                 val routes = decodeAmnezia(payload) ?: throw IllegalArgumentException("invalid route list")
+                if (load(prefs.getString(CACHE_KEY, null))?.routes == routes) {
+                    // Keep the large validated payload intact; only advance its freshness.
+                    metadata.edit().putLong(REVALIDATED_AT, now).apply()
+                    return@withContext RefreshOutcome.NOT_DUE
+                }
                 val encoded = encodeCache(Snapshot(routes, now))
                 // The old value is replaced only after the complete payload has
                 // passed all structural, CIDR and unsafe-space checks.

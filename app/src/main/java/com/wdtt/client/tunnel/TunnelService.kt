@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -822,6 +823,7 @@ class TunnelService : Service() {
             recoveringFromNetworkLoss = false
             wasOnWifi = isUnderlyingWifiActive()
             resumeAfterNetworkLoss()
+            BypassRoutes.requestRefresh(networkChanged = true)
         }
     }
 
@@ -834,6 +836,7 @@ class TunnelService : Service() {
             if (!TunnelManager.running.value || isTunnelPaused ||
                 System.currentTimeMillis() < wakeGraceUntilMs || !hasValidatedUnderlyingNetwork()) return@launch
             applyNetworkPathChange()
+            BypassRoutes.requestRefresh(networkChanged = true)
         }
     }
 
@@ -1008,8 +1011,10 @@ class TunnelService : Service() {
         updateJob = TunnelManager.scope.launch(Dispatchers.Main) {
             // Сторож следит за пропажей уже поднятого VPN-интерфейса, а не за его
             // отсутствием во время подключения (капча, VK-креды и т.д.).
+            val wireGuard by lazy { WireGuardHelper(applicationContext) }
             var wasEverUp = false
-            var lastInternetProbeAt = 0L
+            var lastInternetProbeAt = -10_000L
+            var internetProbe: Job? = null
             delay(1000)
 
             val reconnectObserver = launch {
@@ -1040,31 +1045,46 @@ class TunnelService : Service() {
                         break
                     }
                     if (TunnelManager.running.value && !isTunnelPaused && !TunnelManager.isSocksModeActive()) {
-                        val helper = WireGuardHelper(applicationContext)
-                        when (helper.watchdogState()) {
-                            WireGuardHelper.WatchdogState.UP -> wasEverUp = true
-                            WireGuardHelper.WatchdogState.DISABLED_BY_EMPTY_WHITELIST -> Unit
-                            WireGuardHelper.WatchdogState.DOWN -> {
-                                if (wasEverUp) {
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastVpnReconnectAttemptMs >= 15_000) {
-                                        lastVpnReconnectAttemptMs = now
-                                        Log.w(
-                                            "TunnelService",
-                                            "VPN-интерфейс пропал — пробуем переподключение"
-                                        )
-                                        updateNotification("Переподключение VPN...")
-                                        TunnelManager.reconnectAll("пропал VPN-интерфейс")
-                                        wasEverUp = false
+                        // RawTunVpnService reports revoke/loss directly. Its fd is not
+                        // registered with GoBackend, so querying that backend always says DOWN.
+                        if (TunnelManager.isRawTunModeActive()) {
+                            wasEverUp = false
+                        } else {
+                            BypassRoutes.requestRefresh()
+                            when (wireGuard.watchdogState()) {
+                                WireGuardHelper.WatchdogState.UP -> wasEverUp = true
+                                WireGuardHelper.WatchdogState.DISABLED_BY_EMPTY_WHITELIST -> Unit
+                                WireGuardHelper.WatchdogState.DOWN -> {
+                                    if (wasEverUp) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastVpnReconnectAttemptMs >= 15_000) {
+                                            lastVpnReconnectAttemptMs = now
+                                            Log.w(
+                                                "TunnelService",
+                                                "VPN-интерфейс пропал — пробуем переподключение"
+                                            )
+                                            updateNotification("Переподключение VPN...")
+                                            TunnelManager.reconnectAll("пропал VPN-интерфейс")
+                                            wasEverUp = false
+                                        }
                                     }
                                 }
                             }
                         }
-                        val now = System.currentTimeMillis()
-                        if (now - lastInternetProbeAt >= 10_000L) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (TunnelManager.detailedStatsVisible && deviceWasInteractive &&
+                            internetProbe?.isActive != true && now - lastInternetProbeAt >= 10_000L
+                        ) {
                             lastInternetProbeAt = now
-                            val measured = measureInternetRtt()
-                            TunnelManager.liveStats.value = TunnelManager.liveStats.value.copy(internetRttMs = measured)
+                            internetProbe = launch {
+                                val session = TunnelManager.connectedSinceMs.value
+                                val measured = measureInternetRtt()
+                                if (TunnelManager.detailedStatsVisible && deviceWasInteractive && !isTunnelPaused &&
+                                    TunnelManager.running.value && TunnelManager.connectedSinceMs.value == session
+                                ) {
+                                    TunnelManager.liveStats.update { it.copy(internetRttMs = measured) }
+                                }
+                            }
                         }
                     }
                     if (!isTunnelPaused && !TunnelManager.isReconnecting.value) {
@@ -1073,6 +1093,7 @@ class TunnelService : Service() {
                     delay(2000)
                 }
             } finally {
+                internetProbe?.cancel()
                 reconnectObserver.cancel()
             }
         }

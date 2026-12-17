@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -127,7 +128,7 @@ object TunnelManager {
     private const val HEALTH_CHECK_GRACE_MS = 120_000L
     private const val MIN_RECONNECT_INTERVAL_MS = 10_000L
     private var activeHashIndex = 0 // 0: primary, 1: secondary
-    private var currentParams: TunnelParams? = null
+    @Volatile private var currentParams: TunnelParams? = null
     @Volatile private var automaticVkAuthEscalated = false
     // Имя unix-сокета (без "@") для передачи TUN fd в go_client в режиме rawtun.
     // Генерируется заново на каждый запуск в start(), читается в startLogReader().
@@ -176,8 +177,7 @@ object TunnelManager {
     val connectionPipeline = MutableStateFlow(ConnectionPipelineState())
     /** Проверка соединения через VK (см. ConnectionDiagnostics, go_client/netdiag.go). */
     val diagnostics = MutableStateFlow(DiagnosticsState())
-    @Volatile private var diagTriggerFile: java.io.File? = null
-    /** Проверку попросили до запуска процесса — триггер создаётся вместе с ним. */
+    /** Запрос до запуска процесса будет отправлен после подключения stdin. */
     @Volatile private var pendingManualDiag = false
     /** Экран включён — Go реже шлёт keepalive, пока он выключен (go_client/liveness.go). */
     @Volatile private var screenOn = true
@@ -434,8 +434,9 @@ object TunnelManager {
             detailedLogsJob?.cancel()
             detailedLogsJob = scope.launch {
                 launch {
-                    SettingsStore(appContext).detailedLogs.collect {
+                    SettingsStore(appContext).detailedLogs.distinctUntilChanged().collect {
                         isDetailedLogsEnabled = it
+                        sendTelemetryPolicy()
                     }
                 }
                 launch {
@@ -545,11 +546,7 @@ object TunnelManager {
                 }
                 val serverVKMode = params.serverVkConfigJson.isNotBlank()
                 val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED || serverVKMode
-                val maxWorkers = if (accountMode) {
-                    SettingsStore.VK_ACCOUNT_MAX_WORKERS
-                } else {
-                    SettingsStore.maxAnonymousWorkers(hashCount)
-                }
+                val maxWorkers = SettingsStore.maxWorkers(accountMode, hashCount)
                 val totalWorkers = params.workersPerHash.coerceIn(1, maxWorkers)
                 
                 val hashMode = if (activeHashIndex == 0) "Основной" else "Запасной"
@@ -648,18 +645,6 @@ object TunnelManager {
                     false
                 )
 
-                // Проверка соединения через VK: сама, если туннель не
-                // поднимается, и по кнопке (файл-триггер, Go опрашивает его раз в секунду).
-                val triggerFile = java.io.File(appContext.cacheDir, "diag.trigger")
-                diagTriggerFile = triggerFile
-                if (pendingManualDiag) {
-                    pendingManualDiag = false
-                    runCatching { triggerFile.writeText("1") }
-                } else {
-                    runCatching { triggerFile.delete() }
-                }
-                cmd.add("-diag-trigger")
-                cmd.add(triggerFile.absolutePath)
                 if (params.diagPorts.isNotBlank()) {
                     cmd.add("-diag-ports")
                     cmd.add(params.diagPorts)
@@ -853,6 +838,10 @@ object TunnelManager {
 
                 process = pb.start()
                 processGeneration = generation
+                sendTelemetryPolicy()
+                synchronized(goStdinLock) {
+                    if (pendingManualDiag && writeGoCommand("DIAG")) pendingManualDiag = false
+                }
                 env.remove("SHADOW_VK_COOKIE_HEADER")
                 env.remove("SHADOW_VK_API_TOKEN")
                 env.remove("SHADOW_VK_API_EXPIRES_AT")
@@ -927,8 +916,6 @@ object TunnelManager {
         pipelineStepTimeoutJob?.cancel(); pipelineStepTimeoutJob = null
         runCatching { ManlCaptchaWebViewManager.cancelCaptcha() }
         interruptDiagnostics()
-        diagTriggerFile?.let { runCatching { it.delete() } }
-        diagTriggerFile = null
         lastContext?.get()?.let { context ->
             runCatching { java.io.File(context.filesDir, "vk_turn_creds.json").delete() }
         }
@@ -1203,33 +1190,34 @@ object TunnelManager {
                     if (lineTrim.startsWith("SHADOW_STATS|")) {
                         runCatching {
                             val json = JSONObject(lineTrim.substringAfter("SHADOW_STATS|"))
-                            val previous = liveStats.value
                             val sampleAt = System.currentTimeMillis()
                             val tx = json.optLong("tx")
                             val rx = json.optLong("rx")
-                            val elapsed = ((sampleAt - previous.sampleAtMs) / 1000.0).takeIf {
-                                previous.sampleAtMs > 0 && it > 0
+                            liveStats.update { previous ->
+                                val elapsed = ((sampleAt - previous.sampleAtMs) / 1000.0).takeIf {
+                                    previous.sampleAtMs > 0 && it > 0
+                                }
+                                ShadowLiveStats(
+                                    active = json.optInt("active"),
+                                    total = json.optInt("total"),
+                                    txBytes = tx,
+                                    rxBytes = rx,
+                                    txRate = elapsed?.let { ((tx - previous.txBytes).coerceAtLeast(0)) / it } ?: 0.0,
+                                    rxRate = elapsed?.let { ((rx - previous.rxBytes).coerceAtLeast(0)) / it } ?: 0.0,
+                                    turnRttMs = json.optDouble("turn_rtt_ms"),
+                                    dtlsHandshakeMs = json.optDouble("dtls_handshake_ms"),
+                                    internetRttMs = previous.internetRttMs,
+                                    reconnects = json.optLong("reconnects"),
+                                    poolFilled = json.optInt("pool_filled"),
+                                    poolWithCreds = json.optInt("pool_with_creds"),
+                                    poolSize = json.optInt("pool_size"),
+                                    poolRelays = json.optInt("pool_relays"),
+                                    quotaRefusals = json.optLong("quota_refusals"),
+                                    mintPausedSec = json.optInt("mint_paused_sec"),
+                                    uptimeSec = json.optLong("uptime_sec"),
+                                    sampleAtMs = sampleAt,
+                                )
                             }
-                            liveStats.value = ShadowLiveStats(
-                                active = json.optInt("active"),
-                                total = json.optInt("total"),
-                                txBytes = tx,
-                                rxBytes = rx,
-                                txRate = elapsed?.let { ((tx - previous.txBytes).coerceAtLeast(0)) / it } ?: 0.0,
-                                rxRate = elapsed?.let { ((rx - previous.rxBytes).coerceAtLeast(0)) / it } ?: 0.0,
-                                turnRttMs = json.optDouble("turn_rtt_ms"),
-                                dtlsHandshakeMs = json.optDouble("dtls_handshake_ms"),
-                                internetRttMs = previous.internetRttMs,
-                                reconnects = json.optLong("reconnects"),
-                                poolFilled = json.optInt("pool_filled"),
-                                poolWithCreds = json.optInt("pool_with_creds"),
-                                poolSize = json.optInt("pool_size"),
-                                poolRelays = json.optInt("pool_relays"),
-                                quotaRefusals = json.optLong("quota_refusals"),
-                                mintPausedSec = json.optInt("mint_paused_sec"),
-                                uptimeSec = json.optLong("uptime_sec"),
-                                sampleAtMs = sampleAt,
-                            )
                         }
                         return@forEachLine
                     }
@@ -1321,7 +1309,7 @@ object TunnelManager {
                             lastUplinkMb = uplinkMb
                         }
 
-                        updateLog("stats", "[СТАТИСТИКА] $msg", 3, false)
+                        if (isDetailedLogsEnabled) updateLog("stats", "[СТАТИСТИКА] $msg", 3, false)
                         return@forEachLine
                     }
 
@@ -1616,18 +1604,8 @@ object TunnelManager {
                         return@forEachLine
                     } else if (lineTrim.isNotEmpty() && !lineTrim.contains("ВОРКЕР") && !lineTrim.contains("ПИНГ") && !lineTrim.contains("Байт/сек")) {
                         // Если строка вообще ни подо что не подошла (например, panic или linker error)
-                        // [RAW-DIAG] из go_client (см. rawDiagf в go_client/raw_diag.go) — в обычном
-                        // (не подробном) режиме в UI-лог НЕ идут, только в logcat (см. ниже), иначе
-                        // экран логов забивается десятками технических строк на каждое подключение.
-                        // Реальный "немой зависон" всё равно будет виден: recvTunFD/readLoop таймауты
-                        // в итоге приводят к isError-строкам (FATAL_AUTH, таймауты пайплайна и т.п.),
-                        // которые показываются всегда независимо от режима.
-                        val isRawDiag = lineTrim.contains("[RAW-DIAG")
-                        if (isRawDiag) {
-                            // go_client's stdout не идёт через android.util.Log сам по
-                            // себе — без явного вызова здесь эти строки были бы видны
-                            // только в UI-логе приложения, но не в реальном logcat,
-                            // который тянет кнопка "Поделиться" на экране логов.
+                        // Keep failures visible, but don't duplicate routine RAW diagnostics in Logcat.
+                        if ((isDetailedLogsEnabled || isError) && lineTrim.contains("[RAW-DIAG")) {
                             if (isError) android.util.Log.w("Go", lineTrim) else android.util.Log.i("Go", lineTrim)
                         }
                         if (isDetailedLogsEnabled || isError) {
@@ -1692,30 +1670,19 @@ object TunnelManager {
         updateLog(key, "[ДИАГ] $text", 3, isError)
     }
 
-    /**
-     * Запустить проверку соединения. Если Go-процесс работает — сразу (через
-     * файл-триггер); если нет — вернёт false, и проверка стартует вместе со
-     * следующим подключением.
-     */
-    fun requestDiagnostics(): Boolean {
-        if (usingShadowCore) {
-            val ok = writeGoCommand("DIAG")
-            if (ok) diagnostics.value = DiagnosticsState(requested = true)
-            return ok
-        }
-        val proc = process
-        val trigger = diagTriggerFile
-        if (proc != null && proc.isAlive && trigger != null) {
-            val ok = runCatching { trigger.writeText("1") }.isSuccess
-            if (ok) diagnostics.value = diagnostics.value.copy(requested = true)
-            return ok
-        }
-        pendingManualDiag = true
+    /** Both cores accept DIAG on stdin. Queue one request if the process isn't ready yet. */
+    fun requestDiagnostics(): Boolean = synchronized(goStdinLock) {
         diagnostics.value = DiagnosticsState(requested = true)
-        return false
+        val sent = writeGoCommand("DIAG")
+        pendingManualDiag = !sent
+        sent
     }
 
+    // Only the legacy raw TUN dispatcher observes plaintext IP headers.
+    fun supportsTrafficCapture(): Boolean = currentParams?.isRawTunMode == true
+
     fun requestTrafficCapture(action: String): Boolean {
+        if (!supportsTrafficCapture()) return false
         if (action !in setOf("start", "stop", "clear", "status")) return false
         return writeGoCommand("TRAFFIC_CAPTURE|$action")
     }
@@ -2180,8 +2147,6 @@ object TunnelManager {
             }
             runCatching { wgHelperSnapshot?.stopTunnel() }
             usingShadowCore = false
-            diagTriggerFile?.let { runCatching { it.delete() } }
-            diagTriggerFile = null
             lastContext?.get()?.let { context ->
                 runCatching { java.io.File(context.filesDir, "vk_turn_creds.json").delete() }
             }
@@ -2381,9 +2346,26 @@ object TunnelManager {
      * Экран выключился/включился. Выключение больше не останавливает сетевые
      * сессии; при включении core активно проверяет уже работающие потоки.
      */
+    @Volatile private var liveUi = false
+    @Volatile var detailedStatsVisible = false
+        private set
+
+    fun setUiDemand(live: Boolean, details: Boolean) {
+        if (liveUi == live && detailedStatsVisible == details) return
+        liveUi = live
+        detailedStatsVisible = details
+        scope.launch { sendTelemetryPolicy() }
+    }
+
+    private fun sendTelemetryPolicy() = synchronized(goStdinLock) {
+        writeGoCommand("UI_STATS|" + if (liveUi && screenOn) "live" else "idle")
+        if (usingShadowCore) writeGoCommand("DETAIL_LOGS|" + if (isDetailedLogsEnabled) "on" else "off")
+    }
+
     fun setScreenOn(on: Boolean) {
         if (screenOn == on) return
         screenOn = on
+        scope.launch { sendTelemetryPolicy() }
         writeGoCommand(if (on) "SCREEN_ON" else "SCREEN_OFF")
     }
 

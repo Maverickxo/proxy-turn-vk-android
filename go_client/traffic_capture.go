@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -53,9 +54,13 @@ type trafficEntry struct {
 // bytes. It never stores packet payloads. DNS answers and TLS ClientHello SNI
 // are used only to label the corresponding remote IP address.
 type TrafficCapture struct {
+	// Serialize emissions without holding the packet lock during JSON or pipe I/O.
+	publishMu sync.Mutex
 	mu        sync.Mutex
 	session   string
-	running   bool
+	running   atomic.Bool
+	timer     *time.Timer
+	dirty     bool
 	startedAt time.Time
 	until     time.Time
 	expiresAt time.Time
@@ -65,18 +70,18 @@ type TrafficCapture struct {
 }
 
 func NewTrafficCapture() *TrafficCapture {
-	t := &TrafficCapture{entries: map[string]*trafficEntry{}, dnsNames: map[string]map[string]struct{}{}}
-	go t.publisher()
-	return t
+	return &TrafficCapture{entries: map[string]*trafficEntry{}, dnsNames: map[string]map[string]struct{}{}}
 }
 
 func (t *TrafficCapture) Command(action string) {
+	t.publishMu.Lock()
+	defer t.publishMu.Unlock()
 	t.mu.Lock()
 	now := time.Now()
 	switch action {
 	case "start":
 		t.session = randomCaptureID()
-		t.running = true
+		t.running.Store(true)
 		t.startedAt = now
 		t.until = now.Add(trafficCaptureDuration)
 		t.expiresAt = t.until.Add(trafficCaptureRetention)
@@ -84,12 +89,12 @@ func (t *TrafficCapture) Command(action string) {
 		t.entries = map[string]*trafficEntry{}
 		t.dnsNames = map[string]map[string]struct{}{}
 	case "stop":
-		t.running = false
+		t.running.Store(false)
 		if t.expiresAt.Before(now.Add(trafficCaptureRetention)) {
 			t.expiresAt = now.Add(trafficCaptureRetention)
 		}
 	case "clear":
-		t.running = false
+		t.running.Store(false)
 		t.startedAt = time.Time{}
 		t.until = time.Time{}
 		t.expiresAt = time.Time{}
@@ -98,25 +103,28 @@ func (t *TrafficCapture) Command(action string) {
 		t.dnsNames = map[string]map[string]struct{}{}
 	case "status":
 	}
-	snapshot := t.snapshotLocked(now)
+	snapshot := t.prepareSnapshotLocked(now)
 	t.mu.Unlock()
 	emitTrafficSnapshot(snapshot)
 }
 
 func (t *TrafficCapture) Observe(packet []byte, uplink bool) {
+	if !t.running.Load() {
+		return
+	}
 	meta, ok := parseTrafficPacket(packet, uplink)
 	if !ok {
 		return
 	}
 	t.mu.Lock()
 	now := time.Now()
-	if !t.running || now.After(t.until) {
-		if t.running {
-			t.running = false
-			t.expiresAt = now.Add(trafficCaptureRetention)
-		}
+	if !t.running.Load() || !now.Before(t.until) {
 		t.mu.Unlock()
 		return
+	}
+	if !t.dirty {
+		t.dirty = true
+		t.scheduleLocked(now)
 	}
 
 	if meta.dns != nil {
@@ -174,28 +182,51 @@ func (t *TrafficCapture) Observe(packet []byte, uplink bool) {
 	t.mu.Unlock()
 }
 
-func (t *TrafficCapture) publisher() {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for now := range ticker.C {
-		t.mu.Lock()
-		if t.running && now.After(t.until) {
-			t.running = false
-			t.expiresAt = now.Add(trafficCaptureRetention)
-		}
-		if !t.expiresAt.IsZero() && now.After(t.expiresAt) {
-			t.entries = map[string]*trafficEntry{}
-			t.dnsNames = map[string]map[string]struct{}{}
-			t.expiresAt = time.Time{}
-			t.truncated = false
-		}
-		shouldEmit := t.running || len(t.entries) > 0
-		snapshot := t.snapshotLocked(now)
-		t.mu.Unlock()
-		if shouldEmit {
-			emitTrafficSnapshot(snapshot)
+// One timer per session. With no changes only the stop and retention deadlines fire.
+func (t *TrafficCapture) scheduleLocked(now time.Time) {
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	deadline := t.expiresAt
+	if t.running.Load() {
+		deadline = t.until
+		if next := now.Add(2 * time.Second); t.dirty && next.Before(deadline) {
+			deadline = next
 		}
 	}
+	if deadline.IsZero() {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Until(deadline), func() {
+		t.publishMu.Lock()
+		defer t.publishMu.Unlock()
+		t.mu.Lock()
+		if t.timer != timer {
+			t.mu.Unlock()
+			return
+		}
+		snapshot := t.prepareSnapshotLocked(time.Now())
+		t.mu.Unlock()
+		emitTrafficSnapshot(snapshot)
+	})
+	t.timer = timer
+}
+
+func (t *TrafficCapture) prepareSnapshotLocked(now time.Time) trafficSnapshot {
+	if !now.Before(t.until) {
+		t.running.Store(false)
+	}
+	if !t.expiresAt.IsZero() && !now.Before(t.expiresAt) {
+		t.entries = map[string]*trafficEntry{}
+		t.dnsNames = map[string]map[string]struct{}{}
+		t.expiresAt = time.Time{}
+		t.truncated = false
+	}
+	t.dirty = false
+	t.scheduleLocked(now)
+	return t.snapshotLocked(now)
 }
 
 func (t *TrafficCapture) snapshotLocked(now time.Time) trafficSnapshot {
@@ -217,7 +248,7 @@ func (t *TrafficCapture) snapshotLocked(now time.Time) trafficSnapshot {
 		return entries[i].Sent+entries[i].Received > entries[j].Sent+entries[j].Received
 	})
 	return trafficSnapshot{
-		Session: t.session, Running: t.running,
+		Session: t.session, Running: t.running.Load(),
 		StartedAt: unixSeconds(t.startedAt), Until: unixSeconds(t.until),
 		ExpiresAt: unixSeconds(t.expiresAt), Truncated: t.truncated, Entries: entries,
 	}

@@ -59,7 +59,8 @@ func TestTrafficCaptureCountsWithoutPayloadRetention(t *testing.T) {
 	c := &TrafficCapture{entries: map[string]*trafficEntry{}, dnsNames: map[string]map[string]struct{}{}}
 	c.mu.Lock()
 	c.session = "test"
-	c.running = true
+	c.running.Store(true)
+	defer c.Command("clear")
 	c.startedAt = time.Now()
 	c.until = time.Now().Add(time.Minute)
 	c.expiresAt = c.until.Add(trafficCaptureRetention)
@@ -71,5 +72,28 @@ func TestTrafficCaptureCountsWithoutPayloadRetention(t *testing.T) {
 	c.mu.Unlock()
 	if len(snapshot.Entries) != 1 || snapshot.Entries[0].IP != "1.1.1.1" || snapshot.Entries[0].Sent != uint64(len(p)) {
 		t.Fatalf("snapshot = %+v", snapshot)
+	}
+}
+
+func TestCaptureExpiryAndClearCancelPendingPublication(t *testing.T) {
+	c := NewTrafficCapture()
+	c.Command("start")
+	defer c.Command("clear")
+	p := trafficTestPacket(17, [4]byte{10, 66, 66, 2}, [4]byte{1, 1, 1, 1}, 53000, 53, []byte{1})
+	c.Observe(p, true)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.dirty || len(c.entries) != 1 {
+		t.Fatal("expected one pending change")
+	}
+	c.until = time.Now().Add(-time.Second)
+	c.prepareSnapshotLocked(time.Now())
+	if c.running.Load() || c.dirty || len(c.entries) != 1 || c.timer == nil {
+		t.Fatal("stop must retain data until the expiry deadline")
+	}
+	c.expiresAt = time.Now().Add(-time.Second)
+	c.prepareSnapshotLocked(time.Now())
+	if len(c.entries) != 0 || c.timer != nil {
+		t.Fatal("expired capture must release both data and timer")
 	}
 }

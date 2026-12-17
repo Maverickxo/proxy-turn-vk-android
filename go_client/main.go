@@ -138,16 +138,21 @@ func main() {
 	}()
 
 	var pauseFlag int32
+	manualDiag := make(chan struct{}, 1)
 
 	// STDIN для PAUSE/RESUME/STOP и CAPTCHA_RESULT
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
-			if !strings.Contains(line, "error:tunnel stopped") {
-				log.Printf("[STDIN] %s", line)
-			}
 			switch {
+			case line == "DIAG":
+				select {
+				case manualDiag <- struct{}{}:
+				default:
+				}
+			case strings.HasPrefix(line, "UI_STATS|"):
+				liveUI.Store(line == "UI_STATS|live")
 			case line == "PAUSE":
 				atomic.StoreInt32(&pauseFlag, 1)
 			case line == "RESUME":
@@ -447,7 +452,7 @@ func main() {
 	}()
 	go stats.RunLoop(shutdownCh)
 	diagCfg.TunnelReceiving = tunnelReceivingRecently
-	go diagWatchdog(ctx, diagCfg, stats, &pauseFlag, *diagAuto, *diagTrigger)
+	go diagWatchdog(ctx, diagCfg, stats, &pauseFlag, *diagAuto, *diagTrigger, manualDiag)
 
 	var disp *Dispatcher
 	if activeConnMode == "rawtun" {

@@ -2074,7 +2074,10 @@ private fun DarkMatterOrb(
     showShield: Boolean,
 ) {
     var clock by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(motionMode, quality, busy) {
+    val visible by com.wdtt.client.LocalUiVisibility.current.collectAsStateWithLifecycle()
+    if (!visible) return
+    com.wdtt.client.VisibleEffect(motionMode, quality, busy) {
+        if (motionMode == "disabled") return@VisibleEffect
         var previous = 0L
         var frameIndex = 0
         while (true) {
@@ -2389,7 +2392,8 @@ private fun DarkMatterOrb(
 @Composable
 private fun ShadowSessionSummary(connectedSince: Long, stats: String, showTimer: Boolean, showStats: Boolean) {
     var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(connectedSince) {
+    com.wdtt.client.VisibleEffect(connectedSince, showTimer) {
+        if (!showTimer || connectedSince <= 0L) return@VisibleEffect
         while (true) {
             tick = SystemClock.elapsedRealtime()
             delay(1000)

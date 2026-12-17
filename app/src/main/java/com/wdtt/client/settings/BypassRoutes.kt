@@ -9,11 +9,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
@@ -75,6 +74,20 @@ object BypassRoutes {
     @Volatile
     private var lastAppliedAllowedIps: String? = null
     private var autoRefreshJob: Job? = null
+    @Volatile private var refreshEvents: Channel<Unit>? = null
+    @Volatile private var nextRefreshMs = Long.MAX_VALUE
+
+    // Use the service watchdog as the fallback clock. Network callbacks only
+    // signal a settled physical change, never transient link-property events.
+    @Synchronized
+    fun requestRefresh(networkChanged: Boolean = false) {
+        val events = refreshEvents ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!networkChanged && now < nextRefreshMs) return
+        if (networkChanged) clearResolveCache()
+        nextRefreshMs = now + AUTO_REFRESH_INTERVAL_MS
+        events.trySend(Unit)
+    }
 
     data class BuildResult(
         val allowedIps: String,
@@ -141,6 +154,7 @@ object BypassRoutes {
      * (если в настройках включён автоперерезолв).
      * Если набор IP изменился, вызывает [onIpsChanged] (обычно reload WireGuard).
      */
+    @Synchronized
     fun startAutoRefresh(
         scope: CoroutineScope,
         appContext: Context,
@@ -148,6 +162,9 @@ object BypassRoutes {
     ) {
         stopAutoRefresh()
         val app = appContext.applicationContext
+        val events = Channel<Unit>(Channel.CONFLATED)
+        refreshEvents = events
+        nextRefreshMs = android.os.SystemClock.elapsedRealtime() + AUTO_REFRESH_INTERVAL_MS
         autoRefreshJob = scope.launch(Dispatchers.IO) {
             val store = SettingsStore(app)
             if (!store.bypassAutoRefresh.first()) {
@@ -155,8 +172,7 @@ object BypassRoutes {
                 return@launch
             }
             Log.d(TAG, "auto-refresh started every ${AUTO_REFRESH_INTERVAL_MS / 1000}s")
-            while (isActive) {
-                delay(AUTO_REFRESH_INTERVAL_MS)
+            for (event in events) {
                 try {
                     if (!store.bypassAutoRefresh.first()) {
                         Log.d(TAG, "auto-refresh stopped (disabled in settings)")
@@ -182,10 +198,19 @@ object BypassRoutes {
                     Log.w(TAG, "auto-refresh failed: ${e.message}")
                 }
             }
+        }.also { job ->
+            job.invokeOnCompletion {
+                synchronized(this@BypassRoutes) {
+                    if (refreshEvents === events) refreshEvents = null
+                }
+            }
         }
     }
 
+    @Synchronized
     fun stopAutoRefresh() {
+        refreshEvents?.close()
+        refreshEvents = null
         autoRefreshJob?.cancel()
         autoRefreshJob = null
     }

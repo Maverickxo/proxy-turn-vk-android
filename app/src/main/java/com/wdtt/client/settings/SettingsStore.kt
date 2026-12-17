@@ -36,8 +36,8 @@ data class VpnCardAppearance(
 class SettingsStore(context: Context) {
     private val appContext = context.applicationContext
     companion object {
-        /** Макс. потоков при входе через аккаунт VK (лимит TURN relay на звонок). */
-        const val VK_ACCOUNT_MAX_WORKERS = 4
+        /** Макс. потоков для авторизованного VK-пула (10 комнат, до 3 слотов). */
+        const val VK_ACCOUNT_MAX_WORKERS = 30
         /** Потоков в одной группе Go-клиента (workersPerGroup). */
         const val WORKERS_PER_VK_GROUP = 9
         /** Local modern room-pool limit. Legacy QR/guest exports keep four. */
@@ -50,6 +50,10 @@ class SettingsStore(context: Context) {
             val n = hashCount.coerceIn(1, MAX_VK_HASHES)
             return (n * WORKERS_PER_VK_GROUP * 3).coerceAtMost(MAX_TOTAL_WORKERS)
         }
+
+        /** UI/startup ceiling shared by settings and TunnelManager. */
+        fun maxWorkers(accountAuthorized: Boolean, hashCount: Int): Int =
+            if (accountAuthorized) VK_ACCOUNT_MAX_WORKERS else maxAnonymousWorkers(hashCount)
 
         private val Context.dataStore by preferencesDataStore("settings")
         private val PEER = stringPreferencesKey("peer")

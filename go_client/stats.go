@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var liveUI atomic.Bool
+
 type Stats struct {
 	TotalBytesUp      atomic.Int64
 	TotalBytesDown    atomic.Int64
@@ -17,15 +19,21 @@ func NewStats() *Stats {
 }
 
 func (s *Stats) RunLoop(shutdown <-chan struct{}) {
-	ticker := time.NewTicker(3 * time.Second)
+	var last time.Time
+	var previous int32
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-shutdown:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
 			active := s.ActiveConnections.Load()
+			if !liveUI.Load() && active == previous && active > 0 && now.Sub(last) < 10*time.Second {
+				continue
+			}
+			last, previous = now, active
 			up := s.TotalBytesUp.Load()
 			down := s.TotalBytesDown.Load()
 			totalMB := float64(up+down) / (1024.0 * 1024.0)

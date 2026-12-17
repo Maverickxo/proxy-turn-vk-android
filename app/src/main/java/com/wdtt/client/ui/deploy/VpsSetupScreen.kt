@@ -94,6 +94,7 @@ import com.wdtt.client.VpsProvisionRunner
 import com.wdtt.client.VpsJournal
 import com.wdtt.client.VpsJournalEntry
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -381,8 +382,10 @@ fun DeployScreen(
         }
     }
 
+    val uiVisibility = com.wdtt.client.LocalUiVisibility.current
     suspend fun pollInstallation() {
         while (scope.isActive) {
+            uiVisibility.first { it }
             message = "Проверяем состояние на VPS…"
             val status = runner.run(request("status"))
             if (!status.ok) { error = VpsProvisionRunner.errorText(status.error); return }

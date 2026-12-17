@@ -1143,7 +1143,7 @@ func autoDiagAtStartup(now time.Time, readyMs, failedMs int64) bool {
 	return failedMs > 0 && now.Sub(time.UnixMilli(failedMs)) >= diagAutoAfterCredsFail
 }
 
-func diagWatchdog(ctx context.Context, cfg *diagConfig, stats *Stats, pauseFlag *int32, auto bool, triggerFile string) {
+func diagWatchdog(ctx context.Context, cfg *diagConfig, stats *Stats, pauseFlag *int32, auto bool, triggerFile string, manual <-chan struct{}) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 
@@ -1169,6 +1169,9 @@ func diagWatchdog(ctx context.Context, cfg *diagConfig, stats *Stats, pauseFlag 
 		select {
 		case <-ctx.Done():
 			return
+		case <-manual:
+			launch("manual")
+			continue
 		case <-t.C:
 		}
 

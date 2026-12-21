@@ -1565,6 +1565,23 @@ private fun ShadowPersonalVkScreen(
                     }
                 },
             )
+            if (personalHashList.isNotEmpty() && effectiveSource != VKHashSource.PERSONAL && !managedSource) {
+                SLSecondaryButton("Использовать личный VK", onClick = {
+                    scope.launch {
+                        val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                        val updated = latest.copy(
+                            vkHashes = personalHashes,
+                            personalVkHashes = personalHashes,
+                            useGlobalHashes = false,
+                            vkHashSource = VKHashSource.PERSONAL,
+                        )
+                        profilesStore.saveProfile(updated)
+                        if (updated.id == profile.id) profilesStore.applyProfile(context, updated.id)
+                        effectiveSource = VKHashSource.PERSONAL
+                        message = "Личный VK выбран для следующего запуска"
+                    }
+                })
+            }
             if (managedSource && effectiveSource != VKHashSource.PERSONAL) {
                 Text(
                     "Создание личных ссылок не меняет источник подключения. Сейчас продолжит использоваться «${vkSourceTitle(effectiveSource.storedValue)}», пока администратор не выберет «Личный VK».",
@@ -1944,6 +1961,17 @@ private fun ShadowServerVkScreen(
                     }
                 },
             )
+            if (serverPolicyAllowed && hashes.isNotEmpty() && profile.vkHashSource != VKHashSource.SERVER) {
+                SLSecondaryButton("Использовать VK сервера", onClick = {
+                    scope.launch {
+                        val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                        val updated = latest.copy(vkHashSource = VKHashSource.SERVER, useGlobalHashes = false)
+                        profilesStore.saveProfile(updated)
+                        profilesStore.applyProfile(context, updated.id)
+                        message = "VK сервера выбраны для следующего запуска"
+                    }
+                })
+            }
             androidx.compose.material3.OutlinedButton(
                 onClick = { runOperation("turn") },
                 enabled = !busy && hashes.isNotEmpty(),
@@ -2559,10 +2587,19 @@ fun ShadowLinkSettingsMenu(
         ShadowSettingsSection("Сеть и VPN") {
             ShadowSettingsRow("Маршрутизация", "Общие правила обхода VPN", Icons.Outlined.AltRoute) { onOpenPage(3) }
             ShadowSettingsDivider()
+            ShadowSettingsRow("Параметры VPN", "Транспорт, DNS, порты и режим", Icons.Outlined.Tune) { onOpenPage(1) }
+            ShadowSettingsDivider()
             ShadowSettingsRow("Тест скорости", "Измерение текущего соединения", Icons.Outlined.Speed) { onOpenPage(6) }
             ShadowSettingsDivider()
             ShadowSettingsRow("Диагностика VPN", "Состояние VPN на этом Android", Icons.Outlined.HealthAndSafety) { onOpenPage(7) }
             ShadowSettingsRow("Статистика VPN", "Сеанс, трафик и задержка", Icons.Outlined.BarChart) { onOpenPage(8) }
+        }
+        ShadowSettingsSection("Служебное") {
+            ShadowSettingsRow("Технический журнал", "События приложения и VPN", Icons.Outlined.Terminal) { onOpenPage(4) }
+            ShadowSettingsDivider()
+            ShadowSettingsRow("Сетевые обращения", "Последние DNS, VK и серверные запросы", Icons.Outlined.Cloud) { onOpenPage(14) }
+            ShadowSettingsDivider()
+            ShadowSettingsRow("Фоновая работа", "Батарея и стабильность VPN", Icons.Outlined.Settings) { onOpenPage(15) }
         }
         ShadowSettingsSection("Интерфейс") {
             ShadowSettingsRow("Визуализация VPN", "Стиль, цвет и движение Dark Matter", Icons.Outlined.Pattern) { onOpenPage(9) }
@@ -2576,7 +2613,7 @@ fun ShadowLinkSettingsMenu(
             ShadowSettingsRow("Расширенный режим", "Технические инструменты", Icons.Outlined.Tune) { onOpenPage(12) }
         }
         ShadowSettingsSection("О приложении") {
-            ShadowSettingsRow("О приложении / Диагностика", "${BuildConfig.VERSION_NAME.removePrefix("v")} · сборка ${BuildConfig.VERSION_CODE}", Icons.Outlined.Info) { onOpenPage(13) }
+            ShadowSettingsRow("О приложении и версиях", "${BuildConfig.VERSION_NAME.removePrefix("v")} · сборка ${BuildConfig.VERSION_CODE}", Icons.Outlined.Info) { onOpenPage(13) }
         }
         Spacer(Modifier.height(32.dp))
     }

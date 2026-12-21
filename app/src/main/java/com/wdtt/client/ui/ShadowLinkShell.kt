@@ -1582,7 +1582,7 @@ private fun ShadowPersonalVkScreen(
                     }
                 },
             )
-            if (personalHashList.isNotEmpty() && effectiveSource != VKHashSource.PERSONAL && !managedSource) {
+            if (personalHashList.isNotEmpty() && effectiveSource != VKHashSource.PERSONAL) {
                 SLSecondaryButton("Использовать личный VK", onClick = {
                     scope.launch {
                         val latest = profilesStore.getProfileOnce(profile.id) ?: profile
@@ -1601,7 +1601,7 @@ private fun ShadowPersonalVkScreen(
             }
             if (managedSource && effectiveSource != VKHashSource.PERSONAL) {
                 Text(
-                    "Создание личных ссылок не меняет источник подключения. Сейчас продолжит использоваться «${vkSourceTitle(effectiveSource.storedValue)}», пока администратор не выберет «Личный VK».",
+                    "Создание личных ссылок не меняет источник подключения. Выберите «Использовать личный VK», чтобы применить их при следующем запуске.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -1978,7 +1978,7 @@ private fun ShadowServerVkScreen(
                     }
                 },
             )
-            if (serverPolicyAllowed && hashes.isNotEmpty() && profile.vkHashSource != VKHashSource.SERVER) {
+            if (hashes.isNotEmpty() && profile.vkHashSource != VKHashSource.SERVER) {
                 SLSecondaryButton("Использовать VK сервера", onClick = {
                     scope.launch {
                         val latest = profilesStore.getProfileOnce(profile.id) ?: profile

@@ -505,10 +505,7 @@ object TunnelManager {
                 }
                 val targetHash = if (activeHashIndex == 0) {
                     if (params.vkSource.equals(VKHashSource.WORKSPACE.storedValue, ignoreCase = true) && params.workspaceCallLink.isNotBlank()) {
-                        // Preserve a source marker for the native core. WorkSpace
-                        // links are VK Teams conversations and require their own
-                        // application key during credential minting.
-                        "workspace:" + params.workspaceCallLink.substringAfterLast("/join/")
+                        params.workspaceCallLink
                     } else params.vkHashes
                 } else params.secondaryVkHash
                 

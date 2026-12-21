@@ -753,7 +753,7 @@ fun MainScreen(
                         }
                         3 -> when (settingsPage) {
                             1 -> ShadowLinkDetailFrame("Параметры VPN", { settingsPage = 0 }) { ShadowVpnParametersScreen(settingsStore) }
-                            3 -> ShadowLinkDetailFrame("Маршрут", { settingsPage = 0 }) {
+                            3 -> ShadowLinkDetailFrame("Маршрутизация", { settingsPage = 0 }) {
                                 ExceptionsTab(showTitle = false, onOpenNetworkActivity = { settingsPage = 14 })
                             }
                             4 -> ShadowLinkDetailFrame("Технический журнал", { settingsPage = 0 }) { LogsTab(showTitle = false) }
@@ -762,7 +762,7 @@ fun MainScreen(
                             7 -> ShadowLinkDetailFrame("Диагностика VPN", { settingsPage = 0 }) { ShadowDiagnosticsScreen() }
                             8 -> ShadowLinkDetailFrame("Статистика VPN", { settingsPage = 0 }) { ShadowStatsScreen() }
                             9 -> ShadowLinkDetailFrame("Визуализация VPN", { settingsPage = 0 }) { ShadowVisualizationScreen(settingsStore) }
-                            10 -> ShadowLinkDetailFrame("Карточка VPN", { settingsPage = 0 }) { ShadowCardScreen(settingsStore) }
+                            10 -> ShadowLinkDetailFrame("Карточка VPN и уведомление", { settingsPage = 0 }) { ShadowCardScreen(settingsStore) }
                             11 -> ShadowLinkDetailFrame("Данные приложения", { settingsPage = 0 }) {
                                 ShadowDataScreen(settingsStore) { settingsPage = 0; selectedTab = 1; connectionsManager = false }
                             }

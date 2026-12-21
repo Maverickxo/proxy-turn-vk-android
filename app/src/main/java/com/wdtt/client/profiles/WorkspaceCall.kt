@@ -41,7 +41,13 @@ object WorkspaceCallCreator {
             val conv = UUID.randomUUID().toString()
             val created = postForm(OK, mapOf("method" to "vchat.startConversation", "format" to "JSON", "application_key" to APP_KEY, "session_key" to login.getString("session_key"), "anonymToken" to auth.getString("token"), "conversationId" to conv, "isVideo" to "false", "protocolVersion" to "6", "createJoinLink" to "true"), ua)
             val raw = created.optString("join_link").ifBlank { created.optString("joinLink") }
-            WorkspaceCallLink.validated(if (raw.startsWith("http")) raw else "https://${WorkspaceCallLink.HOST}/join/$raw") ?: error("WorkSpace вернул недействительную ссылку звонка")
+            val link = WorkspaceCallLink.validated(if (raw.startsWith("http")) raw else "https://${WorkspaceCallLink.HOST}/join/$raw") ?: error("WorkSpace вернул недействительную ссылку звонка")
+            // The creating guest must leave after the link is minted. The call
+            // itself remains alive and future tunnel guests join by the link.
+            runCatching {
+                postForm(OK, mapOf("method" to "vchat.hangupConversation", "format" to "JSON", "application_key" to APP_KEY, "conversationId" to created.optString("id").ifBlank { conv }, "session_key" to login.getString("session_key"), "reason" to "HUNGUP"), ua)
+            }
+            link
         }
     }
 

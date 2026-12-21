@@ -2399,7 +2399,8 @@ func (p *Proxy) wakeChannelFor(err error) <-chan struct{} {
 func (p *Proxy) fetchFreshCreds(allowCaptchaBlock bool, slot int) (string, *TURNCreds, error) {
 	var creds *TURNCreds
 
-	if cookieAuthEnabled.Load() {
+	linkKind, _ := parseCallLink(p.linkIDForSlot(slot))
+	if cookieAuthEnabled.Load() && linkKind != callLinkWorkspace {
 		// Cookie (VKAuth) mode: this pool slot maps to a stable (call, relay) so
 		// conns spread across relays — each (okcdn_userid, relay) is its own ~10
 		// allocation quota (2026-06-28 finding). No captcha bookkeeping here.

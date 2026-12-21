@@ -140,6 +140,9 @@ func (p *CredPool) Close() {
 // parseVKLinkID is Proxy.Start's link parsing: the id after "join/", cut at
 // the first "/", "?" or "#".
 func parseVKLinkID(link string) string {
+	if code, ok := workspaceCodeFromURL(strings.TrimSpace(link)); ok {
+		return workspaceLinkTag + code
+	}
 	id := link
 	if strings.Contains(id, "join/") {
 		parts := strings.Split(id, "join/")

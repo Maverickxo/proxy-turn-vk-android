@@ -129,6 +129,8 @@ import com.wdtt.client.VKLocalRoomArchive
 import com.wdtt.client.VkRoomPool
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.ProfileSyncCoordinator
+import com.wdtt.client.WorkspaceCallLink
+import com.wdtt.client.WorkspaceCallCreator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1107,8 +1109,9 @@ private fun ShadowWorkspaceScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var link by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.workspaceCallLink) }
     var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var creating by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
-    val valid = link.trim().contains("/call/join/", ignoreCase = true)
+    val valid = WorkspaceCallLink.validated(link) != null
 
     ShadowLinkDetailFrame("VK WorkSpace", onBack) {
         Column(
@@ -1127,10 +1130,24 @@ private fun ShadowWorkspaceScreen(
                 SLFormTextField(link, { link = it }, "Ссылка VK WorkSpace")
             }
             Text(
-                if (message.isBlank()) "Пример: https://vk.com/call/join/..." else message,
+                if (message.isBlank()) "Создайте новый звонок или вставьте ссылку вида https://calls.myteam.mail.ru/join/..." else message,
                 color = if (message.startsWith("Ссылка")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            SLPrimaryButton(
+                title = if (creating) "Создаём звонок…" else "Создать звонок WorkSpace",
+                enabled = !creating && !saving,
+                onClick = {
+                    creating = true
+                    message = "Создаём звонок WorkSpace…"
+                    scope.launch {
+                        WorkspaceCallCreator.create()
+                            .onSuccess { link = it; message = "Ссылка звонка создана. Нажмите сохранение." }
+                            .onFailure { message = it.message ?: "Не удалось создать звонок WorkSpace" }
+                        creating = false
+                    }
+                },
             )
             SLPrimaryButton(
                 title = if (saving) "Сохраняем…" else "Сохранить и выбрать WorkSpace",

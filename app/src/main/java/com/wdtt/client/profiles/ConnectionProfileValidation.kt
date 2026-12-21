@@ -47,7 +47,7 @@ fun ConnectionProfile.connectionValidationIssue(
     }
 
     if (vkHashSource == VKHashSource.WORKSPACE) {
-        return if (workspaceCallLink.trim().isBlank()) "Укажите ссылку VK WorkSpace." else null
+        return if (WorkspaceCallLink.validated(workspaceCallLink) == null) "Укажите ссылку вида https://calls.myteam.mail.ru/join/…" else null
     }
 
     if (vkHashSource == VKHashSource.CATALOG &&

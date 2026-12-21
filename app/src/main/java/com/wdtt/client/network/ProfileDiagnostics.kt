@@ -119,7 +119,15 @@ object ProfileDiagnostics {
     private suspend fun buildCommand(context: Context, profile: ConnectionProfile, hashes: String): List<String>? {
         val binary = File(context.applicationInfo.nativeLibraryDir, "libclient.so")
         if (!binary.exists()) return null
-        val hashList = VkRoomPool.parse(hashes)
+        // WorkSpace carries a VK call URL in its own field instead of the
+        // personal/server hash pool. Diagnostics must use that source too;
+        // otherwise the UI reports a false "no data" failure before Go runs.
+        val diagnosticInput = if (profile.vkHashSource == VKHashSource.WORKSPACE) {
+            profile.workspaceCallLink
+        } else {
+            hashes
+        }
+        val hashList = VkRoomPool.parse(diagnosticInput)
         if (profile.peer.isBlank() || profile.password.isBlank() || hashList.isEmpty()) return null
         if (hashList.size > SettingsStore.MAX_VK_HASHES) return null
 

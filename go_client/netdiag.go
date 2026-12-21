@@ -748,6 +748,12 @@ func (cfg *diagConfig) diagnose(ctx context.Context, rep *diagReporter) diagVerd
 	rep.step("turn", diagRun, "Получаем relay…")
 	creds, err := cfg.Creds(ctx, false)
 	if err != nil {
+		if authErr, ok := asVKAuthRequiredError(err); ok {
+			rep.step("turn", diagFail, "VK требует авторизацию")
+			return diagVerdict{Code: "vk_auth_required", Sev: "error", Title: "VK требует вход в аккаунт",
+				Text: fmt.Sprintf("VK запретил анонимное получение TURN (код %d). Войдите в VK в разделе «Настройки → Аккаунты VK» и повторите проверку.", authErr.Code),
+				Facts: withFact(facts, "error", shortErr(err))}
+		}
 		if callErr, ok := asCallUnavailableError(err); ok {
 			rep.step("turn", diagFail, fmt.Sprintf("VK: ссылка на звонок недействительна (код %d)", callErr.Code))
 			return diagVerdict{Code: "vk_call_invalid", Sev: "error", Title: "Ссылка на звонок VK не работает",

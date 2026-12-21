@@ -719,6 +719,7 @@ private fun ShadowLinkConnectionDetail(
     var copyInProgress by remember { androidx.compose.runtime.mutableStateOf(false) }
     var editIdentity by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var showAccessSource by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var configureWorkspace by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureServerVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var editTechnical by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -771,6 +772,10 @@ private fun ShadowLinkConnectionDetail(
         ShadowServerVkScreen(profile, profilesStore, onBack = { configureServerVk = false })
         return
     }
+    if (configureWorkspace) {
+        ShadowWorkspaceScreen(profile, profilesStore, onBack = { configureWorkspace = false })
+        return
+    }
     if (showAccessSource) {
         ShadowAccessSourceScreen(
             profile = profile,
@@ -781,6 +786,7 @@ private fun ShadowLinkConnectionDetail(
             onBack = { showAccessSource = false },
             onOpenPersonal = { configureVk = true },
             onOpenServer = { configureServerVk = true },
+            onOpenWorkspace = { configureWorkspace = true },
             onOpenTechnical = {
                 showAccessSource = false
                 technicalReturnsToAccess = true
@@ -1000,6 +1006,7 @@ private fun ShadowAccessSourceScreen(
     onBack: () -> Unit,
     onOpenPersonal: () -> Unit,
     onOpenServer: () -> Unit,
+    onOpenWorkspace: () -> Unit,
     onOpenTechnical: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1050,6 +1057,14 @@ private fun ShadowAccessSourceScreen(
                     showChevron = true,
                     onClick = onOpenServer,
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SLMenuRow(
+                    "VK WorkSpace",
+                    if (profile.workspaceCallLink.isBlank()) "Ссылка звонка не задана" else "Ссылка звонка сохранена",
+                    Icons.Outlined.Language,
+                    showChevron = true,
+                    onClick = onOpenWorkspace,
+                )
                 if (!profile.useGlobalHashes || profile.vkHashSource == VKHashSource.PROVIDED) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     SLMenuRow(
@@ -1075,6 +1090,69 @@ private fun ShadowAccessSourceScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShadowWorkspaceScreen(
+    profile: ConnectionProfile,
+    profilesStore: ProfilesStore,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var link by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.workspaceCallLink) }
+    var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var message by remember { androidx.compose.runtime.mutableStateOf("") }
+    val valid = link.trim().contains("/call/join/", ignoreCase = true)
+
+    ShadowLinkDetailFrame("VK WorkSpace", onBack) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SLCard {
+                Text("Источник доступа", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "WorkSpace использует отдельную ссылку звонка. Личные и серверные VK-хеши здесь не применяются.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                SLFormTextField(link, { link = it }, "Ссылка VK WorkSpace")
+            }
+            Text(
+                if (message.isBlank()) "Пример: https://vk.com/call/join/..." else message,
+                color = if (message.startsWith("Ссылка")) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+            SLPrimaryButton(
+                title = if (saving) "Сохраняем…" else "Сохранить и выбрать WorkSpace",
+                enabled = valid && !saving,
+                onClick = {
+                    scope.launch {
+                        saving = true
+                        val updated = profile.copy(
+                            workspaceCallLink = link.trim(),
+                            vkHashSource = VKHashSource.WORKSPACE,
+                            useGlobalHashes = false,
+                        )
+                        runCatching { profilesStore.saveProfile(updated) }
+                            .onSuccess {
+                                profilesStore.applyProfile(context, updated.id)
+                                message = "Ссылка сохранена; источник выбран для следующего запуска"
+                                onBack()
+                            }
+                            .onFailure { message = it.message ?: "Не удалось сохранить ссылку" }
+                        saving = false
+                    }
+                },
             )
             Spacer(Modifier.height(24.dp))
         }

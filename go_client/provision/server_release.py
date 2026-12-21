@@ -14,16 +14,39 @@ import sqlite3
 import subprocess
 import time
 
-VERSION = '0.1.3-shadowlink'
-SHA256 = 'df99967846be1ae7fc47d4971f1e866921683eff2b847dbb31fccd1eda3cf23f'
-BUNDLE_SHA256 = '16760f0592ff8f23e75a3ebecfe459f49a8ecea1fcecba450072b2d3c360366c'
-SOURCE_SHA256 = '601bb1a4b5f1937c1172286e63843579772c01e7b6e7b22e26d6bff627cdb1b5'
-SOURCE_COMMIT = '1b60cfca8a8ffa915ce69846f5bbb04ecf813f5e'
+VERSION = '0.1.25-shadowlink'
+SHA256 = '7e9c83abc8bae7558fd4388364a34cfafd0069d8c2b83e5d38c46b3413bdad3a'
+BUNDLE_SHA256 = '7498a23248c7fb2ca6b925f3329f02f458bd377032ea901a024c9b3c699d19df'
+SOURCE_SHA256 = 'faf0097a20e1ad680e72ecac68b2d6ea23ebbc2a12da60b048250a4464bf4e62'
+SOURCE_COMMIT = '5b64b2a9885ac507cf6037cc1bc31e5ee4511753'
 SUPPORTED = {
     'v1.5.76': '01ec5e154cfac2b98acecb3e5c44806df3d2edb26a250d50919399448f9d41f0',
     '0.1.0-shadowlink': 'ccca2b2670759089c21874847689a7e3a946e89bbabada04eada0ae5b8b16aa8',
     '0.1.1-shadowlink': 'e24e04bcb16468fbee465d39c236a85e315d3a18a7436aade2d1280f2f52ceeb',
     '0.1.2-shadowlink': 'aed840d5a33cba807f77269d70e30f792ce13f57736cf8dc3fd90f1344162a69',
+    '0.1.3-shadowlink': 'df99967846be1ae7fc47d4971f1e866921683eff2b847dbb31fccd1eda3cf23f',
+    '0.1.4-shadowlink': '0c9ad66174442aa69e32b8173b884953786b11a0c8ca34c33c144c45db5a3e9d',
+    '0.1.5-shadowlink': 'ead8e125c8452f1f535f08ac9f3daf4da6393e160e48299068ac45c49660dced',
+    '0.1.6-shadowlink': 'c1fdef7a197d8f6b467879b62ce67c58aeac72a8cc32fb535652da6eea39810a',
+    '0.1.7-shadowlink': 'e99e5d6796d393a8965db3e8cc9f4fbcc2b918d56c049f00bdeb9622e7095c35',
+    '0.1.8-shadowlink': '2ebefc3c707bfbcef3019f8494844cd586ddd3e99c3384ec301cc888e6cfbf6f',
+    '0.1.9-shadowlink': '132c67701f50cfccafa383e4dbd7290c87a90c7adf13b36b1f153734f4e31736',
+    '0.1.10-shadowlink': '067677215556b02ece1d956b3a46789e3d460b0e521e2b9a7093ea40a7775674',
+    '0.1.11-shadowlink': '121dd65862a05c307b008e3e0833b3dd2e932edee2fc53cf48ce19e600ae89ae',
+    '0.1.12-shadowlink': '9b8e155cecbf101a17aaaa91a1851f0d3c661dd2edb7b953433b976e8e7bc3c5',
+    '0.1.13-shadowlink': '673d980085fa778c592f57b58932fcd021db06182941a0b6a6081089924cd863',
+    '0.1.14-shadowlink': '84693abd3e5bcbca269b04f6ad218b4831f05a0dd5afabd4eeee2c0a89a6d9ee',
+    '0.1.15-shadowlink': '4661597f9075da15cd112923a74b0b45437ce848fe4a383073b9840977f429ca',
+    '0.1.16-shadowlink': 'b38fff430acaafa5deb484a424d4055294b129015dd57d8c96d0f51ae1fcfaed',
+    '0.1.17-shadowlink': '7f037ad479864348f5ad1f209b330caccee402bfacbea6fa57bfd2c9dcc1587b',
+    '0.1.19-shadowlink': '1fe1c594999ea718ad3204042ffdab40b2f973bb58c7f81a8aad21b9cae60a95',
+    '0.1.20-shadowlink': '7fc84746012ed1c8e8762a5662ced8b98f0f443543f1fac6f863f092315224c3',
+    '0.1.21-shadowlink': 'a884b216a2947bfa9dfa84f4fe74276d06c3ffc8ca58b56b850428920fde2558',
+    '0.1.22-shadowlink': 'ba7b8903077bbe40bd93e735ff8b96d648258ddcf1a1697e55b86e4b722aa45c',
+    '0.1.23-shadowlink': '5ebeac657912cc92be56e4e4b158a1f188c9d3d9cd8c19b5f6b1da21d4c590ab',
+    # Build 0.1.24 was deployed before the 0.1.25 updater. Keep its exact
+    # receipt accepted so an app can perform the next pinned update in place.
+    '0.1.24-shadowlink': '7f2512ab7a5a4a37e2cd4e4e1daa67f23500f16733820ddd4aa644c3659b7df5',
     VERSION: SHA256,
 }
 
@@ -94,6 +117,18 @@ def snapshot(api):
 
 
 def retained(before, after):
+    # paneldb.Store renumbers an unchanged device list densely on startup.
+    # Compare relative order, not its incidental ordinal values; still reject
+    # missing/reordered bindings and every other unexpected field change.
+    old_bindings = before['wdtt_user_devices']
+    new_bindings = after['wdtt_user_devices']
+    for owner in {row['password'] for row in old_bindings}:
+        old = [row for row in old_bindings if row['password'] == owner]
+        ids = {row['device_id'] for row in old}
+        new = [row for row in new_bindings if row['password'] == owner and row['device_id'] in ids]
+        order = lambda rows: [r['device_id'] for r in sorted(rows, key=lambda r: (r.get('sort_order', 0), r['device_id']))]
+        if order(old) != order(new):
+            return False
     keys = {'wdtt_users': ('password',), 'wdtt_devices': ('device_id',),
             'wdtt_user_devices': ('password', 'device_id')}
     for table, old in before.items():
@@ -103,12 +138,21 @@ def retained(before, after):
             if new is None:
                 return False
             for key, value in row.items():
+                if table == 'wdtt_user_devices' and key == 'sort_order':
+                    continue
                 if table == 'wdtt_users' and key in ('up_bytes', 'down_bytes', 'last_seen_at'):
                     if new.get(key, -1) < value:
                         return False
                 elif key != 'bound_at' and new.get(key) != value:
                     return False
     return True
+
+
+def resume_dependents(api):
+    # Requires=wdtt.service stops the existing statistics service with WDTT;
+    # starting WDTT alone does not start reverse dependencies again.
+    if api.GUEST_STATS_UNIT.is_file():
+        api.run('systemctl', 'start', 'shadowlink-guest-stats.service')
 
 
 def wait_healthy(api, native):
@@ -152,6 +196,7 @@ def restore(api, journal):
     api.atomic_write(api.BINARY, (backup / 'wdtt-app').read_bytes(), 0o755)
     api.write_json(api.STATE / 'release.json', journal['previous'])
     api.run('systemctl', 'start', 'wdtt.service', timeout=30)
+    resume_dependents(api)
     wait_healthy(api, journal['previous']['version'] == VERSION)
     api.write_json(api.STATE / 'upgrade-result.json', {'updated': False, 'rolled_back': True,
         'version': journal['previous']['version'], 'backup': str(backup)})
@@ -200,6 +245,7 @@ def upgrade(api, host):
             api.atomic_write(api.BINARY, binary.read_bytes(), 0o755)
             api.write_json(record, {**journal, 'phase': 'replaced'})
             api.run('systemctl', 'start', 'wdtt.service', timeout=30)
+            resume_dependents(api)
             wait_healthy(api, True)
             if not retained(before, snapshot(api)):
                 raise api.ProvisionError('User state verification failed')
@@ -212,6 +258,7 @@ def upgrade(api, host):
                 restore(api, journal)
             elif stopped:
                 api.run('systemctl', 'start', 'wdtt.service', timeout=30)
+                resume_dependents(api)
             raise
 
 

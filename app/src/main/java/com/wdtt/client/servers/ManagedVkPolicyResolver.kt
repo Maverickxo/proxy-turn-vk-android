@@ -69,12 +69,27 @@ object ManagedVkPolicyResolver {
         val wasDenied = current.deniedCode.isNotBlank()
         val connection = ServerVKConnection(endpoint, profile.password, deviceId, current.hashList())
         val policyHint = profile.vkHashSource
+        val rememberedManagedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
+        // A source change made in the app is explicit when it differs from the
+        // last source reconciled by the broker. Keep that choice for the next
+        // connection instead of silently reverting it to the old policy.
+        val localSourceOverride = rememberedManagedSource != VKHashSource.UNSPECIFIED &&
+            rememberedManagedSource != policyHint
         var observedPolicy: VKHashSource? = null
 
         try {
             val config = ServerVKClient.request(connection, "config")
-            val policy = config.source.let { if (it == VKHashSource.UNSPECIFIED) policyHint else it }
+            val policy = if (localSourceOverride) {
+                policyHint
+            } else {
+                config.source.let { if (it == VKHashSource.UNSPECIFIED) policyHint else it }
+            }
             observedPolicy = policy
+            val managedSourceMarker = if (localSourceOverride) {
+                profile.serverVK.managedSource
+            } else {
+                policy.storedValue
+            }
             // A missing advertisement is an old broker and therefore stays on
             // the four-room lane. Only an explicit 10 response unlocks the
             // larger local pool.
@@ -133,7 +148,7 @@ object ManagedVkPolicyResolver {
                             pendingEndpoint = "",
                             pendingHash = "",
                             assignmentId = config.assignmentId,
-                            managedSource = policy.storedValue,
+                            managedSource = managedSourceMarker,
                             lastVerifiedAt = verifiedAt,
                             roomPoolLimit = poolLimit,
                         ),
@@ -154,7 +169,7 @@ object ManagedVkPolicyResolver {
                         vkHashes = hashes.joinToString(","),
                         useGlobalHashes = false,
                         vkHashSource = policy,
-                        serverVK = syncedCurrent.copy(enabled = false, managedSource = policy.storedValue,
+                        serverVK = syncedCurrent.copy(enabled = false, managedSource = managedSourceMarker,
                             lastVerifiedAt = verifiedAt),
                     )
                 }
@@ -175,7 +190,7 @@ object ManagedVkPolicyResolver {
                         vkAuthorizationMode = VKAuthorizationMode.AUTHORIZED,
                         vkHashSource = policy,
                         serverVK = syncedCurrent.copy(enabled = false, catalogHashes = assigned.joinToString(","),
-                            assignmentId = config.assignmentId, managedSource = policy.storedValue,
+                            assignmentId = config.assignmentId, managedSource = managedSourceMarker,
                             lastVerifiedAt = verifiedAt),
                     )
                 }
@@ -185,11 +200,11 @@ object ManagedVkPolicyResolver {
                         vkHashes = "",
                         useGlobalHashes = false,
                         vkHashSource = policy,
-                        serverVK = syncedCurrent.copy(enabled = false, managedSource = policy.storedValue),
+                        serverVK = syncedCurrent.copy(enabled = false, managedSource = managedSourceMarker),
                     )
                 }
                 VKHashSource.PROVIDED -> profile.copy(vkHashSource = policy, serverVK = syncedCurrent.copy(
-                    enabled = false, managedSource = policy.storedValue,
+                    enabled = false, managedSource = managedSourceMarker,
                 ))
                 VKHashSource.UNSPECIFIED -> profile.copy(serverVK = syncedCurrent)
             }
@@ -221,7 +236,7 @@ object ManagedVkPolicyResolver {
                             enabled = policy == VKHashSource.SERVER,
                             hashes = snapshot.hashes.joinToString(","),
                             roomPoolLimit = snapshot.roomPoolLimit,
-                            managedSource = policy.storedValue,
+                            managedSource = if (localSourceOverride) current.managedSource else policy.storedValue,
                             lastVerifiedAt = snapshot.verifiedAt,
                         ),
                     )

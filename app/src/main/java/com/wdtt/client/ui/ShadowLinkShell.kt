@@ -206,9 +206,12 @@ private fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
 }
 
 private fun activeHashSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
-    VKHashSource.PERSONAL.storedValue -> "Личные хеши"
+    VKHashSource.PERSONAL.storedValue -> "Личный VK"
+    VKHashSource.SERVER.storedValue -> "VK сервера"
     VKHashSource.CATALOG.storedValue -> "Хеши из базы · личный VK"
-    else -> "Хеши сервера"
+    VKHashSource.WORKSPACE.storedValue -> "VK WorkSpace"
+    VKHashSource.PROVIDED.storedValue -> "Готовое подключение"
+    else -> "Источник не определён"
 }
 
 @Composable
@@ -1159,6 +1162,9 @@ private fun ShadowWorkspaceScreen(
                             workspaceCallLink = link.trim(),
                             vkHashSource = VKHashSource.WORKSPACE,
                             useGlobalHashes = false,
+                            serverVK = profile.serverVK.copy(
+                                managedSource = profile.serverVK.managedSource.ifBlank { profile.vkHashSource.storedValue },
+                            ),
                         )
                         runCatching { profilesStore.saveProfile(updated) }
                             .onSuccess {
@@ -1591,6 +1597,9 @@ private fun ShadowPersonalVkScreen(
                             personalVkHashes = personalHashes,
                             useGlobalHashes = false,
                             vkHashSource = VKHashSource.PERSONAL,
+                            serverVK = latest.serverVK.copy(
+                                managedSource = latest.serverVK.managedSource.ifBlank { latest.vkHashSource.storedValue },
+                            ),
                         )
                         profilesStore.saveProfile(updated)
                         if (updated.id == profile.id) profilesStore.applyProfile(context, updated.id)
@@ -1982,7 +1991,13 @@ private fun ShadowServerVkScreen(
                 SLSecondaryButton("Использовать VK сервера", onClick = {
                     scope.launch {
                         val latest = profilesStore.getProfileOnce(profile.id) ?: profile
-                        val updated = latest.copy(vkHashSource = VKHashSource.SERVER, useGlobalHashes = false)
+                        val updated = latest.copy(
+                            vkHashSource = VKHashSource.SERVER,
+                            useGlobalHashes = false,
+                            serverVK = latest.serverVK.copy(
+                                managedSource = latest.serverVK.managedSource.ifBlank { latest.vkHashSource.storedValue },
+                            ),
+                        )
                         profilesStore.saveProfile(updated)
                         profilesStore.applyProfile(context, updated.id)
                         message = "VK сервера выбраны для следующего запуска"

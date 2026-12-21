@@ -1,0 +1,19 @@
+# iOS ↔ Android qWDTT gap matrix
+
+Baseline: Android `59d0c89` (`1.6.4-shadowlink.43`, versionCode 97), iOS `8778f45`.
+Evidence is based on source inspection plus the Samsung smoke runs recorded in the current task.
+
+| Area | iOS evidence | Android evidence | Status / gap | Required proof |
+|---|---|---|---|---|
+| Explicit `vkSource` in profile | `VKProfileCache`, `GuestAccess`, `ServerProfile` and invitation models carry source | `ProfilesStore`, `ConnectionProfile`, `DeviceEnrollment`, `GuestProfileClient`, exports carry `vkSource` | Implemented in current tree; compatibility tests still incomplete | Android/iOS payload fixtures and round-trip tests |
+| Personal / server / WorkSpace switching | `WorkspaceSource.swift`, `ServerVK.swift`, `GuestAccess.swift` | `ShadowLinkShell`, `ProfilesStore`, `ManagedVkPolicyResolver` | Implemented and smoke-tested on Samsung; account/cookie isolation needs fixture coverage | Switch matrix with persisted profiles and cookie state |
+| WorkSpace call creation and guest join | `WorkspaceSource.swift`, `pkg/proxy/creds_workspace*.go` | `WorkspaceCall.kt`, `shadow_core/pkg/proxy/creds_workspace*.go` | Guest join implemented and real Samsung connection verified | Creation API test and invalid-link tests |
+| Server pool first fetch / up to 10 / replacement | iOS `ServerVK.swift`, `ProfileSync.swift`, `VKProfileCache.swift` | `ServerVkClient.kt`, `ServerVKSettings`, `ManagedVkPolicyResolver`, `VKRoomArchive` | Code supports pool and replacement paths; no completed live 4→10→replace evidence on Samsung | Live server test with deterministic 4/10/blocked-room fixtures |
+| TURN address exhaustion / refetch | iOS `TunnelManager`, core relay health | Android `TunnelManager`, `shadow_core` relay health | Core retry paths exist; no targeted Android test proving exhaustion and refetch | Fault-injection Go/native test |
+| Guest/invitation payload | iOS `GuestAccess`, `ServerProfile` | `DeviceEnrollment`, `GuestProfileClient`, `SubscriptionImport`, `ExportProfileSheet` | Fields exist; no complete iOS fixture compatibility suite | Golden payload tests for legacy and current schemas |
+| VPS server update 0.1.24→0.1.25 | iOS `ShadowUpdateService` is app-update manifest, provisioning scripts accept 0.1.24 | Android has APK updater and deploy/provision runner, but no explicit VPS update/rollback state machine or 0.1.24→0.1.25 compatibility test | **Gap** | Implement versioned server update protocol, rollback, error codes, persistence test |
+| APK update / data preservation | iOS `ShadowUpdateService`, cache and validated manifest | Android `AppUpdate.kt` installs APK through `FileProvider`; no release-signing/device data preservation test in this audit | Partial | Install-over-existing-app test, signed APK verification, persisted profile hash |
+| Stale VPN cleanup | iOS `PacketTunnelProvider`, `TransientPathLoss` | Android `TunnelService`, `RawTunVpnService`, `TunnelManager` | Cleanup paths exist; no forced-kill/restart and stale-state device test | Kill/restart and reconnect smoke test |
+| Wi‑Fi/LTE handover / sleep-wake | iOS `TransientPathLoss`, `TunnelBackend` | Android network callbacks and tunnel reconnect code exist | No real Samsung handover evidence | Device handover test with traffic and status checks |
+| Contract/wire compatibility | iOS invitation/profile and server payloads | Android parsers/exporters and server handlers | No checked-in golden fixtures comparing both directions | Add compatibility fixture tests |
+| Release artifact | iOS signing workflow has release verification artifacts | Android debug APK currently built with local development signing | **Gap for release gate** | Release-signed APK, SHA-256, manifest and signature verification |

@@ -21,6 +21,7 @@ data class DeviceEnrollmentLink(
     val rawMode: Boolean,
     val rawPort: Int,
     val vkSource: VKHashSource,
+    val workspaceCallLink: String = "",
     val hashes: List<String>,
     val brokerUrl: String,
     val invitationId: String,
@@ -58,9 +59,10 @@ data class DeviceEnrollmentLink(
             require(runCatching { UUID.fromString(invitation) }.isSuccess)
             require(tokenPattern.matches(stats) && tokenPattern.matches(token))
             require(expiry > System.currentTimeMillis() / 1_000L - 30L)
-            require(source in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED))
+            require(source in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED, VKHashSource.WORKSPACE))
             require(hashes.size <= 4 && hashes.all(hashPattern::matches))
             require(source != VKHashSource.PROVIDED || hashes.isNotEmpty())
+            require(source != VKHashSource.WORKSPACE || value("workspaceCallLink").ifBlank { value("callLink") }.isNotBlank())
             require(key.size == 32)
             DeviceEnrollmentLink(
                 name = value("name").ifBlank { "Shadow Link" }.take(100),
@@ -69,6 +71,7 @@ data class DeviceEnrollmentLink(
                 rawMode = value("mode").equals("raw", true),
                 rawPort = (value("rawPort").toIntOrNull() ?: 56003).coerceIn(1, 65535),
                 vkSource = source,
+                workspaceCallLink = value("workspaceCallLink").ifBlank { value("callLink") },
                 hashes = hashes,
                 brokerUrl = broker,
                 invitationId = invitation,
@@ -493,6 +496,7 @@ internal object DeviceEnrollmentClient {
             rawMode = profile.serverRawPort > 0,
             rawPort = profile.serverRawPort.takeIf { it > 0 } ?: 56003,
             vkSource = source,
+            workspaceCallLink = profile.workspaceCallLink,
             hashes = hashes,
             brokerUrl = endpoint,
             invitationId = profile.invitationId.lowercase(),
@@ -547,13 +551,14 @@ internal object DeviceEnrollmentClient {
         val password = reply.enrollmentPassword
         if (password.isBlank() || password.length > 128) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         val source = reply.source.takeUnless { it == VKHashSource.UNSPECIFIED } ?: link.vkSource
-        if (source !in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED)) {
+        if (source !in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED, VKHashSource.WORKSPACE)) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
         val hashes = when (source) {
             VKHashSource.CATALOG -> reply.catalogHashes
             VKHashSource.PROVIDED -> link.hashes
             VKHashSource.PERSONAL -> bundle.personalHashes
+            VKHashSource.WORKSPACE -> emptyList()
             else -> emptyList()
         }
         // The enrollment QR/bundle payload remains legacy-limited to four
@@ -577,6 +582,7 @@ internal object DeviceEnrollmentClient {
             invitationId = link.invitationId, guestStatsToken = link.statsToken,
             vkAuthorizationMode = if (source == VKHashSource.CATALOG || source == VKHashSource.PERSONAL) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.AUTOMATIC,
             vkHashSource = source, personalVkHashes = bundle.personalHashes.joinToString(","),
+            workspaceCallLink = link.workspaceCallLink,
             serverVK = ServerVKSettings(
                 endpoint = link.brokerUrl, enabled = source == VKHashSource.SERVER && serverHashes.isNotEmpty(),
                 hashes = serverHashes.joinToString(","), deviceId = deviceId,
@@ -636,6 +642,7 @@ internal object DeviceEnrollmentClient {
             "token" to link.token, "expiresAt" to link.expiresAt.toString(), "vkKey" to encodeBase64Url(link.vkKey),
         )
         if (link.rawMode) fields += "rawPort" to link.rawPort.toString()
+        if (link.workspaceCallLink.isNotBlank()) fields += "workspaceCallLink" to link.workspaceCallLink
         if (link.hashes.isNotEmpty()) fields += "hashes" to link.hashes.joinToString(",")
         return "qwdtt://enroll?" + fields.joinToString("&") { (key, value) -> encode(key) + "=" + encode(value) }
     }

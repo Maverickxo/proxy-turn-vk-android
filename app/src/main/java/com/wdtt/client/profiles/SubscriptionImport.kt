@@ -194,6 +194,7 @@ object SubscriptionImport {
         val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
         val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
         val serverVkUrl = jsonObj.optString("serverVKURL").trim()
+        val workspaceCallLink = jsonObj.optString("workspaceCallLink", jsonObj.optString("callLink")).trim()
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = name,
@@ -218,6 +219,7 @@ object SubscriptionImport {
             managedConfigRevision = jsonObj.optInt("configRevision", 0),
             vkHashSource = vkSource,
             personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+            workspaceCallLink = workspaceCallLink,
             serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
         )
     }
@@ -255,7 +257,8 @@ object SubscriptionImport {
             }
             val pass = passKey?.let { qwdttPassword(trimmed, it) }.orEmpty()
             val vkSource = VKHashSource.fromStored(queryValue(trimmed, "vkSource"))
-            val serverVkUrl = queryValue(trimmed, "serverVKURL").orEmpty().trim()
+        val serverVkUrl = queryValue(trimmed, "serverVKURL").orEmpty().trim()
+        val workspaceCallLink = (queryValue(trimmed, "workspaceCallLink") ?: queryValue(trimmed, "callLink")).orEmpty().trim()
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -278,6 +281,7 @@ object SubscriptionImport {
                 managedConfigRevision = queryValue(trimmed, "configRevision")?.toIntOrNull() ?: 0,
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+                workspaceCallLink = workspaceCallLink,
                 serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
             )
         } catch (_: Exception) {
@@ -305,7 +309,7 @@ object SubscriptionImport {
         // percent-encoded password. Server links omit them and intentionally
         // leave pass last so literal ampersands remain part of the password.
         val suffix = Regex(
-            "&(?:invitationID|statsToken|managedSubID|managedSubId|subID|subId|configRevision|vkSource|mode|rawPort)=",
+            "&(?:invitationID|statsToken|managedSubID|managedSubId|subID|subId|configRevision|vkSource|mode|rawPort|workspaceCallLink|callLink)=",
             RegexOption.IGNORE_CASE
         ).find(raw)
         val bounded = if (suffix == null) raw else raw.substring(0, suffix.range.first)

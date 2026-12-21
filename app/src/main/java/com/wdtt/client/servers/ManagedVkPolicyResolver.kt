@@ -179,6 +179,15 @@ object ManagedVkPolicyResolver {
                             lastVerifiedAt = verifiedAt),
                     )
                 }
+                VKHashSource.WORKSPACE -> {
+                    check(profile.workspaceCallLink.isNotBlank()) { "Для VK WorkSpace не задана ссылка звонка" }
+                    profile.copy(
+                        vkHashes = "",
+                        useGlobalHashes = false,
+                        vkHashSource = policy,
+                        serverVK = syncedCurrent.copy(enabled = false, managedSource = policy.storedValue),
+                    )
+                }
                 VKHashSource.PROVIDED -> profile.copy(vkHashSource = policy, serverVK = syncedCurrent.copy(
                     enabled = false, managedSource = policy.storedValue,
                 ))

@@ -816,6 +816,7 @@ fun ProfilesTab(
                     VKHashSource.SERVER -> "Хеши сервера"
                     VKHashSource.PERSONAL -> "Личные хеши"
                     VKHashSource.CATALOG -> "Каталог сервера"
+                    VKHashSource.WORKSPACE -> "VK WorkSpace"
                     else -> "Готовые хеши"
                 })
             }
@@ -1910,6 +1911,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
             val hashes = uri.getQueryParameter("hashes") ?: ""
             val vkSource = VKHashSource.fromStored(uri.getQueryParameter("vkSource"))
             val serverVkUrl = uri.getQueryParameter("serverVKURL").orEmpty().trim()
+            val workspaceCallLink = (uri.getQueryParameter("workspaceCallLink") ?: uri.getQueryParameter("callLink")).orEmpty().trim()
             val workers = uri.getQueryParameter("workers")?.toIntOrNull() ?: 18
             val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 9000
             val pass = uri.getQueryParameter("pass") ?: ""
@@ -1926,6 +1928,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
                 serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
+                workspaceCallLink = workspaceCallLink,
             )
         } catch (e: Exception) {
             // fallback
@@ -1954,6 +1957,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
             val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
             val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
             val serverVkUrl = jsonObj.optString("serverVKURL").trim()
+            val workspaceCallLink = jsonObj.optString("workspaceCallLink", jsonObj.optString("callLink")).trim()
             return ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -1967,6 +1971,7 @@ private fun parseQrConfig(rawText: String): ConnectionProfile? {
                 vkHashSource = vkSource,
                 personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
                 serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
+                workspaceCallLink = workspaceCallLink,
             )
         } catch (e: Exception) {
             // invalid json

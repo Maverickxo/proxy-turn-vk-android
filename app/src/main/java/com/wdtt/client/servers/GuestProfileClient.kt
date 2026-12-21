@@ -39,6 +39,7 @@ data class ManagedProfileConfig(
     val configRevision: Int,
     val vkHashSource: VKHashSource,
     val serverVkUrl: String = "",
+    val workspaceCallLink: String = "",
 )
 
 object GuestProfileClient {
@@ -93,6 +94,7 @@ object GuestProfileClient {
         }.joinToString(",")
         val source = VKHashSource.fromStored(reply.optString("vkSource"))
         val serverVkUrl = reply.optString("serverVKURL").trim()
+        val workspaceCallLink = reply.optString("workspaceCallLink", reply.optString("callLink")).trim()
         if (serverVkUrl.isNotEmpty()) require(ServerVKClient.endpoint(serverVkUrl) != null) {
             "Сервер прислал неверный адрес VK"
         }
@@ -107,6 +109,7 @@ object GuestProfileClient {
             configRevision = reply.optInt("configRevision"),
             vkHashSource = source,
             serverVkUrl = serverVkUrl,
+            workspaceCallLink = workspaceCallLink,
         )
     }
 
@@ -123,6 +126,7 @@ object GuestProfileClient {
             VKHashSource.PROVIDED -> remote.hashes
             VKHashSource.SERVER -> ""
             VKHashSource.CATALOG -> remote.hashes
+            VKHashSource.WORKSPACE -> ""
             VKHashSource.UNSPECIFIED -> remote.hashes.ifBlank { profile.vkHashes }
         }
         val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
@@ -148,6 +152,7 @@ object GuestProfileClient {
                     managedSource = remote.vkHashSource.storedValue,
                 )
             } else profile.serverVK,
+            workspaceCallLink = if (remote.vkHashSource == VKHashSource.WORKSPACE) remote.workspaceCallLink else profile.workspaceCallLink,
         )
     }
 

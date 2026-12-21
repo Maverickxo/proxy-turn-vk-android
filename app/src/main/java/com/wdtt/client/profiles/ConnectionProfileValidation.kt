@@ -9,6 +9,7 @@ fun ConnectionProfile.effectiveVkHashes(globalVkHashes: String): String = when (
     VKHashSource.SERVER -> serverVK.hashes
     VKHashSource.PERSONAL -> personalVkHashes.ifBlank { vkHashes }
     VKHashSource.CATALOG -> serverVK.catalogHashes.ifBlank { vkHashes }
+    VKHashSource.WORKSPACE -> ""
     VKHashSource.PROVIDED -> if (useGlobalHashes) globalVkHashes else vkHashes
     VKHashSource.UNSPECIFIED -> when {
         // Compatibility with profiles saved before vkHashSource existed.
@@ -43,6 +44,10 @@ fun ConnectionProfile.connectionValidationIssue(
             return "Сервер не подготовил допустимый набор VK-хешей (до $limit)."
         }
         return null
+    }
+
+    if (vkHashSource == VKHashSource.WORKSPACE) {
+        return if (workspaceCallLink.trim().isBlank()) "Укажите ссылку VK WorkSpace." else null
     }
 
     if (vkHashSource == VKHashSource.CATALOG &&

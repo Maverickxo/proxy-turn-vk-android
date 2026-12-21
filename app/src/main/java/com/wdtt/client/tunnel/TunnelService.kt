@@ -286,6 +286,7 @@ class TunnelService : Service() {
                                     VKAuthorizationMode.AUTOMATIC.storedValue
                                 },
                             vkSource = activeProfile?.vkHashSource?.storedValue.orEmpty(),
+                            workspaceCallLink = activeProfile?.workspaceCallLink.orEmpty(),
                             vkAnonPath = vkAnonPath,
                             goDnsArg = goDnsArg,
                             obfsMode = obfsMode,
@@ -436,6 +437,7 @@ class TunnelService : Service() {
                         VKAuthorizationMode.AUTOMATIC.storedValue
                     },
                     vkSource = activeProfile?.vkHashSource?.storedValue.orEmpty(),
+                    workspaceCallLink = activeProfile?.workspaceCallLink.orEmpty(),
                     vkAnonPath = SettingsStore.normalizeVkAnonPath(store.vkAnonPath.first()),
                     goDnsArg = store.resolveGoDnsArg(),
                     obfsMode = SettingsStore.normalizeObfsMode(store.obfsMode.first()),

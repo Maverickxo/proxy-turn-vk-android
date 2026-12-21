@@ -182,6 +182,7 @@ class GuestAdminClient(context: Context) {
             guestStatsToken = token,
             vkHashSource = vkSource,
             personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
+            workspaceCallLink = data.optString("workspaceCallLink", data.optString("callLink")),
         )
     }
 }

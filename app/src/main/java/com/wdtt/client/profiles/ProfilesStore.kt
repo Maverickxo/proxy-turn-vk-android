@@ -54,7 +54,9 @@ enum class VKHashSource(val storedValue: String) {
     PROVIDED("provided"),
     SERVER("server"),
     CATALOG("catalog"),
-    PERSONAL("personal");
+    PERSONAL("personal"),
+    /** VK WorkSpace call link; it is independent of server/personal room hashes. */
+    WORKSPACE("workspace");
 
     companion object {
         fun fromStored(value: String?): VKHashSource = when (value?.trim()?.lowercase()) {
@@ -62,6 +64,7 @@ enum class VKHashSource(val storedValue: String) {
             "server" -> SERVER
             "catalog" -> CATALOG
             "personal" -> PERSONAL
+            "workspace", "work_space", "vk_workspace" -> WORKSPACE
             else -> UNSPECIFIED
         }
     }
@@ -97,6 +100,8 @@ data class ConnectionProfile(
     val personalVkHashes: String = "",
     /** Device-bound broker settings. Never exported or copied to another profile. */
     val serverVK: ServerVKSettings = ServerVKSettings(),
+    /** VK WorkSpace call link, persisted and exported with the explicit source. */
+    val workspaceCallLink: String = "",
 )
 
 data class ProfileGroup(
@@ -147,6 +152,7 @@ class ProfilesStore(context: Context) {
         private fun vkHashSourceKey(id: String) = stringPreferencesKey("profile_vk_hash_source_$id")
         private fun personalVkHashesKey(id: String) = stringPreferencesKey("profile_personal_vk_hashes_$id")
         private fun serverVKKey(id: String) = stringPreferencesKey("profile_server_vk_$id")
+        private fun workspaceCallLinkKey(id: String) = stringPreferencesKey("profile_workspace_call_link_$id")
 
         private const val GROUPS_IDS_KEY = "groups_ids"
         private fun groupsIdsKey() = stringPreferencesKey(GROUPS_IDS_KEY)
@@ -208,6 +214,7 @@ class ProfilesStore(context: Context) {
                     VKHashSource.fromStored(prefs[vkHashSourceKey(id)]),
                     prefs[personalVkHashesKey(id)] ?: "",
                     ServerVKSettings.fromJson(prefs[serverVKKey(id)]),
+                    prefs[workspaceCallLinkKey(id)] ?: "",
                 ))
             }
             list
@@ -473,6 +480,8 @@ class ProfilesStore(context: Context) {
         else prefs[personalVkHashesKey(profile.id)] = profile.personalVkHashes
         if (profile.serverVK == ServerVKSettings()) prefs.remove(serverVKKey(profile.id))
         else prefs[serverVKKey(profile.id)] = profile.serverVK.toJson()
+        if (profile.workspaceCallLink.isBlank()) prefs.remove(workspaceCallLinkKey(profile.id))
+        else prefs[workspaceCallLinkKey(profile.id)] = profile.workspaceCallLink
     }
 
     private fun removeProfilePrefs(prefs: MutablePreferences, id: String) {
@@ -486,7 +495,7 @@ class ProfilesStore(context: Context) {
         prefs.remove(serverDirectPortKey(id)); prefs.remove(invitationIdKey(id)); prefs.remove(guestStatsTokenKey(id))
         prefs.remove(managedSubIdKey(id)); prefs.remove(managedConfigRevisionKey(id))
         prefs.remove(vkAuthorizationModeKey(id)); prefs.remove(vkHashSourceKey(id))
-        prefs.remove(personalVkHashesKey(id)); prefs.remove(serverVKKey(id))
+        prefs.remove(personalVkHashesKey(id)); prefs.remove(serverVKKey(id)); prefs.remove(workspaceCallLinkKey(id))
     }
 
     /**
@@ -556,6 +565,7 @@ class ProfilesStore(context: Context) {
             prefs.remove(vkHashSourceKey(id))
             prefs.remove(personalVkHashesKey(id))
             prefs.remove(serverVKKey(id))
+            prefs.remove(workspaceCallLinkKey(id))
         }
         removedProfile?.let { profile ->
             if (ProfileSyncVault.sessionOwner(appContext) == ProfileSyncVault.account(profile)) {
@@ -795,6 +805,7 @@ class ProfilesStore(context: Context) {
             VKHashSource.fromStored(prefs[vkHashSourceKey(id)]),
             prefs[personalVkHashesKey(id)] ?: "",
             ServerVKSettings.fromJson(prefs[serverVKKey(id)]),
+            prefs[workspaceCallLinkKey(id)] ?: "",
         )
     }
 
@@ -855,6 +866,9 @@ class ProfilesStore(context: Context) {
                     put("serverDirectPort", p.serverDirectPort)
                     put("vkAuthorizationMode", p.vkAuthorizationMode.storedValue)
                     put("vkSource", p.vkHashSource.storedValue)
+                    if (p.vkHashSource == VKHashSource.WORKSPACE && p.workspaceCallLink.isNotBlank()) {
+                        put("workspaceCallLink", p.workspaceCallLink)
+                    }
                     put("personalVkHashes", "")
                     if (p.vkHashSource == VKHashSource.SERVER && p.serverVK.endpoint.isNotBlank()) {
                         put("serverVKURL", p.serverVK.endpoint)
@@ -941,6 +955,7 @@ class ProfilesStore(context: Context) {
                     serverVK = ServerVKSettings(
                         endpoint = o.optString("serverVKURL").takeIf { ServerVKClient.endpoint(it) != null }.orEmpty(),
                     ),
+                    workspaceCallLink = o.optString("workspaceCallLink"),
                 ))
             }
         }

@@ -110,7 +110,10 @@ fun ExportProfileSheet(
         val serverPart = profile.serverVK.endpoint.takeIf { profile.vkHashSource == VKHashSource.SERVER && it.isNotBlank() }?.let {
             "&serverVKURL=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
-        "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart&pass=$passEsc$dkPart"
+        val workspacePart = profile.workspaceCallLink.takeIf { profile.vkHashSource == VKHashSource.WORKSPACE && it.isNotBlank() }?.let {
+            "&workspaceCallLink=" + URLEncoder.encode(it, "UTF-8")
+        }.orEmpty()
+        "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart$workspacePart&pass=$passEsc$dkPart"
     }
     val enrollmentMode = profile.invitationId.isNotBlank()
 
@@ -318,6 +321,9 @@ private fun shareProfileFile(context: Context, profile: ConnectionProfile, expor
             if (profile.vkHashSource != VKHashSource.UNSPECIFIED) put("vkSource", profile.vkHashSource.storedValue)
             if (profile.vkHashSource == VKHashSource.SERVER && profile.serverVK.endpoint.isNotBlank()) {
                 put("serverVKURL", profile.serverVK.endpoint)
+            }
+            if (profile.vkHashSource == VKHashSource.WORKSPACE && profile.workspaceCallLink.isNotBlank()) {
+                put("workspaceCallLink", profile.workspaceCallLink)
             }
             if (profile.diagKey.isNotBlank()) put("diagKey", profile.diagKey)
         }.toString(2)

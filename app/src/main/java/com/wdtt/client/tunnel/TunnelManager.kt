@@ -503,7 +503,11 @@ object TunnelManager {
                         _activeProfileId.value = ""
                     }
                 }
-                val targetHash = if (activeHashIndex == 0) params.vkHashes else params.secondaryVkHash
+                val targetHash = if (activeHashIndex == 0) {
+                    if (params.vkSource.equals(VKHashSource.WORKSPACE.storedValue, ignoreCase = true) && params.workspaceCallLink.isNotBlank()) {
+                        params.workspaceCallLink
+                    } else params.vkHashes
+                } else params.secondaryVkHash
                 
                 // Robust hash parsing: split by comma, newline, or whitespace
                 val hashList = VkRoomPool.parse(targetHash)
@@ -2804,6 +2808,7 @@ data class TunnelParams(
     val captchaSolveMethod: String = "auto", // "manual" или "auto"
     val vkAuthMode: String = "authorized", // automatic | anonymous (legacy) | authorized
     val vkSource: String = "", // provided | server | personal; displayed, never sent to VK
+    val workspaceCallLink: String = "",
     val vkAnonPath: String = "vkcalls", // "vkcalls" или "legacy" (только anonymous)
     val goDnsArg: String = "yandex", // yandex/cloudflare/google, doh-*, custom:IP, doh:URL
     val obfsMode: String = "audio", // "audio" or "video"

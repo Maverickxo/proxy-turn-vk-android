@@ -133,4 +133,12 @@ class ConnectionProfileValidationTest {
             value.connectionValidationIssue("", managedPolicyAlreadySynced = true),
         )
     }
+
+    @Test fun workspaceSourceRequiresCallLinkAndDoesNotUseHashes() {
+        val missing = profile(hashes = "").copy(vkHashSource = VKHashSource.WORKSPACE)
+        assertEquals("Укажите ссылку VK WorkSpace.", missing.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+        val ready = missing.copy(workspaceCallLink = "https://vk.com/call/join/workspace-room")
+        assertNull(ready.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+        assertEquals("", ready.effectiveVkHashes("ignored"))
+    }
 }

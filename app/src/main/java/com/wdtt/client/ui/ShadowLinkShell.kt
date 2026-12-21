@@ -198,6 +198,7 @@ private fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
     "server" -> "VK сервера"
     "catalog" -> "Хеши из базы · личный VK"
     "personal" -> "Личный VK"
+    "workspace" -> "VK WorkSpace"
     "provided" -> "Готовое подключение"
     else -> "Не определён"
 }

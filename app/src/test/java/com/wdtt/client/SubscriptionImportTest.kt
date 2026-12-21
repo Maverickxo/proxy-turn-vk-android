@@ -91,6 +91,18 @@ class SubscriptionImportTest {
     }
 
     @Test
+    fun importsWorkspaceSourceAndCallLinkWithoutInventingHashes() {
+        val profile = SubscriptionImport.parsePayload(
+            "qwdtt://config?name=Workspace&peer=vpn.example:56000&hashes=" +
+                "&workers=30&pass=secret&vkSource=workspace&workspaceCallLink=" +
+                "https%3A%2F%2Fvk.com%2Fcall%2Fjoin%2Fworkspace-room"
+        )!!.profiles.single()
+        assertEquals(VKHashSource.WORKSPACE, profile.vkHashSource)
+        assertEquals("https://vk.com/call/join/workspace-room", profile.workspaceCallLink)
+        assertEquals("", profile.vkHashes)
+    }
+
+    @Test
     fun rejectsMixedValidAndMalformedProfilesInsteadOfPublishingPartialSet() {
         val parsed = SubscriptionImport.parsePayload("""{
             "subscriptionName":"broken",

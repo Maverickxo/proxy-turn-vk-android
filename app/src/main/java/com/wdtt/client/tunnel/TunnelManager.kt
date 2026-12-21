@@ -505,7 +505,10 @@ object TunnelManager {
                 }
                 val targetHash = if (activeHashIndex == 0) {
                     if (params.vkSource.equals(VKHashSource.WORKSPACE.storedValue, ignoreCase = true) && params.workspaceCallLink.isNotBlank()) {
-                        params.workspaceCallLink
+                        // Preserve a source marker for the native core. WorkSpace
+                        // links are VK Teams conversations and require their own
+                        // application key during credential minting.
+                        "workspace:" + params.workspaceCallLink.substringAfterLast("/join/")
                     } else params.vkHashes
                 } else params.secondaryVkHash
                 
@@ -551,7 +554,13 @@ object TunnelManager {
                 val serverVKMode = params.serverVkConfigJson.isNotBlank()
                 val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED || serverVKMode
                 val maxWorkers = SettingsStore.maxWorkers(accountMode, hashCount)
-                val totalWorkers = params.workersPerHash.coerceIn(1, maxWorkers)
+                val configuredWorkers = params.workersPerHash.coerceIn(1, maxWorkers)
+                // A WorkSpace source is one call link, so asking the core for
+                // the usual multi-room worker pool only creates saturated
+                // TURN slots and leaves the VPN in an endless bootstrap loop.
+                val totalWorkers = if (
+                    params.vkSource.equals(VKHashSource.WORKSPACE.storedValue, ignoreCase = true)
+                ) 1 else configuredWorkers
                 
                 val hashMode = if (activeHashIndex == 0) "Основной" else "Запасной"
                 updateLog("config_info", "[$hashMode] Хешей=$hashCount, Потоков=$totalWorkers", 1)

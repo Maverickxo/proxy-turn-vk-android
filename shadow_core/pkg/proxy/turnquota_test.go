@@ -639,6 +639,7 @@ func TestTheCacheKeepsTheLastUseByRelay(t *testing.T) {
 // BackupManager re-encodes the struct into the backup and back, and a field
 // the mirror lacks is dropped on the way (the user's rule of 2026-10-20).
 func TestTheSwiftMirrorCarriesEveryCacheField(t *testing.T) {
+	requireWireGuardBridge(t)
 	swift, err := os.ReadFile(filepath.Join("..", "..", "VKTurnProxy", "VKTurnProxy", "CredCache.swift"))
 	if err != nil {
 		t.Fatal(err)

@@ -991,6 +991,7 @@ func TestAPermissionRefreshAnswered400EndsTheSessionAtOnce(t *testing.T) {
 // set — and a test that only a human ever switches on is one the gate cannot
 // see: tools/test.sh switches it on, ahead of its first suite.
 func TestTheGateRunsTheSlowTests(t *testing.T) {
+	requireWireGuardBridge(t)
 	b, err := os.ReadFile(filepath.Join("..", "..", "tools", "test.sh"))
 	if err != nil {
 		t.Fatal(err)

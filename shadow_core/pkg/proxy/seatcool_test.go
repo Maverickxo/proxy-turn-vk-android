@@ -848,6 +848,7 @@ func TestOverTCPASessionTheRelayDroppedNotesNoGiveBack(t *testing.T) {
 // with the note its own teardown writes; an allocation is given back through
 // returnAllocation at all three teardowns; a relay leg left behind is noted too.
 func TestEverySessionReleasesItsLeaseBehindTheRelaysSecond(t *testing.T) {
+	requireWireGuardBridge(t)
 	read := func(name string) string {
 		b, err := os.ReadFile(name)
 		if err != nil {

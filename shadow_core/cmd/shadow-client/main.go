@@ -26,7 +26,6 @@ import (
 	"github.com/cacggghp/vk-turn-proxy/pkg/turnbind"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 const version = "shadow-link-android-core/0.1"
@@ -558,7 +557,7 @@ func attachWireGuard(tunFile *os.File, p *proxy.Proxy, uapi string) (*device.Dev
 	if err != nil {
 		return nil, fmt.Errorf("duplicate TUN fd: %w", err)
 	}
-	tunDev, _, err := tun.CreateUnmonitoredTUNFromFD(dupFD)
+	tunDev, _, err := createUnmonitoredTUNFromFD(dupFD, tunFile)
 	if err != nil {
 		_ = unix.Close(dupFD)
 		return nil, fmt.Errorf("open TUN: %w", err)

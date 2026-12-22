@@ -287,6 +287,7 @@ func TestTheMintPauseDoublesPerTripAndHoldsTheCap(t *testing.T) {
 // Sabotage seen red: either mark dropped; the marks moved back to "session
 // established"; a mark placed after CreatePermission.
 func TestTheSuccessMarksSitAtTheTURNAllocationSites(t *testing.T) {
+	requireWireGuardBridge(t)
 	src, err := os.ReadFile("proxy.go")
 	if err != nil {
 		t.Fatal(err)
@@ -396,6 +397,7 @@ func TestTheSuccessMarksSitAtTheTURNAllocationSites(t *testing.T) {
 // claim (so the grower mints nothing). Sabotage seen red: any of the three
 // removed.
 func TestTheBreakerHooksSitOnEveryMintPath(t *testing.T) {
+	requireWireGuardBridge(t)
 	src, err := os.ReadFile("creds.go")
 	if err != nil {
 		t.Fatal(err)

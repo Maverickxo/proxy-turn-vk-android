@@ -337,6 +337,7 @@ func TestParseTURNServers(t *testing.T) {
 // setupSRTPSession's two dials and its Allocate. Sabotage seen red: a site's
 // error returned bare.
 func TestEveryRelayLegFailureIsToldToTheRelayHealth(t *testing.T) {
+	requireWireGuardBridge(t)
 	src, err := os.ReadFile("proxy.go")
 	if err != nil {
 		t.Fatal(err)

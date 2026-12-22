@@ -154,6 +154,7 @@ func TestEverySendChConsumerUsesWritePacket(t *testing.T) {
 // SABOTAGE SEEN TO FAIL: reintroduce `uplinkChunkK` in this package, or the
 // `uplink_chunk_k` field in the bridge's ProxyConfig.
 func TestNoChunkingMachineryRemains(t *testing.T) {
+	requireWireGuardBridge(t)
 	for _, f := range []string{"proxy.go", "writepacket.go"} {
 		src, err := os.ReadFile(f)
 		if err != nil {

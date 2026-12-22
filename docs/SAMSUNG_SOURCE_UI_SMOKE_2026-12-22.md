@@ -4,6 +4,9 @@ Device: Samsung SM-S928B, serial `RFCX716P5JY`
 Package: `net.shadowlink.client`  
 Build: `1.6.4-shadowlink.46` (`versionCode=100`)
 
+Release APK SHA-256 after the final rebuild: `864d57c66b67729b5673c08bfb1bbae2da760411e9b37a3eac8db87e366781dc`.
+The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
+
 ## Checks performed
 
 1. Opened the saved profile `Samsund` (`arrakisnl.duckdns.org:56000`) from **Подключения**.

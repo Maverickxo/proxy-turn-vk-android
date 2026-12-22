@@ -20,7 +20,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 
 ## Checks
 
-- `./gradlew :app:testDebugUnitTest` — PASS (138 tests).
+- `./gradlew :app:testDebugUnitTest` — PASS (139 tests).
 - `go test ./...` in `shadow_core` — PASS.
 - `go test ./...` in `go_client` — PASS.
 - `go test ./...` in root module — PASS (Linux-only RAW TUN path has an explicit non-Linux stub for host-side tests).

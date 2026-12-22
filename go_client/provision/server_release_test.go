@@ -1,6 +1,11 @@
 package provision
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"strings"
 	"testing"
 )
@@ -36,5 +41,32 @@ func TestServerUpdateProtocolHasPinnedLegacyReceiptAndRecoveryPhases(t *testing.
 		if !strings.Contains(releaseSource, needle) {
 			t.Fatalf("server update protocol is missing %q", needle)
 		}
+	}
+}
+
+func TestEmbeddedServerBundleMatchesItsPinnedChecksums(t *testing.T) {
+	hash := func(data []byte) string {
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	if got := hash(serverBundle); got != "7498a23248c7fb2ca6b925f3329f02f458bd377032ea901a024c9b3c699d19df" {
+		t.Fatalf("bundled gzip SHA256 = %s", got)
+	}
+	if got := hash(serverSource); got != "faf0097a20e1ad680e72ecac68b2d6ea23ebbc2a12da60b048250a4464bf4e62" {
+		t.Fatalf("bundled source SHA256 = %s", got)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(serverBundle))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := hash(binary); got != "7e9c83abc8bae7558fd4388364a34cfafd0069d8c2b83e5d38c46b3413bdad3a" {
+		t.Fatalf("bundled binary SHA256 = %s", got)
 	}
 }

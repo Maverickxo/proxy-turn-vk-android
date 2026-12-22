@@ -84,4 +84,21 @@ class GuestProfileClientTest {
         assertEquals("mineA,mineB", updated.personalVkHashes)
         assertEquals("https://vpn.example:8443/v1/vk", updated.serverVK.endpoint)
     }
+
+    @Test
+    fun workspaceSourceDropsAllRoomHashesAndKeepsOnlyCanonicalGuestLink() {
+        val updated = GuestProfileClient.merge(
+            profile("serverA,serverB", VKHashSource.SERVER, "mineA,mineB").copy(
+                workspaceCallLink = "https://calls.myteam.mail.ru/join/old-room",
+            ),
+            remote("", VKHashSource.WORKSPACE).copy(
+                workspaceCallLink = "https://calls.myteam.mail.ru/join/new-room",
+            ),
+        )
+
+        assertEquals(VKHashSource.WORKSPACE, updated.vkHashSource)
+        assertEquals("", updated.vkHashes)
+        assertEquals("https://calls.myteam.mail.ru/join/new-room", updated.workspaceCallLink)
+        assertFalse(updated.useGlobalHashes)
+    }
 }

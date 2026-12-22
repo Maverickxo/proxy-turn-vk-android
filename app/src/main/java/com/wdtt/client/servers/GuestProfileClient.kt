@@ -126,12 +126,19 @@ object GuestProfileClient {
         val personalHashes = profile.personalVkHashes.ifBlank {
             profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
         }
+        // A user-selected Personal VK or WorkSpace source is a local override.
+        // Refreshing the managed assignment must update the server marker and
+        // assigned payload, but must not silently switch the next connection.
+        val keepLocalSource = (profile.vkHashSource == VKHashSource.PERSONAL ||
+            profile.vkHashSource == VKHashSource.WORKSPACE) &&
+            remote.vkHashSource in setOf(VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.UNSPECIFIED)
+        val effectiveSource = if (keepLocalSource) profile.vkHashSource else remote.vkHashSource
         val hashes = when (remote.vkHashSource) {
-            VKHashSource.PERSONAL -> personalHashes
-            VKHashSource.PROVIDED -> remote.hashes
-            VKHashSource.SERVER -> ""
-            VKHashSource.CATALOG -> remote.hashes
-            VKHashSource.WORKSPACE -> ""
+            VKHashSource.PERSONAL -> if (effectiveSource == VKHashSource.PERSONAL) personalHashes else remote.hashes
+            VKHashSource.PROVIDED -> if (effectiveSource == VKHashSource.PROVIDED) remote.hashes else profile.vkHashes
+            VKHashSource.SERVER -> if (effectiveSource == VKHashSource.SERVER) "" else profile.vkHashes
+            VKHashSource.CATALOG -> if (effectiveSource == VKHashSource.CATALOG) remote.hashes else profile.vkHashes
+            VKHashSource.WORKSPACE -> if (effectiveSource == VKHashSource.WORKSPACE) "" else profile.vkHashes
             VKHashSource.UNSPECIFIED -> remote.hashes.ifBlank { profile.vkHashes }
         }
         val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
@@ -145,7 +152,7 @@ object GuestProfileClient {
             serverRawPort = remote.rawPort.takeIf { it > 0 } ?: profile.serverRawPort,
             managedSubId = remote.subId,
             managedConfigRevision = remote.configRevision,
-            vkHashSource = remote.vkHashSource,
+            vkHashSource = effectiveSource,
             vkAuthorizationMode = if (remote.vkHashSource == VKHashSource.CATALOG) {
                 VKAuthorizationMode.AUTHORIZED
             } else profile.vkAuthorizationMode,
@@ -157,7 +164,9 @@ object GuestProfileClient {
                     managedSource = remote.vkHashSource.storedValue,
                 )
             } else profile.serverVK,
-            workspaceCallLink = if (remote.vkHashSource == VKHashSource.WORKSPACE) remote.workspaceCallLink else profile.workspaceCallLink,
+            workspaceCallLink = if (effectiveSource == VKHashSource.WORKSPACE && remote.workspaceCallLink.isNotBlank()) {
+                remote.workspaceCallLink
+            } else profile.workspaceCallLink,
         )
     }
 

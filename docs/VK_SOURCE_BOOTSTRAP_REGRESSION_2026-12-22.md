@@ -26,3 +26,5 @@ Regression-тесты:
 - SHA-256: `f5db3673119681ddf20055756c748b9459ca1e2ca47fc8e4a918e99aa200b71d`.
 
 Ограничение: нет отдельного живого admin-профиля с назначенным VK Server и намеренно отключенным VPS, поэтому device-side server-bootstrap через реальный отказ endpoint не запускался; его fallback и source-aware gate покрыты кодом и unit-тестами.
+
+Дополнительно исправлен фоновый managed sync: административный ответ `server`/`catalog` обновляет assignment и серверные данные, но не заменяет явный локальный Personal VK или WorkSpace выбор. Это покрыто тестами `GuestProfileClientTest`.

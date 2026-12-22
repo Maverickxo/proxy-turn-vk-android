@@ -101,4 +101,37 @@ class GuestProfileClientTest {
         assertEquals("https://calls.myteam.mail.ru/join/new-room", updated.workspaceCallLink)
         assertFalse(updated.useGlobalHashes)
     }
+
+    @Test
+    fun managedRefreshDoesNotReplaceExplicitPersonalOverride() {
+        val updated = GuestProfileClient.merge(
+            profile("mineA,mineB", VKHashSource.PERSONAL, "mineA,mineB"),
+            remote("serverA,serverB", VKHashSource.SERVER).copy(
+                serverVkUrl = "https://vpn.example:8443/v1/vk",
+            ),
+        )
+
+        assertEquals(VKHashSource.PERSONAL, updated.vkHashSource)
+        assertEquals("mineA,mineB", updated.vkHashes)
+        assertEquals("mineA,mineB", updated.personalVkHashes)
+        assertEquals("server", updated.serverVK.managedSource)
+    }
+
+    @Test
+    fun managedRefreshDoesNotReplaceExplicitWorkspaceOverride() {
+        val current = profile("", VKHashSource.WORKSPACE).copy(
+            workspaceCallLink = "https://calls.myteam.mail.ru/join/local-room",
+        )
+        val updated = GuestProfileClient.merge(
+            current,
+            remote("serverA,serverB", VKHashSource.SERVER).copy(
+                serverVkUrl = "https://vpn.example:8443/v1/vk",
+            ),
+        )
+
+        assertEquals(VKHashSource.WORKSPACE, updated.vkHashSource)
+        assertEquals("", updated.vkHashes)
+        assertEquals("https://calls.myteam.mail.ru/join/local-room", updated.workspaceCallLink)
+        assertEquals("server", updated.serverVK.managedSource)
+    }
 }

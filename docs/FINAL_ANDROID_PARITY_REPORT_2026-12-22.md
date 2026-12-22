@@ -32,7 +32,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `bf55edd8492e4c0dcd07699563d5cd02099bf0b2ce025373494dd088e170f034`
+- SHA-256: `65ab96f9c5b1009fafbc23163fa1fae4929c3ff467c16539623c4ee6e169d4d1`
 - `apksigner verify --verbose`: v2 `true`; signer `Android Debug`, certificate SHA-256 `6c86d08ad68205fd10f1412ad5bf0f2a93879fd6fe12ebe4244560ff1677db41`.
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 

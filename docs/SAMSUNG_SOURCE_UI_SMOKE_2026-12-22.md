@@ -4,7 +4,7 @@ Device: Samsung SM-S928B, serial `RFCX716P5JY`
 Package: `net.shadowlink.client`  
 Build: `1.6.4-shadowlink.46` (`versionCode=100`)
 
-Release APK SHA-256 after the final rebuild: `bf55edd8492e4c0dcd07699563d5cd02099bf0b2ce025373494dd088e170f034`.
+Release APK SHA-256 after the final rebuild: `65ab96f9c5b1009fafbc23163fa1fae4929c3ff467c16539623c4ee6e169d4d1`.
 The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
 
 ## Checks performed
@@ -61,7 +61,7 @@ both switched on the device.
 
 ## Compact menu regression
 
-The Connections screen was rebuilt after reducing the visual scale: the page title is 26sp, the add action is 54dp high, connection cards use compact 15sp labels, and shared menu rows use 15/13sp text with a 36dp icon tile. Touch targets remain at least 48dp through the surrounding row/button surfaces. Samsung screenshot `/tmp/shadowlink_connections_final.png` shows the updated layout on `RFCX716P5JY`.
+The Connections screen was rebuilt after reducing the visual scale: the page title is 22sp, the add action is 50dp high, connection cards use compact 14sp labels, and shared menu rows use 14/12sp text with a 36dp icon tile. Touch targets remain at least 48dp through the surrounding row/button surfaces. Samsung screenshot `/tmp/shadowlink_connections_final.png` shows the updated layout on `RFCX716P5JY`.
 
 ## App-wide density pass
 

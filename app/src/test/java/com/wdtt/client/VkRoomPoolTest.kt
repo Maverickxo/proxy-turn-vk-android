@@ -38,4 +38,10 @@ class VkRoomPoolTest {
 
         assertEquals(existing.take(4), VkRoomPool.merge(existing, incoming, VkRoomPool.LEGACY_MAX))
     }
+
+    @Test
+    fun serverPoolMustStartWithAtLeastFourRooms() {
+        assertFalse(VkRoomPool.isReady((1..3).map { "hash%04d".format(it) }, 10))
+        assertTrue(VkRoomPool.isReady((1..4).map { "hash%04d".format(it) }, 10))
+    }
 }

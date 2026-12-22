@@ -123,7 +123,7 @@ object ManagedVkPolicyResolver {
                             "create", requestId,
                         ).hashes
                     }
-                    check(hashes.isNotEmpty() && hashes.size <= poolLimit) {
+                    check(VkRoomPool.isReady(hashes, poolLimit)) {
                         "VK сервера вернул недопустимый набор хешей"
                     }
                     val turns = hashes.associateWith { hash ->

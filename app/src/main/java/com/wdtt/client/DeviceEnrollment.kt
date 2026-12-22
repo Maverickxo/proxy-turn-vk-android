@@ -574,7 +574,7 @@ internal object DeviceEnrollmentClient {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
         val serverHashes = reply.assignedHashes.takeIf { source == VKHashSource.SERVER }.orEmpty()
-        if (source == VKHashSource.SERVER && (serverHashes.isEmpty() || serverHashes.size > poolLimit)) {
+        if (source == VKHashSource.SERVER && !VkRoomPool.isReady(serverHashes, poolLimit)) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
         val workspaceLink = if (source == VKHashSource.WORKSPACE) {

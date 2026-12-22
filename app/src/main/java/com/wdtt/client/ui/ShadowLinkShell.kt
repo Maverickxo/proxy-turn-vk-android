@@ -1853,7 +1853,7 @@ private fun ShadowServerVkScreen(
                     } else {
                         VkRoomPool.merge(operationSettings.hashList(), reply.hashes, replyLimit)
                     }
-                    check(responseHashes.isNotEmpty() && responseHashes.size <= replyLimit) {
+                    check(VkRoomPool.isReady(responseHashes, replyLimit)) {
                         "Сервер вернул неверный набор хешей"
                     }
                     val updated = latest.serverVK.copy(

@@ -44,6 +44,9 @@ object VkRoomPool {
         (allowEmpty || hashes.isNotEmpty()) && hashes.size <= max &&
             hashes.distinct().size == hashes.size && hashes.all(hashPattern::matches)
 
+    fun isReady(hashes: List<String>, limit: Int): Boolean =
+        hashes.size >= LEGACY_MAX && isValid(hashes, limit, allowEmpty = false)
+
     /**
      * Reconcile a partial broker response with the locally retained pool.
      * Existing room order is stable, new server rooms are appended, and the

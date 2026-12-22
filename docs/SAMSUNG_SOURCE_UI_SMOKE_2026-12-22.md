@@ -4,7 +4,7 @@ Device: Samsung SM-S928B, serial `RFCX716P5JY`
 Package: `net.shadowlink.client`  
 Build: `1.6.4-shadowlink.46` (`versionCode=100`)
 
-Release APK SHA-256 after the final rebuild: `8211d80596047213595f7b4f0b82853cc6f7ca1d784a36eebd36d809401a0df3`.
+Release APK SHA-256 after the final rebuild: `b6f53bcaa37348fed3c319c5ca372f2d388a7e1d4ad6cf0571797529ad7fc778`.
 The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
 
 ## Checks performed
@@ -58,3 +58,7 @@ label, system VPN state, notification, and clean disconnect all passed on the co
 The remaining policy restriction is intentional: this profile cannot select VK Server unless
 the administrator assignment is Server. Personal VK and WorkSpace remain available and were
 both switched on the device.
+
+## Compact menu regression
+
+The Connections screen was rebuilt after reducing the visual scale: the page title is 26sp, the add action is 54dp high, connection cards use compact 15sp labels, and shared menu rows use 15/13sp text with a 36dp icon tile. Touch targets remain at least 48dp through the surrounding row/button surfaces. Samsung screenshot `/tmp/shadowlink_connections_final.png` shows the updated layout on `RFCX716P5JY`.

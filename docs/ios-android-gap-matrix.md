@@ -3,6 +3,12 @@
 Baseline: Android `8084716` (`1.6.4-shadowlink.44`, versionCode 98), iOS `8778f45`.
 Evidence is based on source inspection plus the Samsung smoke runs recorded in the current task.
 
+Latest Samsung smoke (device `RFCX716P5JY`, package `net.shadowlink.client`, build 98):
+the source screen displayed all three sources; selecting Personal VK, VK server and
+VK WorkSpace updated the persisted "Для следующего запуска" value. WorkSpace then
+connected and the home screen showed `VPN подключён / VK WorkSpace`; stopping it
+returned the home screen to `Не подключено`.
+
 | Area | iOS evidence | Android evidence | Status / gap | Required proof |
 |---|---|---|---|---|
 | Explicit `vkSource` in profile | `VKProfileCache`, `GuestAccess`, `ServerProfile` and invitation models carry source | `ProfilesStore`, `ConnectionProfile`, `DeviceEnrollment`, `GuestProfileClient`, exports carry `vkSource` | Implemented in current tree; compatibility tests still incomplete | Android/iOS payload fixtures and round-trip tests |

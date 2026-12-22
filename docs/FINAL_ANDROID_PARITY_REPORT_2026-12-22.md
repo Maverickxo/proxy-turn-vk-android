@@ -9,7 +9,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 - Server VK bootstrap requires four rooms, merges partial catalog replies up to ten, persists the pool, replaces failed rooms, keeps legacy brokers capped at four, and preserves a verified pool when broker capability downgrades. Kotlin and Go tests cover these paths.
 - TURN exhaustion/refetch, path-change refill, cache reload, and stale override recovery are covered by targeted core tests.
 - WorkSpace call creation from the Android UI was run on Samsung. The app returned a new canonical `https://calls.myteam.mail.ru/join/<code>` link, saved it, and connected using the new link. Guest join and hangup were also verified in the live API flow.
-- VPS updater code pins the 0.1.24 receipt, stages 0.1.25, verifies SHA-256, journals `prepared/replaced/complete/rolled_back`, preserves state, and has rollback/error-code tests. Embedded bundle/source/binary checksums pass.
+- VPS updater code pins the 0.1.24 receipt, stages 0.1.25, verifies SHA-256, journals `prepared/replaced/complete/rolled_back`, preserves state, and has rollback/error-code tests. Embedded bundle/source/binary checksums pass. Live `arrakisnl.duckdns.org` evidence shows the 0.1.24 → 0.1.25 update completed with `user_state_retained=true`; 14 users, 16 devices and 16 bindings remained present and `wdtt.service` is active.
 - `adb install -r` over the existing Samsung installation preserved `firstInstallTime` and the saved profile. The verifier now pulls the installed `base.apk` and compares its SHA-256 with the built artifact.
 - Force-stopping the app during an active WorkSpace tunnel removed the foreground VPN notification; relaunch returned to `Не подключено` without a stale VPN session.
 - Samsung LTE-only smoke used validated `rmnet_data0`; the VPN reported LTE as its underlying network, ICMP to `1.1.1.1` and `calls.myteam.mail.ru` had 0% packet loss, Wi-Fi restoration kept the tunnel alive, and disconnect was clean.
@@ -38,7 +38,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Objective limits
 
 - The APK is signed with the local development certificate because no approved production keystore is present. Production-signing acceptance cannot be claimed.
-- No live 0.1.24 VPS credentials/host were available in the workspace, so the updater was verified by its embedded-contract and rollback tests, not against a production VPS.
+- The live VPS update is confirmed from `/var/lib/qwdtt-provision/{release,update-journal,upgrade-result}.json` and a read-only before/after SQLite comparison. A second clean 0.1.24 fixture was not created because the production VPS was already updated and must not be rolled back just to repeat the migration.
 - The Samsung profile was switched WorkSpace → Personal VK → WorkSpace. A server-assigned profile was not available for the final live VK Server selection, so that branch remains covered by policy/unit tests and UI gating.
 
 These are evidence limits, not hidden failures in the implemented code paths.

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "subscriptionName": "Legacy",
+  "profiles": [
+    {
+      "name": "Legacy profile",
+      "peer": "vpn.example:56000",
+      "password": "legacy-password",
+      "hashes": ["hashAAAA", "hashBBBB", "hashCCCC", "hashDDDD"],
+      "workers": 9,
+      "port": 9000
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "schema": 2,
+  "subscriptionName": "Managed server",
+  "profiles": [
+    {
+      "name": "Server profile",
+      "peer": "vpn.example:56000",
+      "password": "server-password",
+      "hashes": ["hashAAAA", "hashBBBB", "hashCCCC", "hashDDDD"],
+      "vkSource": "server",
+      "serverVKURL": "https://vpn.example:8443/v1/vk",
+      "invitationID": "11111111-2222-4333-8444-555555555555",
+      "statsToken": "abcdefghijklmnopqrstuvwxyz012345",
+      "workers": 30,
+      "port": 9000
+    }
+  ]
+}

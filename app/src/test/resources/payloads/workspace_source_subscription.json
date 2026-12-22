@@ -1,0 +1,16 @@
+{
+  "schema": 2,
+  "subscriptionName": "WorkSpace",
+  "profiles": [
+    {
+      "name": "WorkSpace profile",
+      "peer": "vpn.example:56000",
+      "password": "workspace-password",
+      "hashes": [],
+      "vkSource": "workspace",
+      "workspaceCallLink": "https://calls.myteam.mail.ru/join/fixture-room",
+      "workers": 30,
+      "port": 9000
+    }
+  ]
+}

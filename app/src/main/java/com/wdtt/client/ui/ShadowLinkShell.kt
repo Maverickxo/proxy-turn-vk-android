@@ -173,8 +173,8 @@ fun ShadowLinkDetailFrame(
             Text(
                 title,
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
@@ -272,7 +272,7 @@ fun ShadowLinkHome(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(Modifier.height(10.dp))
-                Text("Shadow Link", color = Color(0xFFEDF3FF), fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text("Shadow Link", color = Color(0xFFEDF3FF), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
                 Text(
                     "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}",
                     color = ShadowLinkColors.Secondary,
@@ -287,7 +287,7 @@ fun ShadowLinkHome(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Icon(Icons.Outlined.Storage, null, tint = ShadowLinkColors.Accent, modifier = Modifier.size(38.dp))
-                        Text("Нет подключений", color = ShadowLinkColors.Primary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text("Нет подключений", color = ShadowLinkColors.Primary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "Добавьте свой сервер или импортируйте готовое подключение.",
                             color = ShadowLinkColors.Secondary,
@@ -325,7 +325,7 @@ fun ShadowLinkHome(
             Text(
                 "Shadow Link",
                 color = Color(0xFFEDF3FF),
-                fontSize = 24.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 2.sp,
             )
@@ -368,7 +368,7 @@ fun ShadowLinkHome(
                 fatalError != null -> "Проверьте сообщение ниже"
                 else -> "Готовы, когда понадобится"
             }
-            Text(title, color = ShadowLinkColors.Primary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = ShadowLinkColors.Primary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 detail,
                 color = ShadowLinkColors.Secondary,
@@ -589,8 +589,8 @@ fun ShadowLinkConnections(
     ) {
         Text(
             "Подключения",
-            fontSize = 26.sp,
-            lineHeight = 32.sp,
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.padding(start = 2.dp, top = 32.dp, bottom = 8.dp),
@@ -599,7 +599,7 @@ fun ShadowLinkConnections(
             SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
             Surface(
                 onClick = onAdd,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(27.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = .22f),
                 contentColor = MaterialTheme.colorScheme.primary,
@@ -1636,7 +1636,7 @@ private fun ShadowPersonalVkScreen(
                     }
                 },
                 enabled = personalHashList.isNotEmpty() && !busy,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) { Text("Проверить личные ссылки") }
             if (message.isNotBlank()) {
@@ -2032,14 +2032,14 @@ private fun ShadowServerVkScreen(
             androidx.compose.material3.OutlinedButton(
                 onClick = { runOperation("turn") },
                 enabled = !busy && serverPolicyAllowed && hashes.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) { Text(if (checkingServerHashes) "Проверяем…" else "Проверить все ${hashes.size} из $poolLimit") }
             if (hasPending) {
                 androidx.compose.material3.OutlinedButton(
                     onClick = { runOperation(saved.pendingOperation.ifBlank { "create" }, retry = true) },
                     enabled = !busy && serverPolicyAllowed,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) { Text("Проверить предыдущую операцию") }
                 androidx.compose.material3.TextButton(
@@ -2605,7 +2605,7 @@ private fun ShadowSessionMetric(title: String, value: String, alignment: Alignme
             value,
             color = ShadowLinkColors.Primary,
             fontFamily = FontFamily.Monospace,
-            fontSize = 17.sp,
+            fontSize = 15.sp,
             maxLines = 1,
             modifier = Modifier.padding(top = 5.dp),
         )
@@ -2626,8 +2626,8 @@ fun ShadowLinkSettingsMenu(
         Text(
             "Настройки",
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 30.sp,
-            lineHeight = 36.sp,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
             letterSpacing = (-0.4).sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 1.dp, top = 60.dp, bottom = 11.dp),

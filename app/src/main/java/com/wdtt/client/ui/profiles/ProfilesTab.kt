@@ -1047,7 +1047,7 @@ fun ProfilesTab(
             ) {
                 Text(
                     text = "Подключения",
-                    fontSize = 30.sp,
+                    fontSize = 24.sp,
                     lineHeight = 36.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface

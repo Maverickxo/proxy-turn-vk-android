@@ -1005,7 +1005,7 @@ private fun LegacyDeployScreen(initialServerId: String?, onBack: () -> Unit) {
             if (wizardStep > 0 && !isDeploying) {
                 OutlinedButton(
                     onClick = { wizardStep-- },
-                    modifier = Modifier.weight(0.42f).height(54.dp),
+                    modifier = Modifier.weight(0.42f).height(50.dp),
                     shape = RoundedCornerShape(17.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
@@ -1015,7 +1015,7 @@ private fun LegacyDeployScreen(initialServerId: String?, onBack: () -> Unit) {
                 onClick = {
                     if (wizardStep < 2) wizardStep++ else startDeployAction()
                 },
-                modifier = Modifier.weight(1f).height(54.dp),
+                modifier = Modifier.weight(1f).height(50.dp),
                 shape = RoundedCornerShape(17.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,

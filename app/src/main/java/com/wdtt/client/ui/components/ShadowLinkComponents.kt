@@ -58,7 +58,7 @@ import androidx.compose.ui.window.DialogProperties
 
 object SLDimens {
     val screenInset = GraphiteIce.margin
-    val inset = 16.dp
+    val inset = 12.dp
     val gap = GraphiteIce.sectionGap
     val radius = GraphiteIce.groupRadius
     val heroRadius = GraphiteIce.heroRadius
@@ -70,8 +70,8 @@ fun SLScreenTitle(title: String, modifier: Modifier = Modifier) {
         title,
         modifier = modifier,
         color = MaterialTheme.colorScheme.onBackground,
-        fontSize = 30.sp,
-        lineHeight = 36.sp,
+        fontSize = 20.sp,
+        lineHeight = 30.sp,
         fontWeight = FontWeight.Bold,
     )
 }
@@ -141,7 +141,7 @@ fun SLCard(
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(contentPadding),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content,
         )
     }
@@ -160,7 +160,7 @@ fun SLPrimaryButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp),
+        modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(14.dp),
         color = Color.Transparent,
         contentColor = if (enabled) {
@@ -184,15 +184,15 @@ fun SLPrimaryButton(
                     },
                     RoundedCornerShape(14.dp),
                 )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp))
-                Spacer(Modifier.width(9.dp))
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
             }
-            Text(title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            Text(title, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         }
     }
 }
@@ -214,14 +214,14 @@ fun SLSecondaryButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp),
+        modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = color,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -229,7 +229,7 @@ fun SLSecondaryButton(
                 Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            Text(title, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         }
     }
 }
@@ -347,7 +347,7 @@ fun SLConfirmationDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Text(title, fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                    Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                     Text(message, fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
                 Box(Modifier.fillMaxWidth().heightIn(min = 0.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
@@ -417,8 +417,8 @@ fun SLMenuRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 title,
-                fontSize = 15.sp,
-                lineHeight = 19.sp,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
@@ -427,8 +427,8 @@ fun SLMenuRow(
             if (subtitle.isNotEmpty()) {
                 Text(
                     subtitle,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
@@ -460,8 +460,8 @@ fun SLSectionTitle(title: String, modifier: Modifier = Modifier) {
         title,
         modifier = modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 13.sp,
-        lineHeight = 16.sp,
+        fontSize = 12.sp,
+        lineHeight = 15.sp,
         fontWeight = FontWeight.Medium,
     )
 }

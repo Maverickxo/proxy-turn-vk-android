@@ -32,7 +32,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `b6f53bcaa37348fed3c319c5ca372f2d388a7e1d4ad6cf0571797529ad7fc778`
+- SHA-256: `bf55edd8492e4c0dcd07699563d5cd02099bf0b2ce025373494dd088e170f034`
 - `apksigner verify --verbose`: v2 `true`; signer `Android Debug`, certificate SHA-256 `6c86d08ad68205fd10f1412ad5bf0f2a93879fd6fe12ebe4244560ff1677db41`.
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 
@@ -43,3 +43,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 - The Samsung profile was switched WorkSpace → Personal VK → WorkSpace. A read-only broker smoke for the same device returned `config vkSource=personal` and `status` with four retained hashes, confirming why live VK Server selection is unavailable on this profile. The server-assigned branch remains covered by policy/unit tests and UI gating; no production `create`/`replace` mutation was sent.
 
 These are evidence limits, not hidden failures in the implemented code paths.
+
+## UI density regression
+
+The app-wide pass reduced the shared typography scale, menu row text, card spacing and action heights. Samsung smoke covered Home, Connections, Settings and profile detail after an in-place APK update; the resulting screenshots show compact headings, menu rows and buttons while retaining usable touch surfaces. The artifact SHA below is for this density pass.

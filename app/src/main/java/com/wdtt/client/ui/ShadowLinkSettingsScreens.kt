@@ -197,7 +197,7 @@ private fun SettingsPickerDialog(
                     }
                     Text(option.second, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, modifier = Modifier.weight(1f))
                     if (selected == option.first || selected == "high" && option.first == "highRefresh") {
-                        Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 21.sp)
+                        Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 18.sp)
                     }
                 }
             }
@@ -362,7 +362,7 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
                             }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text("Обновить по QR-коду VK") }
             TextButton(
                 onClick = {
@@ -371,7 +371,7 @@ fun ShadowAccountScreen(settingsStore: SettingsStore) {
                     message = "Сохранённый вход VK удалён. Личные хеши подключений не удалены."
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text("Удалить сохранённый вход", color = MaterialTheme.colorScheme.error) }
         } else {
             Text(
@@ -904,7 +904,7 @@ private fun ChoiceRow(title: String, selected: Boolean, subtitle: String = "", o
                 )
             }
         }
-        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 19.sp, modifier = Modifier.padding(start = 9.dp))
+        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 17.sp, modifier = Modifier.padding(start = 9.dp))
     }
 }
 
@@ -924,7 +924,7 @@ private fun ColorChoiceRow(title: String, swatch: Color, selected: Boolean, onCl
         ) {}
         Spacer(Modifier.width(12.dp))
         Text(title, fontSize = 15.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
-        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 19.sp)
+        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 17.sp)
     }
 }
 
@@ -963,7 +963,7 @@ private fun CardStyleChoiceRow(
             Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 20.sp)
             Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2)
         }
-        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 21.sp)
+        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 18.sp)
     }
 }
 
@@ -1256,16 +1256,16 @@ fun ShadowDataScreen(settingsStore: SettingsStore, onOpenConnections: () -> Unit
             ValueRow("Хранение", "На этом устройстве")
         }
         FormSection("Резервная копия") {
-            TextButton(onClick = { createBackup.launch("shadow-link-backup.json") }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Создать резервную копию") }
+            TextButton(onClick = { createBackup.launch("shadow-link-backup.json") }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("Создать резервную копию") }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            TextButton(onClick = { openBackup.launch(arrayOf("application/json", "text/*")) }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Восстановить из копии") }
+            TextButton(onClick = { openBackup.launch(arrayOf("application/json", "text/*")) }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("Восстановить из копии") }
         }
         FormSection("Обслуживание") {
-            TextButton(onClick = { pendingReset = "cache" }, modifier = Modifier.fillMaxWidth().height(54.dp)) {
+            TextButton(onClick = { pendingReset = "cache" }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                 Text("Очистить кэш подключений", color = slWarningColor())
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            TextButton(onClick = { pendingReset = "browser" }, modifier = Modifier.fillMaxWidth().height(54.dp)) {
+            TextButton(onClick = { pendingReset = "browser" }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                 Text("Сбросить профиль браузера", color = MaterialTheme.colorScheme.error)
             }
         }
@@ -1588,7 +1588,7 @@ fun ShadowAboutScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.size(88.dp),
                 )
-                Text("Shadow Link", color = MaterialTheme.colorScheme.onSurface, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text("Shadow Link", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
                 Text(
                     "${BuildConfig.VERSION_NAME.removePrefix("v")} · сборка ${BuildConfig.VERSION_CODE}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1598,7 +1598,7 @@ fun ShadowAboutScreen(
             }
         }
         FormSection("Автор проекта") {
-            Text("MAVERICK", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 16.dp))
+            Text("MAVERICK", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 16.dp))
             Text("Создатель Shadow Link", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp))
             Text("Концепция, архитектура, разработка приложения и серверной части, дизайн и развитие проекта.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
         }
@@ -1662,7 +1662,7 @@ fun ShadowAboutScreen(
                         checking = false
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(54.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
             ) { Text(if (checking) "Проверка…" else "Проверить обновления") }
             if (updateMessage.isNotBlank()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

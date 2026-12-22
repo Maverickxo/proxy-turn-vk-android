@@ -2019,7 +2019,7 @@ fun SettingsTabContent(
             ) {
                 OutlinedButton(
                     onClick = { showSecretsDialog = true },
-                    modifier = Modifier.height(56.dp),
+                    modifier = Modifier.height(50.dp),
                     shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -2058,7 +2058,7 @@ fun SettingsTabContent(
                         (tunnelConnecting && connectCancelArmed),
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp),
+                        .height(50.dp),
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = buttonColor,
@@ -2134,7 +2134,7 @@ fun SettingsTabContent(
 
             OutlinedButton(
                 onClick = { showHashesDialog = true },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),

@@ -64,7 +64,7 @@ fun LogsTab(showTitle: Boolean = true) {
         if (showTitle) {
             Text(
                 "Технический журнал",
-                fontSize = 30.sp,
+                fontSize = 24.sp,
                 lineHeight = 36.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,

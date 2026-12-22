@@ -728,7 +728,7 @@ fun DeployScreen(
                             SLFormTextField(name, { name = it.take(80) }, "Название (необязательно)", enabled = !busy)
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

@@ -153,19 +153,19 @@ fun ExportProfileSheet(
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).navigationBarsPadding(),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         "Готово",
                         color = MaterialTheme.colorScheme.primary,
-                        fontSize = 17.sp,
+                        fontSize = 15.sp,
                         modifier = Modifier.clickable(onClick = onDismissRequest).padding(vertical = 12.dp, horizontal = 4.dp),
                     )
                     Text(
                         if (enrollmentMode) "Добавить моё устройство" else "Поделиться",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 18.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f),
@@ -289,7 +289,7 @@ fun ExportProfileSheet(
 @Composable
 private fun SLSecondaryAction(title: String, icon: ImageVector, onClick: () -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth().height(52.dp).clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onClick),
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
         border = androidx.compose.foundation.BorderStroke(.5.dp, MaterialTheme.colorScheme.outlineVariant),

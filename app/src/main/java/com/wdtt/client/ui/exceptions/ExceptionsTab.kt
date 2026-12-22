@@ -457,7 +457,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                 Text(
                     if (detailPane == ExceptionsPane.Routes) "Адреса вне VPN" else "Приложения вне VPN",
                     color = colors.onSurface,
-                    fontSize = 17.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).padding(start = 6.dp),
                 )
@@ -577,7 +577,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                 Text("Сетевые обращения", color = colors.onSurface, fontSize = 15.sp, modifier = Modifier.weight(1f))
                                 Text("Адреса через VPN", color = colors.onSurfaceVariant, fontSize = 12.sp)
                                 Spacer(Modifier.width(6.dp))
-                                Text("›", color = colors.onSurfaceVariant, fontSize = 22.sp)
+                                Text("›", color = colors.onSurfaceVariant, fontSize = 19.sp)
                             }
                         }
                         HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
@@ -971,7 +971,7 @@ private fun BypassInputBar(
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = modifier.height(52.dp),
+        modifier = modifier.height(48.dp),
         shape = BypassControlShape,
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.55f)),

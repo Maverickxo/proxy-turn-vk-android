@@ -37,6 +37,11 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
     displayed `Ссылка звонка создана. Нажмите сохранение.`. After **Сохранить и выбрать
     WorkSpace**, the source screen reported `Ссылка звонка сохранена`; the newly saved link
     connected successfully and the home screen again showed `VPN подключён / VK WorkSpace`.
+11. Disabled Wi‑Fi and waited for validated LTE on `rmnet_data0`. WorkSpace connected with
+    Android reporting a VPN network whose underlying network was that LTE interface. While
+    the tunnel was active, `ping -c 3 1.1.1.1` and `ping -c 2 calls.myteam.mail.ru` both
+    completed with 0% packet loss. Wi‑Fi was then restored; the VPN stayed connected during
+    the handover and was stopped cleanly afterwards.
 
 ## Result
 

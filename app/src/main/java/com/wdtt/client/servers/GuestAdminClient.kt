@@ -182,7 +182,10 @@ class GuestAdminClient(context: Context) {
             guestStatsToken = token,
             vkHashSource = vkSource,
             personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
-            workspaceCallLink = data.optString("workspaceCallLink", data.optString("callLink")),
+            workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
+                WorkspaceCallLink.validated(data.optString("workspaceCallLink", data.optString("callLink")))
+                    ?: throw IllegalArgumentException("Сервер вернул недействительную ссылку WorkSpace")
+            } else data.optString("workspaceCallLink", data.optString("callLink")),
         )
     }
 }

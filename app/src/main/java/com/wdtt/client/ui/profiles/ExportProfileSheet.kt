@@ -69,6 +69,7 @@ import com.wdtt.client.ConnectionProfile
 import com.wdtt.client.DeviceEnrollmentClient
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.VKHashSource
+import com.wdtt.client.WorkspaceCallLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -110,7 +111,10 @@ fun ExportProfileSheet(
         val serverPart = profile.serverVK.endpoint.takeIf { profile.vkHashSource == VKHashSource.SERVER && it.isNotBlank() }?.let {
             "&serverVKURL=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
-        val workspacePart = profile.workspaceCallLink.takeIf { profile.vkHashSource == VKHashSource.WORKSPACE && it.isNotBlank() }?.let {
+        val workspacePart = profile.workspaceCallLink
+            .let { WorkspaceCallLink.validated(it) }
+            .takeIf { profile.vkHashSource == VKHashSource.WORKSPACE }
+            ?.let {
             "&workspaceCallLink=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
         "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart$workspacePart&pass=$passEsc$dkPart"
@@ -322,8 +326,8 @@ private fun shareProfileFile(context: Context, profile: ConnectionProfile, expor
             if (profile.vkHashSource == VKHashSource.SERVER && profile.serverVK.endpoint.isNotBlank()) {
                 put("serverVKURL", profile.serverVK.endpoint)
             }
-            if (profile.vkHashSource == VKHashSource.WORKSPACE && profile.workspaceCallLink.isNotBlank()) {
-                put("workspaceCallLink", profile.workspaceCallLink)
+            WorkspaceCallLink.validated(profile.workspaceCallLink)?.let { link ->
+                if (profile.vkHashSource == VKHashSource.WORKSPACE) put("workspaceCallLink", link)
             }
             if (profile.diagKey.isNotBlank()) put("diagKey", profile.diagKey)
         }.toString(2)

@@ -144,19 +144,19 @@ import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
 object ShadowLinkColors {
-    val Base = Color(0xFF080B11)
-    val SceneTop = Color(0xFF111B2A)
-    val SceneMiddle = Color(0xFF0B121D)
-    val Card = Color(0xFF171D27)
-    val Raised = Color(0xFF222B38)
-    val Stroke = Color(0xFF303A49)
-    val Primary = Color(0xFFF3F6FA)
-    val Secondary = Color(0xFFAAB6C6)
-    val Accent = Color(0xFF5CAEFF)
-    val Success = Color(0xFF4DD29A)
-    val Warning = Color(0xFFF4BC67)
-    val Danger = Color(0xFFFA7982)
-    val Ice = Color(0xFFE1F3FF)
+    val Base = GraphiteIce.background
+    val SceneTop = Color(0xFF192028)
+    val SceneMiddle = Color(0xFF101924)
+    val Card = GraphiteIce.surface
+    val Raised = GraphiteIce.raised
+    val Stroke = GraphiteIce.border
+    val Primary = GraphiteIce.text
+    val Secondary = GraphiteIce.muted
+    val Accent = GraphiteIce.ice
+    val Success = GraphiteIce.success
+    val Warning = GraphiteIce.warning
+    val Danger = GraphiteIce.error
+    val Ice = GraphiteIce.ice
 }
 
 @Composable
@@ -167,14 +167,14 @@ fun ShadowLinkDetailFrame(
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(
-            modifier = Modifier.fillMaxWidth().height(48.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 title,
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 textAlign = TextAlign.Center,

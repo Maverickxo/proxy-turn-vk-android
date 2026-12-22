@@ -43,6 +43,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
@@ -56,11 +57,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 object SLDimens {
-    val screenInset = 18.dp
+    val screenInset = GraphiteIce.margin
     val inset = 16.dp
-    val gap = 24.dp
-    val radius = 18.dp
-    val heroRadius = 24.dp
+    val gap = GraphiteIce.sectionGap
+    val radius = GraphiteIce.groupRadius
+    val heroRadius = GraphiteIce.heroRadius
 }
 
 @Composable
@@ -133,10 +134,10 @@ fun SLCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(if (hero) SLDimens.heroRadius else SLDimens.radius),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(if (hero) GraphiteIce.heroRadius else GraphiteIce.groupRadius),
+        color = GraphiteIce.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, if (hero) GraphiteIce.heroBorder else GraphiteIce.border),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(contentPadding),
@@ -156,19 +157,34 @@ fun SLPrimaryButton(
     destructive: Boolean = false,
     prominent: Boolean = true,
 ) {
-    val fill = if (destructive) Color(0xFFB82638) else Color(0xFF236FD1)
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp),
         shape = RoundedCornerShape(14.dp),
-        color = if (enabled && prominent) fill else MaterialTheme.colorScheme.surfaceVariant,
+        color = Color.Transparent,
         contentColor = if (enabled) {
-            if (prominent) Color.White else MaterialTheme.colorScheme.primary
+            if (prominent) GraphiteIce.onIce else GraphiteIce.ice
         } else MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (enabled && prominent) {
+                        if (destructive) Brush.horizontalGradient(listOf(Color(0xFFFFA7AE), Color(0xFFE87582)))
+                        else Brush.horizontalGradient(listOf(Color(0xFF9CDEFF), Color(0xFF69BFFF)))
+                    } else {
+                        Brush.horizontalGradient(
+                            listOf(
+                                if (enabled) GraphiteIce.secondary else GraphiteIce.disabled,
+                                if (enabled) GraphiteIce.secondary else GraphiteIce.disabled,
+                            )
+                        )
+                    },
+                    RoundedCornerShape(14.dp),
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {

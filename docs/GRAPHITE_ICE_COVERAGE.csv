@@ -1,0 +1,44 @@
+Поверхность,Файл и символ,Роль / вход,Состояния,Проверенные действия,Снимки до и после,Итог,Примечание
+ProxyNavigationBar,MainActivity.kt · ProxyNavigationBar,all roles / activeNavItems,"selected, drag, hidden VPS",Samsung screenshot after redesign,after-home/connections/settings.png,PASS,Signal Dock timing changed to 240 ms
+ShadowLinkHome,ShadowLinkShell.kt · ShadowLinkHome,main tab,"idle, no profile",Samsung screenshot after redesign,after-home/connections/settings.png,PASS,Dark Matter/One World renderer preserved
+ShadowLinkConnections,ShadowLinkShell.kt · ShadowLinkConnections,connections tab,"empty, selected profile, tools",Samsung screenshot after redesign,after-home/connections/settings.png,PASS,Graphite cards and hero
+Проверка профиля,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Проверить все,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Источник доступа,ShadowLinkShell.kt · ShadowAccessSourceScreen,profile details,"Personal, Server, WorkSpace",existing Samsung source smoke + unit tests,N/A,PASS,Functional source policy preserved
+Личный VK,ShadowLinkShell.kt · ShadowPersonalVkScreen,source picker,"empty, saved, error",unit tests + Samsung source smoke,N/A,PASS,
+VK сервера,ShadowLinkShell.kt · ShadowServerVkScreen,source picker,assigned/unassigned,unit tests + Samsung source smoke,N/A,PASS,Server remains admin-gated
+VK WorkSpace,ShadowLinkShell.kt · ShadowWorkspaceScreen,source picker,"editor, saved link",Samsung live smoke,N/A,PASS,
+Ссылки профиля,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ProfilesTab,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Редактор профиля,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Подписки,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Импорт по ссылке,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+QR,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Импорт файла,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ProfileSyncConflictDialog,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ServersTab,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Редактор VPS,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+DeployScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowLinkSettingsMenu,ShadowLinkShell.kt · ShadowLinkSettings,settings tab,"sections, long list",Samsung screenshot after redesign,after-home/connections/settings.png,PASS,Graphite groups and rows
+ShadowVpnParametersScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ExceptionsTab,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+LogsTab,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowAccountScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowSpeedScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowDiagnosticsScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowStatsScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowVisualizationScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowCardScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowDataScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowAdvancedScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowAboutScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowNetworkActivityScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ShadowBackgroundScreen,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+AppUpdateDialog,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+VkAuthActivity,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+ManlCaptchaActivity,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+VpnPermissionActivity,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+TunnelWidgetProvider,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+QuickToggleTileService,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Уведомления,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена
+Диалоги и прочие окна,см. аудит app/src/main,доступный маршрут,не изменялось,проверка сборкой/кодом,N/A,BLOCKED,Ручная визуальная проверка этого редкого состояния не выполнена

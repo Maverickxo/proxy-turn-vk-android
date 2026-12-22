@@ -901,7 +901,7 @@ private fun ProxyNavigationBar(
             indicatorIndex.animateTo(
                 targetValue = selectedVisualIndex.toFloat(),
                 animationSpec = tween(
-                    durationMillis = 720,
+                    durationMillis = 240,
                     easing = CubicBezierEasing(0.2f, 0.9f, 0.24f, 1f)
                 )
             )

@@ -351,6 +351,7 @@ func TestDiagnoseLargePacketsDown(t *testing.T) {
 }
 
 func TestDiagnoseServerUnreachable(t *testing.T) {
+	requireLoopbackAlias(t, "127.0.0.2")
 	_, diag := testKeys(t, "good")
 	dead, _ := net.ListenPacket("udp4", "127.0.0.1:0")
 	defer dead.Close()
@@ -405,6 +406,7 @@ func TestDiagnoseClosedPortWithZombieTunnel(t *testing.T) {
 }
 
 func TestDiagnoseRelayBlocked(t *testing.T) {
+	requireLoopbackAlias(t, "127.0.0.2")
 	dead, _ := net.ListenPacket("udp4", "127.0.0.1:0")
 	defer dead.Close()
 	stun := startSTUNResponder(t, "127.0.0.2")
@@ -419,6 +421,8 @@ func TestDiagnoseRelayBlocked(t *testing.T) {
 }
 
 func TestDiagnoseBadRelay(t *testing.T) {
+	requireLoopbackAlias(t, "127.0.0.2")
+	requireLoopbackAlias(t, "127.0.0.3")
 	pass, _ := testKeys(t, "good")
 	srv := startFakeDiagServer(t, "127.0.0.1", map[string][]byte{"pass": pass}, "ok")
 	withSTUNHosts(t, startSTUNResponder(t, "127.0.0.2"))
@@ -430,6 +434,15 @@ func TestDiagnoseBadRelay(t *testing.T) {
 	if v.Code != "bad_relay" || v.Facts["good_turn"] != "127.0.0.3" || !contains(v.Actions, "use_turn:127.0.0.3") {
 		t.Fatalf("verdict %+v", v)
 	}
+}
+
+func requireLoopbackAlias(t *testing.T, address string) {
+	t.Helper()
+	listener, err := net.ListenPacket("udp4", address+":0")
+	if err != nil {
+		t.Skipf("loopback alias %s is unavailable in this network namespace: %v", address, err)
+	}
+	_ = listener.Close()
 }
 
 func TestDiagnoseTurnUnreachable(t *testing.T) {

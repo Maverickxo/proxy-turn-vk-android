@@ -51,8 +51,8 @@ object VkRoomPool {
      */
     fun merge(existing: List<String>, incoming: List<String>, limit: Int): List<String> {
         require(limit in LEGACY_MAX..MAX) { "invalid VK room limit" }
-        require(isValid(existing, limit) && isValid(incoming, MAX)) { "invalid VK room pool" }
-        return (existing + incoming).distinct().take(limit).also {
+        require(isValid(existing, MAX) && isValid(incoming, MAX)) { "invalid VK room pool" }
+        return (existing.take(limit) + incoming).distinct().take(limit).also {
             require(isValid(it, limit)) { "invalid merged VK room pool" }
         }
     }

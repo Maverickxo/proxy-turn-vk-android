@@ -33,9 +33,9 @@ class VkRoomPoolTest {
 
     @Test
     fun mergeKeepsLegacyFourRoomCapWhenCapabilityIsNotAdvertised() {
-        val existing = listOf("hash0001", "hash0002", "hash0003", "hash0004")
+        val existing = (1..10).map { "hash%04d".format(it) }
         val incoming = listOf("hash0005", "hash0006")
 
-        assertEquals(existing, VkRoomPool.merge(existing, incoming, VkRoomPool.LEGACY_MAX))
+        assertEquals(existing.take(4), VkRoomPool.merge(existing, incoming, VkRoomPool.LEGACY_MAX))
     }
 }

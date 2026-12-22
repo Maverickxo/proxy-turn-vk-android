@@ -1021,6 +1021,7 @@ private fun ShadowAccessSourceScreen(
     val globalCount = VkRoomPool.parse(globalHashes).size
     val serverCount = profile.serverVK.hashList().size
     val serverLimit = profile.serverVK.effectiveRoomPoolLimit()
+    val assignedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
 
     ShadowLinkDetailFrame("Источник доступа", onBack) {
         Column(
@@ -1054,9 +1055,9 @@ private fun ShadowAccessSourceScreen(
                 SLMenuRow(
                     "VK сервера",
                     when {
-                        profile.vkHashSource == VKHashSource.SERVER -> "Назначен для подключения · $serverCount из $serverLimit"
-                        serverCount > 0 -> "Сохранено для устройства: $serverCount из $serverLimit"
-                        else -> "Набор устройства ещё не создан"
+                        profile.vkHashSource == VKHashSource.SERVER || assignedSource == VKHashSource.SERVER -> "Назначен администратором · $serverCount из $serverLimit"
+                        serverCount > 0 -> "Сохранено: $serverCount из $serverLimit · выбор по назначению админа"
+                        else -> "Только по назначению администратора"
                     },
                     Icons.Outlined.Storage,
                     showChevron = true,
@@ -1753,8 +1754,13 @@ private fun ShadowServerVkScreen(
     val hashes = saved.hashList()
     val poolLimit = saved.effectiveRoomPoolLimit()
     val hasPending = saved.pendingRequest.isNotBlank()
+    // Personal VK and WorkSpace can always be selected locally. Server VK is
+    // selectable only when the broker assigned it (remembered in managedSource
+    // after the user temporarily chose a local source).
     val serverPolicyAllowed = profile.vkHashSource == VKHashSource.SERVER ||
-        profile.vkHashSource == VKHashSource.UNSPECIFIED
+        profile.vkHashSource == VKHashSource.UNSPECIFIED ||
+        VKHashSource.fromStored(profile.serverVK.managedSource) == VKHashSource.SERVER
+    val assignedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
 
     LaunchedEffect(profile.id) {
         if (ServerVKClient.endpoint(profile.serverVK.endpoint) != null) {
@@ -1969,10 +1975,10 @@ private fun ShadowServerVkScreen(
             }
             if (!serverPolicyAllowed) {
                 Text(
-                    when (profile.vkHashSource) {
-                        VKHashSource.PERSONAL -> "Администратор выбрал личный VK. Серверный набор сохранён отдельно, но не используется новым подключением."
-                        VKHashSource.CATALOG -> "Администратор выбрал хеши из базы и личный вход VK пользователя. Серверный набор сохранён отдельно."
-                        else -> "Администратор выбрал готовое подключение. Серверный набор сохранён отдельно, но не используется новым подключением."
+                    if (assignedSource != VKHashSource.UNSPECIFIED) {
+                        "VK сервера доступны только по назначению администратора. Сейчас назначен ${vkSourceTitle(assignedSource.storedValue)}; личный VK и WorkSpace можно использовать отдельно."
+                    } else {
+                        "VK сервера ещё не назначены администратором. Личный VK и WorkSpace доступны отдельно."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
@@ -1995,7 +2001,7 @@ private fun ShadowServerVkScreen(
                     }
                 },
             )
-            if (hashes.isNotEmpty() && profile.vkHashSource != VKHashSource.SERVER) {
+            if (hashes.isNotEmpty() && profile.vkHashSource != VKHashSource.SERVER && serverPolicyAllowed) {
                 SLSecondaryButton("Использовать VK сервера", onClick = {
                     scope.launch {
                         val latest = profilesStore.getProfileOnce(profile.id) ?: profile

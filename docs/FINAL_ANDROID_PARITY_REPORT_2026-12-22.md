@@ -5,7 +5,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Implemented and verified
 
 - Explicit `vkSource` is carried through profiles, payloads, invitations, guest enrollment, exports, and the UI. Legacy, server-source, and WorkSpace payload fixtures pass.
-- Personal VK, VK server, and VK WorkSpace are separate stores. WorkSpace does not consume room hashes; managed policy correctly prevents a profile assigned to WorkSpace from silently selecting VK server.
+- Personal VK, VK server, and VK WorkSpace are separate stores. Personal VK and WorkSpace are always user-selectable; VK Server is selectable only when assigned by the administrator. WorkSpace does not consume room hashes.
 - Server VK bootstrap requires four rooms, merges partial catalog replies up to ten, persists the pool, replaces failed rooms, keeps legacy brokers capped at four, and preserves a verified pool when broker capability downgrades. Kotlin and Go tests cover these paths.
 - TURN exhaustion/refetch, path-change refill, cache reload, and stale override recovery are covered by targeted core tests.
 - WorkSpace call creation from the Android UI was run on Samsung. The app returned a new canonical `https://calls.myteam.mail.ru/join/<code>` link, saved it, and connected using the new link. Guest join and hangup were also verified in the live API flow.
@@ -27,13 +27,13 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `864d57c66b67729b5673c08bfb1bbae2da760411e9b37a3eac8db87e366781dc`
+- SHA-256: `1fbf6cff9d72de38cd255dcd85b03631ef2145a012327242dd61976d30fcfc30`
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 
 ## Objective limits
 
 - The APK is signed with the local development certificate because no approved production keystore is present. Production-signing acceptance cannot be claimed.
 - No live 0.1.24 VPS credentials/host were available in the workspace, so the updater was verified by its embedded-contract and rollback tests, not against a production VPS.
-- A Samsung profile assigned by administrator policy cannot freely switch to all three sources. The UI correctly displays all sources and the effective WorkSpace assignment; an unmanaged profile with permission to switch all sources was not available for live testing.
+- The Samsung profile was switched WorkSpace → Personal VK → WorkSpace. A server-assigned profile was not available for the final live VK Server selection, so that branch remains covered by policy/unit tests and UI gating.
 
 These are evidence limits, not hidden failures in the implemented code paths.

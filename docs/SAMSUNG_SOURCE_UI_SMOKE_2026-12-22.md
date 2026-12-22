@@ -4,7 +4,7 @@ Device: Samsung SM-S928B, serial `RFCX716P5JY`
 Package: `net.shadowlink.client`  
 Build: `1.6.4-shadowlink.46` (`versionCode=100`)
 
-Release APK SHA-256 after the final rebuild: `864d57c66b67729b5673c08bfb1bbae2da760411e9b37a3eac8db87e366781dc`.
+Release APK SHA-256 after the final rebuild: `1fbf6cff9d72de38cd255dcd85b03631ef2145a012327242dd61976d30fcfc30`.
 The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
 
 ## Checks performed
@@ -19,7 +19,7 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
    `Для следующего запуска: VK WorkSpace`.
 5. Opened **VK сервера**. It reported `Не используется: администратор выбрал другой источник`
    and retained `При следующем подключении: VK WorkSpace`. This is the expected managed-policy
-   restriction; the UI does not pretend that a disabled source was selected.
+   restriction; the UI does not pretend that an unassigned server source was selected.
 6. Started the profile. Android VPN management reported `net.shadowlink.client` as the active
    VPN package. The home screen showed `VPN подключён` and `VK WorkSpace`; the foreground
    notification title was `VPN подключён`. The session accumulated traffic (`0.03 МБ` received,
@@ -43,9 +43,14 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
     completed with 0% packet loss. Wi‑Fi was then restored; the VPN stayed connected during
     the handover and was stopped cleanly afterwards.
 
+12. With the same managed profile, **Использовать личный VK** changed the next source to
+    `Личный VK`. Returning to the source screen kept the WorkSpace editor available, and
+    **Сохранить и выбрать WorkSpace** changed the next source back to `VK WorkSpace`.
+
 ## Result
 
 Source display, managed-source resolution, real WorkSpace tunnel startup, home-screen source
 label, system VPN state, notification, and clean disconnect all passed on the connected Samsung.
-The remaining limitation is intentional policy behavior: this managed profile cannot freely
-switch to Personal VK or VK server from the device while the administrator assigns WorkSpace.
+The remaining policy restriction is intentional: this profile cannot select VK Server unless
+the administrator assignment is Server. Personal VK and WorkSpace remain available and were
+both switched on the device.

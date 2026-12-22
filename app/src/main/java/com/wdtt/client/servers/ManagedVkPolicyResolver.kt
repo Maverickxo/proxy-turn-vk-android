@@ -13,6 +13,25 @@ import java.util.UUID
  * access that the administrator revoked.
  */
 object ManagedVkPolicyResolver {
+    /**
+     * iOS source policy: Personal VK and WorkSpace are user-selectable local
+     * sources even when the broker assigns another source. Server/catalog VK
+     * sources remain administrator-assigned and cannot be enabled locally.
+     */
+    internal fun userSelectableSource(source: VKHashSource): Boolean = source in setOf(
+        VKHashSource.PERSONAL,
+        VKHashSource.WORKSPACE,
+    )
+
+    internal fun resolveRequestedSource(
+        requested: VKHashSource,
+        advertised: VKHashSource,
+    ): VKHashSource = if (userSelectableSource(requested)) {
+        requested
+    } else {
+        advertised.takeUnless { it == VKHashSource.UNSPECIFIED } ?: requested
+    }
+
     private val explicitDenials = setOf(
         "unauthorized", "device_limit", "device_bound", "access_expired",
         "access_disabled", "traffic_limit", "sync_conflict", "sync_upgrade_required",
@@ -69,24 +88,21 @@ object ManagedVkPolicyResolver {
         val wasDenied = current.deniedCode.isNotBlank()
         val connection = ServerVKConnection(endpoint, profile.password, deviceId, current.hashList())
         val policyHint = profile.vkHashSource
-        val rememberedManagedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
-        // A source change made in the app is explicit when it differs from the
-        // last source reconciled by the broker. Keep that choice for the next
-        // connection instead of silently reverting it to the old policy.
-        val localSourceOverride = rememberedManagedSource != VKHashSource.UNSPECIFIED &&
-            rememberedManagedSource != policyHint
+        // Personal VK and WorkSpace are always user-selectable, as on iOS.
+        // Server/catalog sources remain broker-assigned; a stale local edit
+        // cannot grant access to those sources.
+        val localSourceOverride = userSelectableSource(policyHint)
         var observedPolicy: VKHashSource? = null
 
         try {
             val config = ServerVKClient.request(connection, "config")
-            val policy = if (localSourceOverride) {
-                policyHint
-            } else {
-                config.source.let { if (it == VKHashSource.UNSPECIFIED) policyHint else it }
-            }
+            val policy = resolveRequestedSource(policyHint, config.source)
             observedPolicy = policy
             val managedSourceMarker = if (localSourceOverride) {
-                profile.serverVK.managedSource
+                // Preserve the administrator assignment while a local
+                // Personal/WorkSpace source is active. This allows returning
+                // to VK Server only when it was actually assigned.
+                profile.serverVK.managedSource.ifBlank { config.source.storedValue }
             } else {
                 policy.storedValue
             }

@@ -1720,6 +1720,13 @@ private fun ShadowPersonalVkScreen(
     }
 }
 
+internal fun serverVkPolicyAllowed(profile: ConnectionProfile): Boolean {
+    val assignedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
+    return profile.vkHashSource == VKHashSource.SERVER ||
+        assignedSource == VKHashSource.SERVER ||
+        (profile.vkHashSource == VKHashSource.UNSPECIFIED && assignedSource == VKHashSource.UNSPECIFIED)
+}
+
 @Composable
 private fun ShadowServerVkScreen(
     profile: ConnectionProfile,
@@ -1757,9 +1764,7 @@ private fun ShadowServerVkScreen(
     // Personal VK and WorkSpace can always be selected locally. Server VK is
     // selectable only when the broker assigned it (remembered in managedSource
     // after the user temporarily chose a local source).
-    val serverPolicyAllowed = profile.vkHashSource == VKHashSource.SERVER ||
-        profile.vkHashSource == VKHashSource.UNSPECIFIED ||
-        VKHashSource.fromStored(profile.serverVK.managedSource) == VKHashSource.SERVER
+    val serverPolicyAllowed = serverVkPolicyAllowed(profile)
     val assignedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
 
     LaunchedEffect(profile.id) {
@@ -1792,6 +1797,11 @@ private fun ShadowServerVkScreen(
 
     fun runOperation(operation: String, retry: Boolean = false) {
         if (busy) return
+        if (!serverPolicyAllowed) {
+            messageIsError = true
+            message = "VK сервера доступны только по назначению администратора. Личный VK и WorkSpace доступны отдельно."
+            return
+        }
         val rawEndpoint = endpoint.trim()
         if (ServerVKClient.endpoint(rawEndpoint) == null) {
             messageIsError = true

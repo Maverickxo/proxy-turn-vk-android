@@ -4,7 +4,7 @@ Device: Samsung SM-S928B, serial `RFCX716P5JY`
 Package: `net.shadowlink.client`  
 Build: `1.6.4-shadowlink.46` (`versionCode=100`)
 
-Release APK SHA-256 after the final rebuild: `a3e9498b87a9cd91c52670eca6274960cb44838a5d9b98b6e49938f5ebd293e8`.
+Release APK SHA-256 after the final rebuild: `3c16c461b79153f35638adc766ea691f9f240061f0e312d1fe8f3691b09b4701`.
 The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
 
 ## Checks performed

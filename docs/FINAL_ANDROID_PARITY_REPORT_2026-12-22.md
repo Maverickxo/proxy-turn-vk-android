@@ -15,6 +15,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 - Samsung LTE-only smoke used validated `rmnet_data0`; the VPN reported LTE as its underlying network, ICMP to `1.1.1.1` and `calls.myteam.mail.ru` had 0% packet loss, Wi-Fi restoration kept the tunnel alive, and disconnect was clean.
 
 
+- Server source UI operations are policy-gated: create/replace/turn requests are blocked for unassigned server sources while Personal VK and WorkSpace remain available; `ServerVkUiPolicyTest` covers assigned and local override cases.
 - Source-aware pre-connect regression is covered: Personal VK and WorkSpace do not require managed endpoint health; Server/Catalog can use a valid assigned VK payload as bootstrap when the managed endpoint is temporarily unavailable. See `docs/VK_SOURCE_BOOTSTRAP_REGRESSION_2026-12-22.md`.
 
 ## Checks
@@ -31,7 +32,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `a3e9498b87a9cd91c52670eca6274960cb44838a5d9b98b6e49938f5ebd293e8`
+- SHA-256: `3c16c461b79153f35638adc766ea691f9f240061f0e312d1fe8f3691b09b4701`
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 
 ## Objective limits

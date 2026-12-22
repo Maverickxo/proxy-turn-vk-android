@@ -23,8 +23,10 @@ Regression-тесты:
 - `adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk` — PASS.
 - `tools/verify_android_release.sh` — PASS на Samsung `RFCX716P5JY`.
 - APK: `1.6.4-shadowlink.46`, versionCode `100`.
-- SHA-256: `a3e9498b87a9cd91c52670eca6274960cb44838a5d9b98b6e49938f5ebd293e8`.
+- SHA-256: `3c16c461b79153f35638adc766ea691f9f240061f0e312d1fe8f3691b09b4701`.
 
 Ограничение: нет отдельного живого admin-профиля с назначенным VK Server и намеренно отключенным VPS, поэтому device-side server-bootstrap через реальный отказ endpoint не запускался; его fallback и source-aware gate покрыты кодом и unit-тестами.
+
+Дополнительно закрыта UI-политика server source: экран VK сервера больше не отправляет create/replace/turn операции, если сервер не назначен администратором. Это покрыто `ServerVkUiPolicyTest`; назначенный server остаётся доступен даже при временном выборе Personal VK или WorkSpace.
 
 Дополнительно исправлен фоновый managed sync: административный ответ `server`/`catalog` обновляет assignment и серверные данные, но не заменяет явный локальный Personal VK или WorkSpace выбор. Это покрыто тестами `GuestProfileClientTest`.

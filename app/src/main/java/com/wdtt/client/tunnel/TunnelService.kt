@@ -174,7 +174,9 @@ class TunnelService : Service() {
                             .takeIf { it.isNotBlank() }
                             ?.let { profilesStore.getProfileOnce(it) }
                         activeProfile = activeProfile?.let { profile ->
-                            ManagedVkPolicyResolver.refresh(appContext, profilesStore, profile)
+                            if (profile.vkHashSource.requiresManagedServerStep()) {
+                                ManagedVkPolicyResolver.refresh(appContext, profilesStore, profile)
+                            } else profile
                         }
                         activeProfile = activeProfile?.let { profile ->
                             ProfileSyncCoordinator.beforeConnect(appContext, profilesStore, profile)
@@ -371,7 +373,9 @@ class TunnelService : Service() {
                 var activeProfile = store.currentProfileId.first().takeIf { it.isNotBlank() }
                     ?.let { profilesStore.getProfileOnce(it) }
                 activeProfile = activeProfile?.let {
-                    ManagedVkPolicyResolver.refresh(appContext, profilesStore, it)
+                    if (it.vkHashSource.requiresManagedServerStep()) {
+                        ManagedVkPolicyResolver.refresh(appContext, profilesStore, it)
+                    } else it
                 }
                 activeProfile = activeProfile?.let {
                     ProfileSyncCoordinator.beforeConnect(appContext, profilesStore, it)

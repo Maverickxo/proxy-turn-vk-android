@@ -294,6 +294,10 @@ internal object ProfileSyncCoordinator {
     @Volatile private var editingProfileID: String? = null
     @Volatile private var applyingSession = false
 
+    internal fun canBootstrapAfterManagedFailure(profile: ConnectionProfile): Boolean =
+        profile.hasUsableVkBootstrap() &&
+            (profile.vkHashSource == VKHashSource.SERVER || profile.vkHashSource == VKHashSource.CATALOG)
+
     suspend fun synchronizeActive(context: Context) {
         if (editingProfileID != null) return
         val store = ProfilesStore(context)
@@ -316,7 +320,18 @@ internal object ProfileSyncCoordinator {
         context: Context,
         profilesStore: ProfilesStore,
         profile: ConnectionProfile,
-    ): ConnectionProfile = synchronize(context, profilesStore, profile)
+    ): ConnectionProfile = if (profile.vkHashSource.requiresManagedServerStep()) {
+        runCatching { synchronize(context, profilesStore, profile) }.getOrElse { failure ->
+            // A previously assigned VK payload is itself a valid bootstrap.
+            // Do not strand the tunnel on a stale VPS/profile-sync endpoint;
+            // the server stage can be reached after VK transport is up.
+            if (canBootstrapAfterManagedFailure(profile)) profile else throw failure
+        }
+    } else {
+        // Personal VK and WorkSpace do not require managed endpoint health or
+        // profile-sync availability to bootstrap their own transport.
+        profile
+    }
 
     suspend fun activateSelected(
         context: Context,

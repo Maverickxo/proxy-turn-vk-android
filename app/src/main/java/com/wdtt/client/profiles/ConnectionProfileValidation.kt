@@ -19,6 +19,18 @@ fun ConnectionProfile.effectiveVkHashes(globalVkHashes: String): String = when (
     }
 }
 
+/** Server health is a managed-source concern, never a prerequisite for local VK. */
+internal fun VKHashSource.requiresManagedServerStep(): Boolean = when (this) {
+    VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.UNSPECIFIED -> true
+    VKHashSource.PERSONAL, VKHashSource.WORKSPACE, VKHashSource.PROVIDED -> false
+}
+
+internal fun ConnectionProfile.hasUsableVkBootstrap(globalVkHashes: String = ""): Boolean {
+    if (vkHashSource == VKHashSource.WORKSPACE) return WorkspaceCallLink.validated(workspaceCallLink) != null
+    val hashes = VkRoomPool.parse(effectiveVkHashes(globalVkHashes))
+    return hashes.isNotEmpty() && hashes.all { it.length >= 16 }
+}
+
 fun ConnectionProfile.connectionValidationIssue(
     globalVkHashes: String,
     managedPolicyAlreadySynced: Boolean = false,
@@ -30,6 +42,17 @@ fun ConnectionProfile.connectionValidationIssue(
     // service fetch the authoritative policy before deciding whether hashes are
     // missing; otherwise the home button can lock the user out permanently.
     val managed = invitationId.isNotBlank() || serverVK.endpoint.isNotBlank()
+    // Explicit local sources must never be blocked by an unavailable or stale
+    // managed endpoint. Validate only the source the user selected.
+    if (!vkHashSource.requiresManagedServerStep()) {
+        if (vkHashSource == VKHashSource.WORKSPACE) {
+            return if (WorkspaceCallLink.validated(workspaceCallLink) == null) "Укажите ссылку вида https://calls.myteam.mail.ru/join/…" else null
+        }
+        val localHashes = VkRoomPool.parse(effectiveVkHashes(globalVkHashes))
+        if (localHashes.isEmpty()) return "Добавьте хотя бы одну ссылку VK."
+        if (localHashes.none { it.length >= 16 }) return "Проверьте формат ссылок VK."
+        return null
+    }
     if (managed && !managedPolicyAlreadySynced) {
         if (serverVK.endpoint.isNotBlank() && ServerVKClient.endpoint(serverVK.endpoint) == null) {
             return "Проверьте адрес VK сервера."
@@ -38,11 +61,13 @@ fun ConnectionProfile.connectionValidationIssue(
     }
 
     if (vkHashSource == VKHashSource.SERVER) {
-        if (ServerVKClient.endpoint(serverVK.endpoint) == null) return "Проверьте адрес VK сервера."
         val limit = serverVK.effectiveRoomPoolLimit()
         if (serverVK.hashList().isEmpty() || serverVK.hashList().size > limit) {
+            if (!managedPolicyAlreadySynced && ServerVKClient.endpoint(serverVK.endpoint) != null) return null
             return "Сервер не подготовил допустимый набор VK-хешей (до $limit)."
         }
+        // A valid assigned VK payload is enough to bootstrap the tunnel. The
+        // managed endpoint is reached through that VK transport afterwards.
         return null
     }
 

@@ -45,4 +45,12 @@ class ManagedVkPolicyResolverTest {
             ManagedVkPolicyResolver.resolveRequestedSource(VKHashSource.UNSPECIFIED, VKHashSource.UNSPECIFIED),
         )
     }
+
+    @Test
+    fun localSourcesDoNotRequireManagedServerHealth() {
+        assertFalse(ManagedVkPolicyResolver.requiresManagedServerStep(VKHashSource.PERSONAL))
+        assertFalse(ManagedVkPolicyResolver.requiresManagedServerStep(VKHashSource.WORKSPACE))
+        assertTrue(ManagedVkPolicyResolver.requiresManagedServerStep(VKHashSource.SERVER))
+        assertTrue(ManagedVkPolicyResolver.requiresManagedServerStep(VKHashSource.CATALOG))
+    }
 }

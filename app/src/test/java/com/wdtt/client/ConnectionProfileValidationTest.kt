@@ -2,6 +2,7 @@ package com.wdtt.client
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionProfileValidationTest {
@@ -65,11 +66,35 @@ class ConnectionProfileValidationTest {
             serverVK = ServerVKSettings(endpoint = "https://vpn.example:8443/v1/vk"),
         )
 
-        assertNull(value.connectionValidationIssue(""))
+        assertEquals("Добавьте хотя бы одну ссылку VK.", value.connectionValidationIssue(""))
         assertEquals(
             "Добавьте хотя бы одну ссылку VK.",
             value.connectionValidationIssue("", managedPolicyAlreadySynced = true),
         )
+    }
+
+    @Test fun personalVkDoesNotRequireUnavailableManagedEndpoint() {
+        val value = profile(hashes = "personalHashAAAA1234").copy(
+            vkHashSource = VKHashSource.PERSONAL,
+            personalVkHashes = "personalHashAAAA1234",
+            serverVK = ServerVKSettings(endpoint = "https://old-vps.invalid:8443/v1/vk"),
+        )
+        assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+        assertTrue(value.hasUsableVkBootstrap())
+    }
+
+    @Test fun assignedServerPayloadBootstrapsWithoutServerHealthProbe() {
+        val value = profile(hashes = "").copy(
+            vkHashSource = VKHashSource.SERVER,
+            serverVK = ServerVKSettings(
+                endpoint = "https://old-vps.invalid:8443/v1/vk",
+                hashes = "serverHashAAAA1234,serverHashBBBB1234,serverHashCCCC1234,serverHashDDDD1234",
+                enabled = true,
+            ),
+        )
+        assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+        assertTrue(value.hasUsableVkBootstrap())
+        assertTrue(ProfileSyncCoordinator.canBootstrapAfterManagedFailure(value))
     }
 
     @Test fun explicitServerSourceIgnoresLegacyEnabledFlag() {

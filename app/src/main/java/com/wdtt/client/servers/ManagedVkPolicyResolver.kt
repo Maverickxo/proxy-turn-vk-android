@@ -23,6 +23,8 @@ object ManagedVkPolicyResolver {
         VKHashSource.WORKSPACE,
     )
 
+    internal fun requiresManagedServerStep(source: VKHashSource): Boolean = source.requiresManagedServerStep()
+
     internal fun resolveRequestedSource(
         requested: VKHashSource,
         advertised: VKHashSource,
@@ -52,6 +54,11 @@ object ManagedVkPolicyResolver {
     ): ConnectionProfile {
         var profile = original
         var invitationFailure: Throwable? = null
+
+        // Personal VK and WorkSpace are local source choices. An old or
+        // unreachable managed endpoint must not become a pre-connect gate for
+        // either source; their own payload/link is validated by the caller.
+        if (userSelectableSource(profile.vkHashSource)) return profile
 
         if (profile.invitationId.isNotBlank()) {
             runCatching { GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile)) }
@@ -240,6 +247,16 @@ object ManagedVkPolicyResolver {
                 throw failure
             }
             if (isTransient(failure)) {
+                // Server/catalog payloads already present on the profile are a
+                // valid VK bootstrap. Continue with them and let the tunnel
+                // reach the managed endpoint through VK instead of failing
+                // before the transport exists.
+                if (profile.vkHashSource == VKHashSource.SERVER || profile.vkHashSource == VKHashSource.CATALOG) {
+                    val payload = profile.effectiveVkHashes("")
+                    if (VkRoomPool.isValid(VkRoomPool.parse(payload), current.effectiveRoomPoolLimit(), allowEmpty = false)) {
+                        return profile
+                    }
+                }
                 val snapshot = if (wasDenied) null else ManagedVkSnapshotStore.recent(context, profile.id)
                 val policy = profile.vkHashSource
                 if (observedPolicy != null && observedPolicy != policy) throw failure

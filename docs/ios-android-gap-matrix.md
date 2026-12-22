@@ -1,6 +1,6 @@
 # iOS ↔ Android qWDTT gap matrix
 
-Baseline: Android `8084716` (`1.6.4-shadowlink.44`, versionCode 98), iOS `8778f45`.
+Baseline: Android current release (`1.6.4-shadowlink.45`, versionCode 99), iOS `8778f45`.
 Evidence is based on source inspection plus the Samsung smoke runs recorded in the current task.
 
 Latest Samsung smoke (device `RFCX716P5JY`, package `net.shadowlink.client`, build 98):

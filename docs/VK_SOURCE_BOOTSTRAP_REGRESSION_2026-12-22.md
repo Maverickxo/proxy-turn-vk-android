@@ -31,6 +31,10 @@ Read-only broker smoke against the same VPS and Samsung device payload returned 
 vkSource=personal, roomPoolLimit=4` and `status: ok, 4 hashes`. This confirms the production
 policy state is Personal VK; no `create`/`replace` mutation was sent to production.
 
+The final APK also connected on Samsung with the explicit Personal VK choice and displayed
+`VPN подключён / Личный VK`; the session was disconnected cleanly and WorkSpace was restored
+afterwards.
+
 Ограничение: нет отдельного живого admin-профиля с назначенным VK Server и намеренно отключенным VPS, поэтому device-side server-bootstrap через реальный отказ endpoint не запускался; его fallback и source-aware gate покрыты кодом и unit-тестами.
 
 Дополнительно закрыта UI-политика server source: экран VK сервера больше не отправляет create/replace/turn операции, если сервер не назначен администратором. Это покрыто `ServerVkUiPolicyTest`; назначенный server остаётся доступен даже при временном выборе Personal VK или WorkSpace.

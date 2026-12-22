@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wdtt.client.adminConnectionProfileFromRemote
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.ConnectionProfile
@@ -320,18 +321,19 @@ fun DeployScreen(
                 val result = runner.run(request("profile"))
                 if (!result.ok) { error = VpsProvisionRunner.errorText(result.error); return@launch }
                 val remote = result.data
-                val remoteHashes = buildList {
-                    val array = remote.optJSONArray("hashes")
-                    if (array != null) for (index in 0 until array.length()) {
-                        array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
-                    }
-                }
-                if (remoteHashes.isEmpty()) {
+                val savedProfile = adminConnectionProfileFromRemote(
+                    serverId = serverId ?: UUID.randomUUID().toString(),
+                    remote = remote,
+                    fallbackName = displayName,
+                    fallbackEndpoint = effectiveEndpoint,
+                )
+                if (savedProfile == null) {
                     error = "На VPS не найдены настроенные VK-хеши."
                     return@launch
                 }
-                val id = serverId ?: UUID.randomUUID().toString()
-                val remoteName = remote.optString("name").ifBlank { displayName }
+                val id = savedProfile.id
+                val remoteHashes = savedProfile.vkHashes.split(',').filter { it.isNotBlank() }
+                val remoteName = savedProfile.name
                 val savedServer = ManagedServer(
                     id = id,
                     name = remoteName,
@@ -356,19 +358,6 @@ fun DeployScreen(
                     installationStarted = true,
                 )
                 if (serverId == null) serversStore.addServer(savedServer) else serversStore.updateServer(savedServer)
-                val savedProfile = ConnectionProfile(
-                    id = id,
-                    name = remoteName,
-                    peer = remote.optString("peer", "$effectiveEndpoint:56000"),
-                    vkHashes = remoteHashes.joinToString(","),
-                    workersPerHash = remote.optInt("workers", 30),
-                    listenPort = 9000,
-                    password = remote.optString("password"),
-                    useGlobalHashes = false,
-                    serverWgPort = 56001,
-                    serverRawPort = 56003,
-                    serverDirectPort = 56002,
-                )
                 profilesStore.saveProfile(savedProfile)
                 profilesStore.applyProfile(context, id)
                 serversStore.setSelectedServerId(id)
@@ -376,8 +365,8 @@ fun DeployScreen(
                 name = remoteName
                 hashes = remoteHashes
                 stage = SetupStage.READY
-                message = "Существующий Shadow Link добавлен. Установка не запускалась."
-                Toast.makeText(context, "Существующий сервер добавлен", Toast.LENGTH_LONG).show()
+                message = "Профиль VPS синхронизирован и добавлен в подключения."
+                Toast.makeText(context, "Подключение VPS синхронизировано", Toast.LENGTH_LONG).show()
             } finally { busy = false }
         }
     }
@@ -860,7 +849,13 @@ fun DeployScreen(
                                 hasStoredAccess = hasAccess,
                                 busy = busy,
                                 onRefresh = {
-                                    scope.launch {
+                                    // The Access page action is a real profile sync, not a
+                                    // status-only probe.  Reuse the existing idempotent path:
+                                    // it reads the installed profile over SSH and upserts both
+                                    // ManagedServer and ConnectionProfile by serverId.
+                                    if (readyPage == ReadyPage.ACCESS) {
+                                        attachExistingShadowLink()
+                                    } else scope.launch {
                                         busy = true; error = null; message = "Запрашиваем состояние VPS…"
                                         try {
                                             val result = runner.run(request("status"))

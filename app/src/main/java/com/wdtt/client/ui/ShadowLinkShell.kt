@@ -558,7 +558,7 @@ fun ShadowLinkConnections(
                         failed -> Text(state?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                         (state?.finishedAtMs ?: 0L) > 0L -> Text(
                             state?.verdict?.title ?: "Проверка завершена",
-                            color = shadowWarningColor(),
+                            color = diagnosticStatusColor(state?.verdict?.severity),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -2146,7 +2146,11 @@ private fun ShadowLatencyComparisonScreen(
                                     checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                                     rtt != null -> Text("$rtt мс", color = latencyColor(rtt), fontWeight = FontWeight.SemiBold)
                                     failed -> Text(state?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                                    state?.finishedAtMs != null -> Text("Нет ответа", color = shadowWarningColor(), style = MaterialTheme.typography.labelSmall)
+                                    (state?.finishedAtMs ?: 0L) > 0L -> Text(
+                                        state?.verdict?.title ?: "Проверка завершена",
+                                        color = diagnosticStatusColor(state?.verdict?.severity),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
                                 }
                             }
                             androidx.compose.material3.TextButton(
@@ -2187,6 +2191,14 @@ private fun latencyColor(milliseconds: Long): Color = when {
     milliseconds < 1_000 -> MaterialTheme.colorScheme.tertiary
     milliseconds < 3_000 -> shadowWarningColor()
     else -> MaterialTheme.colorScheme.error
+}
+
+@Composable
+private fun diagnosticStatusColor(severity: com.wdtt.client.DiagSeverity?): Color = when (severity) {
+    com.wdtt.client.DiagSeverity.OK -> MaterialTheme.colorScheme.tertiary
+    com.wdtt.client.DiagSeverity.WARN -> shadowWarningColor()
+    com.wdtt.client.DiagSeverity.ERROR -> MaterialTheme.colorScheme.error
+    null -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable

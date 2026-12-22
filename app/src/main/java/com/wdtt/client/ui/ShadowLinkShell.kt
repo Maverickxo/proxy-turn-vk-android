@@ -529,7 +529,7 @@ fun ShadowLinkConnections(
         val checking = state?.let { it.running || it.requested } == true
         val rtt = state?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
         val failed = state?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR
-        SLCard {
+        SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -538,14 +538,14 @@ fun ShadowLinkConnections(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(width = 42.dp, height = 48.dp)
+                    Modifier.size(width = 38.dp, height = 44.dp)
                         .background(MaterialTheme.colorScheme.tertiary.copy(alpha = .10f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Storage, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Outlined.Storage, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                 }
-                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text(profile.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(profile.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
                     Text(profile.peer, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (selected) Text("Выбран", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
@@ -589,17 +589,18 @@ fun ShadowLinkConnections(
     ) {
         Text(
             "Подключения",
-            style = MaterialTheme.typography.headlineLarge,
+            fontSize = 26.sp,
+            lineHeight = 32.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 2.dp, top = 60.dp, bottom = 12.dp),
+            modifier = Modifier.padding(start = 2.dp, top = 32.dp, bottom = 8.dp),
         )
 
-        SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
             Surface(
                 onClick = onAdd,
-                modifier = Modifier.fillMaxWidth().height(62.dp),
-                shape = RoundedCornerShape(31.dp),
+                modifier = Modifier.fillMaxWidth().height(54.dp),
+                shape = RoundedCornerShape(27.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = .22f),
                 contentColor = MaterialTheme.colorScheme.primary,
             ) {
@@ -608,9 +609,9 @@ fun ShadowLinkConnections(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.size(14.dp))
-                    Text("Добавить", fontSize = 19.sp, lineHeight = 24.sp)
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.size(10.dp))
+                    Text("Добавить", fontSize = 16.sp, lineHeight = 20.sp)
                 }
             }
         }
@@ -623,7 +624,7 @@ fun ShadowLinkConnections(
 
         if (focusedGroupId != null) {
             val title = subscriptionByGroupId[focusedGroupId]?.name ?: groupById[focusedGroupId]?.name ?: "Группа"
-            SLCard {
+            SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(title, fontWeight = FontWeight.SemiBold)

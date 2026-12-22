@@ -402,22 +402,23 @@ fun SLMenuRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = 4.dp),
+            // Keep rows compact while retaining a comfortable touch target.
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Surface(
-            modifier = Modifier.size(40.dp),
-            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.size(36.dp),
+            shape = RoundedCornerShape(11.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.padding(10.dp))
+            Icon(icon, null, tint = tint, modifier = Modifier.padding(9.dp))
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 title,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
@@ -426,8 +427,8 @@ fun SLMenuRow(
             if (subtitle.isNotEmpty()) {
                 Text(
                     subtitle,
-                    fontSize = 14.sp,
-                    lineHeight = 18.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,

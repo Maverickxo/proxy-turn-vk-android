@@ -88,6 +88,21 @@ class DeviceEnrollmentTest {
     }
 
     @Test
+    fun workspaceEnrollmentLinkRoundTripsSourceAndCanonicalCallLink() {
+        val link = sampleLink().copy(
+            vkSource = VKHashSource.WORKSPACE,
+            workspaceCallLink = "https://calls.myteam.mail.ru/join/workspace-fixture",
+            hashes = emptyList(),
+        )
+        val parsed = DeviceEnrollmentLink.parse(DeviceEnrollmentClient.buildUri(link))
+
+        assertNotNull(parsed)
+        assertEquals(VKHashSource.WORKSPACE, parsed!!.vkSource)
+        assertEquals(link.workspaceCallLink, parsed.workspaceCallLink)
+        assertTrue(parsed.hashes.isEmpty())
+    }
+
+    @Test
     fun brokerMustMatchPeerAndFixedPort() {
         assertNotNull(ServerVKClient.managedEndpoint("https://48.103.229.231:8443/v1/vk", "48.103.229.231:56000"))
         assertEquals(null, ServerVKClient.managedEndpoint("https://evil.example:8443/v1/vk", "48.103.229.231:56000"))

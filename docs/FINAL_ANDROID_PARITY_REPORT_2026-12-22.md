@@ -14,6 +14,9 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 - Force-stopping the app during an active WorkSpace tunnel removed the foreground VPN notification; relaunch returned to `Не подключено` without a stale VPN session.
 - Samsung LTE-only smoke used validated `rmnet_data0`; the VPN reported LTE as its underlying network, ICMP to `1.1.1.1` and `calls.myteam.mail.ru` had 0% packet loss, Wi-Fi restoration kept the tunnel alive, and disconnect was clean.
 
+
+- Source-aware pre-connect regression is covered: Personal VK and WorkSpace do not require managed endpoint health; Server/Catalog can use a valid assigned VK payload as bootstrap when the managed endpoint is temporarily unavailable. See `docs/VK_SOURCE_BOOTSTRAP_REGRESSION_2026-12-22.md`.
+
 ## Checks
 
 - `./gradlew :app:testDebugUnitTest` — PASS.
@@ -27,7 +30,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `1fbf6cff9d72de38cd255dcd85b03631ef2145a012327242dd61976d30fcfc30`
+- SHA-256: `f5db3673119681ddf20055756c748b9459ca1e2ca47fc8e4a918e99aa200b71d`
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 
 ## Objective limits

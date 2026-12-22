@@ -1848,10 +1848,18 @@ private fun ShadowServerVkScreen(
                     check(latest.password == profile.password && latest.serverVK.pendingRequest == requestId) {
                         "Настройки подключения изменились; ответ не применён"
                     }
+                    val responseHashes = if (operation == "replace") {
+                        reply.hashes
+                    } else {
+                        VkRoomPool.merge(operationSettings.hashList(), reply.hashes, replyLimit)
+                    }
+                    check(responseHashes.isNotEmpty() && responseHashes.size <= replyLimit) {
+                        "Сервер вернул неверный набор хешей"
+                    }
                     val updated = latest.serverVK.copy(
                         endpoint = rawEndpoint,
                         enabled = true,
-                        hashes = reply.hashes.joinToString(","),
+                        hashes = responseHashes.joinToString(","),
                         deviceId = deviceId,
                         pendingRequest = "",
                         pendingOperation = "",
@@ -1860,7 +1868,7 @@ private fun ShadowServerVkScreen(
                     )
                     profilesStore.saveProfile(latest.copy(serverVK = updated))
                     serverHashResults = emptyMap()
-                    if (reply.hashes.size == replyLimit) {
+                    if (responseHashes.size == replyLimit) {
                         "Набор из ${replyLimit} хешей ${if (operation == "replace") "обновлён" else "готов"}. Он будет использован при следующем подключении."
                     } else {
                         "Сохранено ${reply.hashes.size} из $replyLimit. Нажмите «Дополнить до $replyLimit хешей»."

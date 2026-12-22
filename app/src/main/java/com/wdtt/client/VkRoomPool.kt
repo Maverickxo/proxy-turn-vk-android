@@ -44,6 +44,19 @@ object VkRoomPool {
         (allowEmpty || hashes.isNotEmpty()) && hashes.size <= max &&
             hashes.distinct().size == hashes.size && hashes.all(hashPattern::matches)
 
+    /**
+     * Reconcile a partial broker response with the locally retained pool.
+     * Existing room order is stable, new server rooms are appended, and the
+     * negotiated cap is enforced without silently accepting malformed data.
+     */
+    fun merge(existing: List<String>, incoming: List<String>, limit: Int): List<String> {
+        require(limit in LEGACY_MAX..MAX) { "invalid VK room limit" }
+        require(isValid(existing, limit) && isValid(incoming, MAX)) { "invalid VK room pool" }
+        return (existing + incoming).distinct().take(limit).also {
+            require(isValid(it, limit)) { "invalid merged VK room pool" }
+        }
+    }
+
     /** Missing/invalid advertisements are treated as the old four-room lane. */
     fun effectiveLimit(advertised: Int): Int =
         if (advertised in (LEGACY_MAX + 1)..MAX) advertised else LEGACY_MAX

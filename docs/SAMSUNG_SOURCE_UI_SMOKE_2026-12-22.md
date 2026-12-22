@@ -32,6 +32,11 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
    The foreground VPN notification disappeared, Android returned to a non-VPN network, and
    relaunching the app showed `Не подключено`. This confirms stale-session cleanup after a
    process death.
+10. Opened the Android WorkSpace source editor and pressed **Создать звонок WorkSpace**.
+    The live UI call returned a new canonical `https://calls.myteam.mail.ru/join/...` link and
+    displayed `Ссылка звонка создана. Нажмите сохранение.`. After **Сохранить и выбрать
+    WorkSpace**, the source screen reported `Ссылка звонка сохранена`; the newly saved link
+    connected successfully and the home screen again showed `VPN подключён / VK WorkSpace`.
 
 ## Result
 

@@ -31,7 +31,19 @@ if command -v adb >/dev/null 2>&1 && adb -s "$DEVICE_SERIAL" get-state >/dev/nul
   printf '%s\n' "$INSTALLED" | grep -q "versionCode=$EXPECTED_CODE"
   printf '%s\n' "$INSTALLED" | grep -q "versionName=$EXPECTED_VERSION"
   printf '%s\n' "$INSTALLED" | grep -q 'firstInstallTime='
-  echo "DEVICE=$DEVICE_SERIAL installed version matches"
+  INSTALLED_APK_PATH="$(printf '%s\n' "$INSTALLED" | sed -n 's#^\s*codePath=\([^ ]*\).*#\1#p' | head -n1)"
+  if [[ -z "$INSTALLED_APK_PATH" ]]; then
+    INSTALLED_APK_PATH="$(adb -s "$DEVICE_SERIAL" shell pm path "$EXPECTED_PACKAGE" | sed -n 's/^package://p' | head -n1 | tr -d '\r')"
+  fi
+  [[ -n "$INSTALLED_APK_PATH" ]] || { echo "Unable to locate installed base.apk" >&2; exit 1; }
+  INSTALLED_COPY="${TMPDIR:-/tmp}/shadowlink-installed-${DEVICE_SERIAL}.apk"
+  adb -s "$DEVICE_SERIAL" pull -q "$INSTALLED_APK_PATH" "$INSTALLED_COPY"
+  INSTALLED_SHA256="$(shasum -a 256 "$INSTALLED_COPY" | awk '{print $1}')"
+  [[ "$INSTALLED_SHA256" == "$SHA256" ]] || {
+    echo "Installed APK SHA-256 differs: $INSTALLED_SHA256 != $SHA256" >&2
+    exit 1
+  }
+  echo "DEVICE=$DEVICE_SERIAL installed version and SHA-256 match"
 else
   echo "DEVICE=$DEVICE_SERIAL unavailable (artifact checks passed)"
 fi

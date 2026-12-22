@@ -2002,7 +2002,7 @@ private fun ShadowServerVkScreen(
                     hashes.isNotEmpty() -> "Дополнить до $poolLimit хешей"
                     else -> "Создать мои хеши"
                 },
-                enabled = !busy,
+                enabled = !busy && serverPolicyAllowed,
                 onClick = {
                     when {
                         hashes.size == poolLimit -> confirmReplace = true
@@ -2030,20 +2030,20 @@ private fun ShadowServerVkScreen(
             }
             androidx.compose.material3.OutlinedButton(
                 onClick = { runOperation("turn") },
-                enabled = !busy && hashes.isNotEmpty(),
+                enabled = !busy && serverPolicyAllowed && hashes.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
             ) { Text(if (checkingServerHashes) "Проверяем…" else "Проверить все ${hashes.size} из $poolLimit") }
             if (hasPending) {
                 androidx.compose.material3.OutlinedButton(
                     onClick = { runOperation(saved.pendingOperation.ifBlank { "create" }, retry = true) },
-                    enabled = !busy,
+                    enabled = !busy && serverPolicyAllowed,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) { Text("Проверить предыдущую операцию") }
                 androidx.compose.material3.TextButton(
                     onClick = { confirmNewAttempt = true },
-                    enabled = !busy,
+                    enabled = !busy && serverPolicyAllowed,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Разрешить новую попытку") }
             }

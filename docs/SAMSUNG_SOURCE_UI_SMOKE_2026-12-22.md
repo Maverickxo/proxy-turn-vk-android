@@ -22,6 +22,13 @@ Build: `1.6.4-shadowlink.46` (`versionCode=100`)
    notification title was `VPN подключён`. The session accumulated traffic (`0.03 МБ` received,
    `0.02 МБ` sent in the captured interval).
 7. Stopped the tunnel. The home screen returned to `Не подключено` / `Подключить`.
+8. Installed the same APK over the existing installation with `adb install -r`. The
+   `firstInstallTime` stayed `2026-11-29 13:14:21`, version remained build 100, and the
+   saved `Samsund` profile was still present after relaunch.
+9. Started WorkSpace again and force-stopped the application while the tunnel was active.
+   The foreground VPN notification disappeared, Android returned to a non-VPN network, and
+   relaunching the app showed `Не подключено`. This confirms stale-session cleanup after a
+   process death.
 
 ## Result
 

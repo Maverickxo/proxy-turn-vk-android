@@ -2,9 +2,9 @@
 
 Device: Samsung SM-S928B, serial `RFCX716P5JY`  
 Package: `net.shadowlink.client`  
-Build: `1.6.4-shadowlink.46` (`versionCode=100`)
+Build: `1.6.4-shadowlink.47` (`versionCode=100`)
 
-Release APK SHA-256 after the final rebuild: `65ab96f9c5b1009fafbc23163fa1fae4929c3ff467c16539623c4ee6e169d4d1`.
+Release APK SHA-256 after the final rebuild: `87b4077f50aa376a24e6ca3930545d6fd1c817f9879f8ee461658023b7c65c41`.
 The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
 
 ## Checks performed
@@ -26,7 +26,7 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
    `0.02 МБ` sent in the captured interval).
 7. Stopped the tunnel. The home screen returned to `Не подключено` / `Подключить`.
 8. Installed the same APK over the existing installation with `adb install -r`. The
-   `firstInstallTime` stayed `2026-11-29 13:14:21`, version remained build 100, and the
+   `firstInstallTime` stayed `2026-11-29 13:14:21`, version remained build 101, and the
    saved `Samsund` profile was still present after relaunch.
 9. Started WorkSpace again and force-stopped the application while the tunnel was active.
    The foreground VPN notification disappeared, Android returned to a non-VPN network, and

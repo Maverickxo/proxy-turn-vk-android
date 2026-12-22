@@ -1,9 +1,9 @@
 # iOS ↔ Android qWDTT gap matrix
 
-Baseline: Android current release (`1.6.4-shadowlink.46`, versionCode 100), iOS `8778f45`.
+Baseline: Android current release (`1.6.4-shadowlink.47`, versionCode 101), iOS `8778f45`.
 Evidence is based on the recorded iOS parity contract, Android source inspection, and the Samsung smoke runs recorded in the current task. The referenced iOS source checkout is not present in this workspace, so iOS file names below describe the contract areas rather than files directly re-read here.
 
-Latest Samsung smoke (device `RFCX716P5JY`, package `net.shadowlink.client`, build 100):
+Latest Samsung smoke (device `RFCX716P5JY`, package `net.shadowlink.client`, build 101):
 the source screen displayed all three sources. The managed profile resolved to
 `VK WorkSpace`; VK server correctly reported that it was not usable because the
 administrator selected another source. WorkSpace connected and the home screen showed

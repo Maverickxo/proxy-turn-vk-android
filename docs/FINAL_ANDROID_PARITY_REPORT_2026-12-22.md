@@ -1,6 +1,6 @@
 # Android qWDTT parity audit — 2026-12-22
 
-Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-shadowlink.46` (versionCode 100), iOS reference `8778f45`.
+Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-shadowlink.47` (versionCode 101), iOS reference `8778f45`.
 
 ## Implemented and verified
 
@@ -27,12 +27,12 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 - `./gradlew :app:assembleRelease` — PASS.
 - `tools/verify_android_release.sh` — PASS, including installed APK checksum.
 - APK v2 signature verification — PASS.
-- Samsung package/version: `net.shadowlink.client`, `1.6.4-shadowlink.46`, build 100 — PASS.
+- Samsung package/version: `net.shadowlink.client`, `1.6.4-shadowlink.47`, build 101 — PASS.
 
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `65ab96f9c5b1009fafbc23163fa1fae4929c3ff467c16539623c4ee6e169d4d1`
+- SHA-256: `87b4077f50aa376a24e6ca3930545d6fd1c817f9879f8ee461658023b7c65c41`
 - `apksigner verify --verbose`: v2 `true`; signer `Android Debug`, certificate SHA-256 `6c86d08ad68205fd10f1412ad5bf0f2a93879fd6fe12ebe4244560ff1677db41`.
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 

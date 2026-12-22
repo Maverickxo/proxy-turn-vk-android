@@ -4,8 +4,8 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APK="${1:-$PROJECT_ROOT/app/build/outputs/apk/release/app-arm64-v8a-release.apk}"
 EXPECTED_PACKAGE="${EXPECTED_PACKAGE:-net.shadowlink.client}"
-EXPECTED_VERSION="${EXPECTED_VERSION:-1.6.4-shadowlink.46}"
-EXPECTED_CODE="${EXPECTED_CODE:-100}"
+EXPECTED_VERSION="${EXPECTED_VERSION:-1.6.4-shadowlink.47}"
+EXPECTED_CODE="${EXPECTED_CODE:-101}"
 DEVICE_SERIAL="${DEVICE_SERIAL:-RFCX716P5JY}"
 
 [[ -f "$APK" ]] || { echo "APK not found: $APK" >&2; exit 2; }

@@ -169,6 +169,9 @@ class GuestAdminClient(context: Context) {
             if (array != null) for (index in 0 until array.length()) array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
         }.joinToString(",")
         val vkSource = VKHashSource.fromStored(data.optString("vkSource"))
+        if (vkSource == VKHashSource.WORKSPACE) {
+            require(hashes.isBlank()) { "WorkSpace приглашение не должно содержать VK-хеши" }
+        }
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = data.optString("name", "Гостевой доступ"),

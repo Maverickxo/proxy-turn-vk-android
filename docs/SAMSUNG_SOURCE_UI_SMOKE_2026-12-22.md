@@ -48,6 +48,7 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
     **Сохранить и выбрать WorkSpace** changed the next source back to `VK WorkSpace`.
 
 13. On the final APK, with the profile still assigned Personal VK, the VK Server screen showed the administrator restriction and the pool operation button was disabled (`enabled=false` in Samsung UI dump); no server operation was sent.
+14. Reopened the final APK after that check, started the saved WorkSpace profile, and observed `VPN подключён / VK WorkSpace` plus Android `CONNECTED` for `net.shadowlink.client`. Tapping **Отключить** returned the home screen to `Не подключено / Подключить` and Android reported `DISCONNECTED`.
 
 ## Result
 

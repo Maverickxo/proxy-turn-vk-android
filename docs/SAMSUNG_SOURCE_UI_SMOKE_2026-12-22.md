@@ -4,7 +4,7 @@ Device: Samsung SM-S928B, serial `RFCX716P5JY`
 Package: `net.shadowlink.client`  
 Build: `1.6.4-shadowlink.46` (`versionCode=100`)
 
-Release APK SHA-256 after the final rebuild: `3c16c461b79153f35638adc766ea691f9f240061f0e312d1fe8f3691b09b4701`.
+Release APK SHA-256 after the final rebuild: `8211d80596047213595f7b4f0b82853cc6f7ca1d784a36eebd36d809401a0df3`.
 The verifier pulled the installed `base.apk` from Samsung and matched this checksum.
 
 ## Checks performed
@@ -46,6 +46,8 @@ The verifier pulled the installed `base.apk` from Samsung and matched this check
 12. With the same managed profile, **Использовать личный VK** changed the next source to
     `Личный VK`. Returning to the source screen kept the WorkSpace editor available, and
     **Сохранить и выбрать WorkSpace** changed the next source back to `VK WorkSpace`.
+
+13. On the final APK, with the profile still assigned Personal VK, the VK Server screen showed the administrator restriction and the pool operation button was disabled (`enabled=false` in Samsung UI dump); no server operation was sent.
 
 ## Result
 

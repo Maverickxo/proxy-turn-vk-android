@@ -32,7 +32,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 ## Final artifact
 
 - APK: [app-arm64-v8a-release.apk](../app/build/outputs/apk/release/app-arm64-v8a-release.apk)
-- SHA-256: `3c16c461b79153f35638adc766ea691f9f240061f0e312d1fe8f3691b09b4701`
+- SHA-256: `8211d80596047213595f7b4f0b82853cc6f7ca1d784a36eebd36d809401a0df3`
 - Device: Samsung SM-S928B, serial `RFCX716P5JY`.
 
 ## Objective limits

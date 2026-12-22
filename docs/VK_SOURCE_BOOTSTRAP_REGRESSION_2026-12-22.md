@@ -23,7 +23,9 @@ Regression-тесты:
 - `adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk` — PASS.
 - `tools/verify_android_release.sh` — PASS на Samsung `RFCX716P5JY`.
 - APK: `1.6.4-shadowlink.46`, versionCode `100`.
-- SHA-256: `3c16c461b79153f35638adc766ea691f9f240061f0e312d1fe8f3691b09b4701`.
+- SHA-256: `8211d80596047213595f7b4f0b82853cc6f7ca1d784a36eebd36d809401a0df3`.
+
+На финальном APK Samsung smoke подтвердил это в UI: при назначенном Personal VK экран VK сервера показывает ограничение администратора, а кнопка операции server pool отключена.
 
 Ограничение: нет отдельного живого admin-профиля с назначенным VK Server и намеренно отключенным VPS, поэтому device-side server-bootstrap через реальный отказ endpoint не запускался; его fallback и source-aware gate покрыты кодом и unit-тестами.
 

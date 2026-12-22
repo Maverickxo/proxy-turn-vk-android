@@ -22,6 +22,7 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 - `./gradlew :app:testDebugUnitTest` — PASS.
 - `go test ./...` in `shadow_core` — PASS.
 - `go test ./...` in `go_client` — PASS.
+- `go test ./...` in root module on macOS — cannot execute Linux TUN server test binary; `GOOS=linux GOARCH=amd64 go test -c ./server` — PASS.
 - `./gradlew :app:assembleRelease` — PASS.
 - `tools/verify_android_release.sh` — PASS, including installed APK checksum.
 - APK v2 signature verification — PASS.

@@ -39,6 +39,6 @@ Baseline: current Android branch `codex/vk-session-renewal-668`, Android `1.6.4-
 
 - The APK is signed with the local development certificate because no approved production keystore is present. Production-signing acceptance cannot be claimed.
 - The live VPS update is confirmed from `/var/lib/qwdtt-provision/{release,update-journal,upgrade-result}.json` and a read-only before/after SQLite comparison. A second clean 0.1.24 fixture was not created because the production VPS was already updated and must not be rolled back just to repeat the migration.
-- The Samsung profile was switched WorkSpace → Personal VK → WorkSpace. A server-assigned profile was not available for the final live VK Server selection, so that branch remains covered by policy/unit tests and UI gating.
+- The Samsung profile was switched WorkSpace → Personal VK → WorkSpace. A read-only broker smoke for the same device returned `config vkSource=personal` and `status` with four retained hashes, confirming why live VK Server selection is unavailable on this profile. The server-assigned branch remains covered by policy/unit tests and UI gating; no production `create`/`replace` mutation was sent.
 
 These are evidence limits, not hidden failures in the implemented code paths.

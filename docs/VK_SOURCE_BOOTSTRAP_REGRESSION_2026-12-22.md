@@ -27,6 +27,10 @@ Regression-тесты:
 
 На финальном APK Samsung smoke подтвердил это в UI: при назначенном Personal VK экран VK сервера показывает ограничение администратора, а кнопка операции server pool отключена.
 
+Read-only broker smoke against the same VPS and Samsung device payload returned `config: ok,
+vkSource=personal, roomPoolLimit=4` and `status: ok, 4 hashes`. This confirms the production
+policy state is Personal VK; no `create`/`replace` mutation was sent to production.
+
 Ограничение: нет отдельного живого admin-профиля с назначенным VK Server и намеренно отключенным VPS, поэтому device-side server-bootstrap через реальный отказ endpoint не запускался; его fallback и source-aware gate покрыты кодом и unit-тестами.
 
 Дополнительно закрыта UI-политика server source: экран VK сервера больше не отправляет create/replace/turn операции, если сервер не назначен администратором. Это покрыто `ServerVkUiPolicyTest`; назначенный server остаётся доступен даже при временном выборе Personal VK или WorkSpace.

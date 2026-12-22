@@ -62,7 +62,9 @@ data class DeviceEnrollmentLink(
             require(source in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED, VKHashSource.WORKSPACE))
             require(hashes.size <= 4 && hashes.all(hashPattern::matches))
             require(source != VKHashSource.PROVIDED || hashes.isNotEmpty())
-            require(source != VKHashSource.WORKSPACE || value("workspaceCallLink").ifBlank { value("callLink") }.isNotBlank())
+            val rawWorkspaceLink = value("workspaceCallLink").ifBlank { value("callLink") }
+            require(source != VKHashSource.WORKSPACE ||
+                (hashes.isEmpty() && WorkspaceCallLink.validated(rawWorkspaceLink) != null))
             require(key.size == 32)
             DeviceEnrollmentLink(
                 name = value("name").ifBlank { "Shadow Link" }.take(100),
@@ -71,7 +73,9 @@ data class DeviceEnrollmentLink(
                 rawMode = value("mode").equals("raw", true),
                 rawPort = (value("rawPort").toIntOrNull() ?: 56003).coerceIn(1, 65535),
                 vkSource = source,
-                workspaceCallLink = value("workspaceCallLink").ifBlank { value("callLink") },
+                workspaceCallLink = if (source == VKHashSource.WORKSPACE) {
+                    WorkspaceCallLink.validated(rawWorkspaceLink)!!
+                } else rawWorkspaceLink,
                 hashes = hashes,
                 brokerUrl = broker,
                 invitationId = invitation,
@@ -573,6 +577,13 @@ internal object DeviceEnrollmentClient {
         if (source == VKHashSource.SERVER && (serverHashes.isEmpty() || serverHashes.size > poolLimit)) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
+        val workspaceLink = if (source == VKHashSource.WORKSPACE) {
+            if (link.hashes.isNotEmpty() || link.workspaceCallLink.isBlank()) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+            }
+            WorkspaceCallLink.validated(link.workspaceCallLink)
+                ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        } else link.workspaceCallLink
         return ConnectionProfile(
             id = existing?.id ?: UUID.randomUUID().toString(), name = link.name, peer = link.peer,
             vkHashes = hashes.joinToString(","), workersPerHash = link.workers,
@@ -582,7 +593,7 @@ internal object DeviceEnrollmentClient {
             invitationId = link.invitationId, guestStatsToken = link.statsToken,
             vkAuthorizationMode = if (source == VKHashSource.CATALOG || source == VKHashSource.PERSONAL) VKAuthorizationMode.AUTHORIZED else VKAuthorizationMode.AUTOMATIC,
             vkHashSource = source, personalVkHashes = bundle.personalHashes.joinToString(","),
-            workspaceCallLink = link.workspaceCallLink,
+            workspaceCallLink = workspaceLink,
             serverVK = ServerVKSettings(
                 endpoint = link.brokerUrl, enabled = source == VKHashSource.SERVER && serverHashes.isNotEmpty(),
                 hashes = serverHashes.joinToString(","), deviceId = deviceId,

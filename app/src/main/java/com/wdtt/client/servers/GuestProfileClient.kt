@@ -94,7 +94,12 @@ object GuestProfileClient {
         }.joinToString(",")
         val source = VKHashSource.fromStored(reply.optString("vkSource"))
         val serverVkUrl = reply.optString("serverVKURL").trim()
-        val workspaceCallLink = reply.optString("workspaceCallLink", reply.optString("callLink")).trim()
+        val rawWorkspaceCallLink = reply.optString("workspaceCallLink", reply.optString("callLink")).trim()
+        val workspaceCallLink = if (source == VKHashSource.WORKSPACE) {
+            require(hashes.isBlank()) { "WorkSpace не должен содержать VK-хеши" }
+            WorkspaceCallLink.validated(rawWorkspaceCallLink)
+                ?: throw IllegalArgumentException("Сервер прислал недействительную ссылку WorkSpace")
+        } else rawWorkspaceCallLink
         if (serverVkUrl.isNotEmpty()) require(ServerVKClient.endpoint(serverVkUrl) != null) {
             "Сервер прислал неверный адрес VK"
         }

@@ -194,7 +194,14 @@ object SubscriptionImport {
         val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
         val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
         val serverVkUrl = jsonObj.optString("serverVKURL").trim()
-        val workspaceCallLink = jsonObj.optString("workspaceCallLink", jsonObj.optString("callLink")).trim()
+        val rawWorkspaceCallLink = jsonObj.optString("workspaceCallLink", jsonObj.optString("callLink")).trim()
+        val workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
+            // Match iOS import semantics: WorkSpace is a standalone source,
+            // so malformed links and mixed VK room hashes must be rejected at
+            // the boundary instead of being persisted for a later failure.
+            if (hashes.isNotBlank()) return null
+            WorkspaceCallLink.validated(rawWorkspaceCallLink) ?: return null
+        } else rawWorkspaceCallLink
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = name,
@@ -258,7 +265,11 @@ object SubscriptionImport {
             val pass = passKey?.let { qwdttPassword(trimmed, it) }.orEmpty()
             val vkSource = VKHashSource.fromStored(queryValue(trimmed, "vkSource"))
         val serverVkUrl = queryValue(trimmed, "serverVKURL").orEmpty().trim()
-        val workspaceCallLink = (queryValue(trimmed, "workspaceCallLink") ?: queryValue(trimmed, "callLink")).orEmpty().trim()
+        val rawWorkspaceCallLink = (queryValue(trimmed, "workspaceCallLink") ?: queryValue(trimmed, "callLink")).orEmpty().trim()
+        val workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
+                if (hashes.isNotBlank()) return null
+                WorkspaceCallLink.validated(rawWorkspaceCallLink) ?: return null
+            } else rawWorkspaceCallLink
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,

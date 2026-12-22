@@ -20,11 +20,11 @@ func TestDisconnectCredentialDeviceConnectionsClosesActiveSession(t *testing.T) 
 	defer clientConn.Close()
 
 	cleanup := trackCredentialConnection("trx-password", "trx-device", serverConn)
-	disconnectCredentialDeviceConnections("trx-password", "trx-device")
-
 	if err := clientConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
 	}
+	disconnectCredentialDeviceConnections("trx-password", "trx-device")
+
 	var b [1]byte
 	if _, err := clientConn.Read(b[:]); err == nil {
 		t.Fatal("revoked session remained readable after disconnect")
@@ -48,19 +48,19 @@ func TestDisconnectCredentialDeviceConnectionsKeepsOtherDevice(t *testing.T) {
 	defer cleanupA()
 	defer cleanupB()
 
-	disconnectCredentialDeviceConnections("shared-password", "trx-device")
-
 	if err := clientA.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("set revoked read deadline: %v", err)
 	}
+	if err := clientB.SetReadDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+		t.Fatalf("set other-device read deadline: %v", err)
+	}
+	disconnectCredentialDeviceConnections("shared-password", "trx-device")
+
 	var b [1]byte
 	if _, err := clientA.Read(b[:]); err == nil {
 		t.Fatal("revoked device session remained open")
 	}
 
-	if err := clientB.SetReadDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
-		t.Fatalf("set other-device read deadline: %v", err)
-	}
 	if _, err := clientB.Read(b[:]); err == nil {
 		t.Fatal("unexpected data on unaffected session")
 	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {

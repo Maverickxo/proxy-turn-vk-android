@@ -556,7 +556,11 @@ fun ShadowLinkConnections(
                         checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                         rtt != null -> Text("Установление соединения: $rtt мс", color = latencyColor(rtt), style = MaterialTheme.typography.labelSmall)
                         failed -> Text(state?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                        state?.finishedAtMs != null -> Text("Проверка завершена без ответа", color = shadowWarningColor(), style = MaterialTheme.typography.labelSmall)
+                        (state?.finishedAtMs ?: 0L) > 0L -> Text(
+                            state?.verdict?.title ?: "Проверка завершена",
+                            color = shadowWarningColor(),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
                 Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))

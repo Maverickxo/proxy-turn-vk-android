@@ -25,6 +25,27 @@ object ProfileDiagnostics {
 
     private const val TIMEOUT_MS = 60_000L
 
+    /** Converts a native process that emitted no DIAG verdict into an actionable UI verdict. */
+    internal fun nativeFailureVerdict(exitCode: Int?, timedOut: Boolean, output: String?): DiagVerdict {
+        val detail = output?.trim()?.takeIf { it.isNotBlank() }?.takeLast(240)
+        val text = when {
+            timedOut -> "Native-проверка не завершилась за отведённое время. Проверьте сеть и повторите попытку."
+            detail != null -> "Native-проверка завершилась без результата (код ${exitCode ?: "неизвестен"}): $detail"
+            else -> "Native-проверка завершилась без результата (код ${exitCode ?: "неизвестен"}). Проверьте установленные компоненты и повторите попытку."
+        }
+        return DiagVerdict(
+            code = if (timedOut) "native_timeout" else "native_no_output",
+            severity = DiagSeverity.ERROR,
+            title = if (timedOut) "Проверка не завершилась" else "Диагностика не вернула результат",
+            text = text,
+            actions = listOf("reconnect"),
+            facts = buildMap {
+                put("exit_code", exitCode?.toString() ?: "unknown")
+                detail?.let { put("native_output", it) }
+            },
+        )
+    }
+
     fun isRunning(profileId: String): Boolean =
         states[profileId]?.let { it.running || it.requested } == true
 
@@ -35,6 +56,38 @@ object ProfileDiagnostics {
     suspend fun run(context: Context, profile: ConnectionProfile, hashes: String): Long {
         val id = profile.id
         withContext(Dispatchers.Main) { states[id] = DiagnosticsState(requested = true) }
+        if (profile.vkHashSource == VKHashSource.WORKSPACE) {
+            val link = WorkspaceCallLink.validated(profile.workspaceCallLink)
+            val now = System.currentTimeMillis()
+            withContext(Dispatchers.Main) {
+                states[id] = DiagnosticsState(
+                    runId = now,
+                    trigger = "manual",
+                    startedAtMs = now,
+                    finishedAtMs = now,
+                    verdict = if (link != null) {
+                        DiagVerdict(
+                            code = "workspace_link_valid",
+                            severity = DiagSeverity.OK,
+                            title = "Ссылка VK WorkSpace валидна",
+                            text = "Проверен источник VK WorkSpace и canonical call link. Серверная health-проверка для этого источника не требуется.",
+                            actions = emptyList(),
+                            facts = mapOf("source" to "workspace", "call_link" to link),
+                        )
+                    } else {
+                        DiagVerdict(
+                            code = "workspace_link_invalid",
+                            severity = DiagSeverity.ERROR,
+                            title = "Ссылка VK WorkSpace недействительна",
+                            text = "Укажите ссылку вида https://${WorkspaceCallLink.HOST}/join/<код>.",
+                            actions = emptyList(),
+                            facts = mapOf("source" to "workspace"),
+                        )
+                    },
+                )
+            }
+            return -1L
+        }
         if (profile.vkHashSource == VKHashSource.SERVER) {
             finishWithError(
                 id,
@@ -61,17 +114,26 @@ object ProfileDiagnostics {
                 return@withContext -1L
             }
             try {
+                val nativeOutput = ArrayList<String>(8)
+                var killedByTimeout = false
                 coroutineScope {
                     // Чтение потока блокирующее и таймаутом не прерывается —
                     // по таймауту убиваем процесс, и чтение закончится само.
                     val killer = launch {
                         delay(TIMEOUT_MS)
+                        killedByTimeout = true
                         process.destroyForcibly()
                     }
                     process.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
                             val trimmed = line.trim()
-                            if (!trimmed.startsWith(ConnectionDiagnostics.LINE_PREFIX)) continue
+                            if (!trimmed.startsWith(ConnectionDiagnostics.LINE_PREFIX)) {
+                                if (trimmed.isNotBlank()) {
+                                    nativeOutput += trimmed.takeLast(240)
+                                    if (nativeOutput.size > 8) nativeOutput.removeAt(0)
+                                }
+                                continue
+                            }
                             withContext(Dispatchers.Main) {
                                 val current = states[id] ?: DiagnosticsState()
                                 ConnectionDiagnostics.apply(current, trimmed)?.let { states[id] = it }
@@ -79,6 +141,15 @@ object ProfileDiagnostics {
                         }
                     }
                     killer.cancel()
+                }
+                val exitCode = runCatching { process.exitValue() }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    val st = states[id] ?: DiagnosticsState()
+                    if (st.verdict == null) {
+                        states[id] = st.copy(
+                            verdict = nativeFailureVerdict(exitCode, killedByTimeout, nativeOutput.lastOrNull()),
+                        )
+                    }
                 }
             } finally {
                 if (process.isAlive) process.destroyForcibly()

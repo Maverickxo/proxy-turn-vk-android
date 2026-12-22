@@ -23,7 +23,7 @@ Regression-тесты:
 - `adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk` — PASS.
 - `tools/verify_android_release.sh` — PASS на Samsung `RFCX716P5JY`.
 - APK: `1.6.4-shadowlink.46`, versionCode `100`.
-- SHA-256: `f5db3673119681ddf20055756c748b9459ca1e2ca47fc8e4a918e99aa200b71d`.
+- SHA-256: `a3e9498b87a9cd91c52670eca6274960cb44838a5d9b98b6e49938f5ebd293e8`.
 
 Ограничение: нет отдельного живого admin-профиля с назначенным VK Server и намеренно отключенным VPS, поэтому device-side server-bootstrap через реальный отказ endpoint не запускался; его fallback и source-aware gate покрыты кодом и unit-тестами.
 

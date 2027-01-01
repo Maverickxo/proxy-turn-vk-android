@@ -341,7 +341,6 @@ fun ProfilesTab(
     var useGlobalHashesInput by rememberSaveable { mutableStateOf(true) }
     var showGroupManagement by rememberSaveable { mutableStateOf(false) }
     var showAddSubscriptionDialog by rememberSaveable { mutableStateOf(false) }
-    var savingSubscription by remember { mutableStateOf(false) }
     var refreshingSubId by remember { mutableStateOf<String?>(null) }
     val refreshSub = subscriptionRefreshAction(
         profilesStore, { refreshingSubId = it },
@@ -629,32 +628,16 @@ fun ProfilesTab(
 
     if (showAddSubscriptionDialog) {
         AddSubscriptionDialog(
-            saving = savingSubscription,
+            store = profilesStore,
             onDismiss = {
-                if (!savingSubscription) {
-                    showAddSubscriptionDialog = false
-                    onCreateFlowFinished()
-                }
+                showAddSubscriptionDialog = false
+                onCreateFlowFinished()
             },
-            onConfirm = { url ->
-                if (savingSubscription) return@AddSubscriptionDialog
-                savingSubscription = true
-                scope.launch {
-                    val result = profilesStore.addSubscription(url)
-                    savingSubscription = false
-                    result.fold(
-                        onSuccess = {
-                            Toast.makeText(context, "Подписка «${it.name}» добавлена", Toast.LENGTH_SHORT).show()
-                            selectedFilterGroup = it.groupId.ifBlank { selectedFilterGroup }
-                            showAddSubscriptionDialog = false
-                            onCreateFlowFinished()
-                        },
-                        onFailure = { e ->
-                            Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    )
-                }
-            }
+            onSaved = { sub ->
+                selectedFilterGroup = sub.groupId.ifBlank { selectedFilterGroup }
+                showAddSubscriptionDialog = false
+                onCreateFlowFinished()
+            },
         )
     }
 

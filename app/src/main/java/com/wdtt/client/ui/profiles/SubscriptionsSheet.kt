@@ -120,23 +120,65 @@ private fun formatSyncTime(ts: Long): String {
 }
 
 @Composable
-fun AddSubscriptionDialog(
-    saving: Boolean,
+internal fun AddSubscriptionDialog(
+    store: ProfilesStore,
     onDismiss: () -> Unit,
-    onConfirm: (url: String) -> Unit,
-    errorMessage: String? = null,
+    onSaved: (ProfileSubscription) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var urlInput by rememberSaveable { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<SubscriptionAddressChange?>(null) }
+
+    fun submit(approval: SubscriptionAddressChange? = null) {
+        if (saving) return
+        saving = true
+        errorMessage = null
+        scope.launch {
+            try {
+                store.addSubscription(urlInput, approval).fold(
+                    onSuccess = { result ->
+                        val message = if (result.updated) "Подписка уже добавлена и обновлена"
+                            else "Подписка «${result.subscription.name}» добавлена"
+                        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                        onSaved(result.subscription)
+                    },
+                    onFailure = { failure ->
+                        if (failure is SubscriptionAddressChange) pending = failure
+                        else errorMessage = failure.message ?: "Не удалось добавить подписку"
+                    },
+                )
+            } finally {
+                saving = false
+            }
+        }
+    }
 
     SLFullScreenSheet(title = "Новая подписка", onDismiss = { if (!saving) onDismiss() }) {
         SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 2.dp)) {
-            SLLabeledField("Адрес подписки", urlInput, { urlInput = it }, placeholder = "https://example.com/sub.json", enabled = !saving)
+            SLLabeledField("Адрес подписки", urlInput, { urlInput = it; errorMessage = null }, placeholder = "https://example.com/sub.json", enabled = !saving)
         }
         Text("Вставьте ссылку — название и профили загрузятся автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
         errorMessage?.takeIf { it.isNotBlank() }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
         }
-        SLPrimaryButton(if (saving) "Загрузка…" else "Добавить", onClick = { onConfirm(urlInput) }, enabled = !saving && urlInput.isNotBlank())
+        SLPrimaryButton(if (saving) "Загрузка…" else "Добавить", onClick = { submit() }, enabled = !saving && urlInput.isNotBlank())
+    }
+    pending?.let { change ->
+        SLConfirmationDialog(
+            title = "Изменился адрес сервера",
+            message = change.details,
+            confirmTitle = "Обновить",
+            onDismiss = { pending = null },
+            onConfirm = {
+                if (pending === change) {
+                    pending = null
+                    submit(change)
+                }
+            },
+        )
     }
 }
 
@@ -310,7 +352,6 @@ fun ShadowSubscriptionsScreen(
     val scope = rememberCoroutineScope()
     var selectedId by rememberSaveable(initialSubscriptionId) { mutableStateOf(initialSubscriptionId) }
     var showAddForm by rememberSaveable { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
     var refreshingId by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<ProfileSubscription?>(null) }
     var error by remember(selectedId, showAddForm) { mutableStateOf<String?>(null) }
@@ -446,24 +487,11 @@ fun ShadowSubscriptionsScreen(
 
     if (showAddForm) {
         AddSubscriptionDialog(
-            saving = adding,
-            onDismiss = { if (!adding) showAddForm = false },
-            errorMessage = error,
-            onConfirm = { url ->
-                if (adding) return@AddSubscriptionDialog
-                adding = true
-                error = null
-                scope.launch {
-                    profilesStore.addSubscription(url).fold(
-                        onSuccess = { sub ->
-                            showAddForm = false
-                            selectedId = sub.id
-                            error = null
-                        },
-                        onFailure = { cause -> error = cause.message ?: "Не удалось добавить подписку" },
-                    )
-                    adding = false
-                }
+            store = profilesStore,
+            onDismiss = { showAddForm = false },
+            onSaved = { sub ->
+                showAddForm = false
+                selectedId = sub.id
             },
         )
     }

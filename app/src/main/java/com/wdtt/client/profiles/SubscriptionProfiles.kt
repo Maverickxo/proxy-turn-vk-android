@@ -1,6 +1,41 @@
 package com.wdtt.client
 
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+internal class SubscriptionAddition(val subscription: ProfileSubscription, val updated: Boolean)
+
+// The two add forms can be backed by different ProfilesStore instances.
+// Reserve only this exact URL while looking it up and committing its result.
+internal object SubscriptionAdder {
+    private val pending = ConcurrentHashMap.newKeySet<String>()
+
+    suspend fun submit(
+        rawUrl: String,
+        approval: SubscriptionAddressChange?,
+        saved: suspend () -> List<ProfileSubscription>,
+        create: suspend (String) -> ProfileSubscription,
+        refresh: suspend (ProfileSubscription) -> ProfileSubscription,
+    ): SubscriptionAddition {
+        val url = rawUrl.trim()
+        require(url.isNotEmpty()) { "Укажите адрес подписки" }
+        check(pending.add(url)) { "Эта подписка уже загружается" }
+        try {
+            val matches = saved().filter { it.url.trim() == url }
+            check(matches.size <= 1) {
+                "Сохранено несколько подписок с этой ссылкой. Выберите нужную в разделе «Подписки» и нажмите «Обновить»."
+            }
+            val existing = matches.singleOrNull()
+            check(approval == null || existing?.groupId == approval.groupId) {
+                "Подписка изменилась или удалена. Повторите попытку."
+            }
+            return if (existing == null) SubscriptionAddition(create(url), updated = false)
+            else SubscriptionAddition(refresh(existing), updated = true)
+        } finally {
+            pending.remove(url)
+        }
+    }
+}
 
 // Only the folder identifies a live subscription. Standalone invitations may
 // have a managedSubId, and detached copies keep their technical restrictions.

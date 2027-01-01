@@ -419,34 +419,18 @@ class ProfilesStore(context: Context) {
         )
     }
 
-    suspend fun addSubscription(url: String): Result<ProfileSubscription> = withContext(Dispatchers.IO) {
-        val trimmedUrl = url.trim()
-        if (trimmedUrl.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Укажите адрес подписки"))
-
+    internal suspend fun addSubscription(
+        url: String,
+        approvedMove: SubscriptionAddressChange? = null,
+    ): Result<SubscriptionAddition> = withContext(Dispatchers.IO) {
         try {
-            val parsed = SubscriptionImport.fetch(trimmedUrl).getOrThrow()
-            val groupName = parsed.subscriptionName?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return@withContext Result.failure(IllegalArgumentException("В подписке не указано название"))
-            val id = UUID.randomUUID().toString()
-            // Subscription identity is its UUID, not its display name. Give each
-            // subscription a distinct group even when labels are identical.
-            val groupId = UUID.randomUUID().toString()
-            val sub = ProfileSubscription(
-                id = id,
-                name = groupName,
-                url = trimmedUrl,
-                description = parsed.description,
-                groupId = groupId,
-                trafficLimitMb = parsed.trafficLimitMb,
-                remoteTrafficUsedMb = parsed.trafficUsedMb,
-                remoteUpdatedAt = parsed.updatedAt,
-                lastSyncAt = System.currentTimeMillis(),
-                lastSyncError = ""
-            )
-            subscriptionMutationMutex.withLock {
-                importSubscriptionProfiles(groupId, groupName, parsed.profiles, subscription = sub)
-            }
-            Result.success(sub)
+            Result.success(SubscriptionAdder.submit(
+                url, approvedMove, saved = { subscriptions.first() },
+                create = { saveRemoteSubscription(it, null).first },
+                refresh = { saveRemoteSubscription(it.url, it, approvedMove = approvedMove).first },
+            ))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -459,13 +443,29 @@ class ProfilesStore(context: Context) {
     ): Result<Int> = withContext(Dispatchers.IO) {
         val sub = getSubscriptionOnce(id) ?: return@withContext Result.failure(IllegalStateException("Подписка не найдена"))
         if (sub.url.isBlank()) return@withContext Result.failure(IllegalStateException("Адрес подписки пуст"))
-
         try {
-            val parsed = SubscriptionImport.fetch(sub.url).getOrThrow()
-            val groupName = parsed.subscriptionName?.trim()?.takeIf { it.isNotEmpty() } ?: sub.name
+            Result.success(saveRemoteSubscription(sub.url, sub, keepLegacyCopies, approvedMove).second)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun saveRemoteSubscription(
+        url: String,
+        existing: ProfileSubscription?,
+        keepLegacyCopies: Boolean = false,
+        approvedMove: SubscriptionAddressChange? = null,
+    ): Pair<ProfileSubscription, Int> {
+        try {
+            val parsed = SubscriptionImport.fetch(url).getOrThrow()
+            val name = parsed.subscriptionName?.trim()?.takeIf(String::isNotEmpty)
+                ?: existing?.name ?: throw IllegalArgumentException("В подписке не указано название")
+            val sub = existing ?: ProfileSubscription(UUID.randomUUID().toString(), name, url)
             val groupId = sub.groupId.ifBlank { UUID.randomUUID().toString() }
             val updated = sub.copy(
-                name = groupName,
+                name = name,
                 description = parsed.description.ifBlank { sub.description },
                 groupId = groupId,
                 trafficLimitMb = parsed.trafficLimitMb,
@@ -475,17 +475,17 @@ class ProfilesStore(context: Context) {
                 lastSyncError = ""
             )
             subscriptionMutationMutex.withLock {
-                importSubscriptionProfiles(groupId, groupName, parsed.profiles, keepLegacyCopies, approvedMove,
-                    subscription = updated, request = sub)
+                importSubscriptionProfiles(groupId, name, parsed.profiles, keepLegacyCopies, approvedMove,
+                    subscription = updated, request = existing)
             }
-            Result.success(parsed.profiles.size)
+            return updated to parsed.profiles.size
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            dataStore.edit { prefs ->
-                recordSubscriptionFailure(prefs, sub, e.message ?: SubscriptionImport.UNAVAILABLE)
+            if (existing != null) dataStore.edit { prefs ->
+                recordSubscriptionFailure(prefs, existing, e.message ?: SubscriptionImport.UNAVAILABLE)
             }
-            Result.failure(e)
+            throw e
         }
     }
 
@@ -774,6 +774,11 @@ class ProfilesStore(context: Context) {
             // The request may have finished after deletion, even in another store instance.
             check(request == null || matchesSubscriptionRequest(prefs, request)) {
                 "Подписка удалена или уже обновлена"
+            }
+            if (subscription != null && request == null) {
+                check(prefs[subscriptionsIdsKey()].orEmpty().split(',').none {
+                    it.isNotBlank() && prefs[subUrlKey(it)]?.trim() == subscription.url
+                }) { "Подписка уже добавлена. Откройте её в разделе «Подписки»." }
             }
             val previousProfiles = prefs[idsKey()].orEmpty().split(',')
                 .filter { it.isNotBlank() && prefs[groupIdKey(it)] == groupId }

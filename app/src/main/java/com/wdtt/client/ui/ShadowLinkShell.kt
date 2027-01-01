@@ -518,6 +518,9 @@ fun ShadowLinkConnections(
         ShadowSubscriptionsScreen(
             subscriptions = subscriptions,
             initialSubscriptionId = profileSubscription?.id,
+            onSubscriptionDeleted = { groupId ->
+                if (focusedGroupId == groupId) focusedGroupId = null
+            },
             settingsStore = settingsStore,
             profilesStore = profilesStore,
             onBack = { showSubscriptions = false },
@@ -772,7 +775,7 @@ private fun ShadowLinkConnectionDetail(
     val manualPorts by settingsStore.manualPortsEnabled.collectAsStateWithLifecycle(initialValue = false)
     val dtlsPort by settingsStore.serverDtlsPort.collectAsStateWithLifecycle(initialValue = 56000)
     var shareProfile by remember { androidx.compose.runtime.mutableStateOf<ConnectionProfile?>(null) }
-    var confirmDelete by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var confirmDelete by remember(profile.id, subscription?.id) { androidx.compose.runtime.mutableStateOf(false) }
     var copyInProgress by remember { androidx.compose.runtime.mutableStateOf(false) }
     var editIdentity by rememberSaveable(profile.id, subscription?.id) { androidx.compose.runtime.mutableStateOf(false) }
     var showAccessSource by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -1045,7 +1048,9 @@ private fun ShadowLinkConnectionDetail(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SLMenuRow(
                     "Удалить подключение",
-                    if (active && (running || connecting)) {
+                    if (subscription != null) {
+                        "Подключением управляет подписка. Удалить можно только подписку целиком."
+                    } else if (active && (running || connecting)) {
                         "Сначала отключите работающий VPN"
                     } else if (isManagedByThisApp) {
                         "Сам VPS и его настройка останутся без изменений"
@@ -1055,7 +1060,7 @@ private fun ShadowLinkConnectionDetail(
                     Icons.Outlined.Delete,
                     tint = MaterialTheme.colorScheme.error,
                     showChevron = false,
-                    onClick = if (active && (running || connecting)) null else ({ confirmDelete = true }),
+                    onClick = if (subscription != null || (active && (running || connecting))) null else ({ confirmDelete = true }),
                 )
             }
             Spacer(Modifier.height(24.dp))
@@ -1069,7 +1074,7 @@ private fun ShadowLinkConnectionDetail(
             onDismissRequest = { shareProfile = null },
         )
     }
-    if (confirmDelete) {
+    if (confirmDelete && subscription == null) {
         SLConfirmationDialog(
             title = "Удалить подключение?",
             message = if (isManagedByThisApp) {
@@ -1082,7 +1087,10 @@ private fun ShadowLinkConnectionDetail(
             onDismiss = { confirmDelete = false },
             onConfirm = {
                 confirmDelete = false
-                scope.launch { profilesStore.deleteProfile(profile.id); onBack() }
+                scope.launch {
+                    if (profilesStore.deleteProfile(profile.id)) onBack()
+                    else Toast.makeText(context, "Подключением управляет подписка", Toast.LENGTH_LONG).show()
+                }
             },
         )
     }

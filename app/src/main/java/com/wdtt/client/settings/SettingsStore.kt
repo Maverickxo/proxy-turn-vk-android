@@ -677,6 +677,15 @@ class SettingsStore(context: Context) {
         dataStore.edit { it[VPN_CARD_STATS] = enabled }
     }
 
+    internal suspend fun clearSelectionIfRemoved(removedIds: Set<String>) {
+        dataStore.edit { prefs ->
+            if (prefs[CURRENT_PROFILE_ID] in removedIds) {
+                prefs.remove(CURRENT_PROFILE_ID)
+                prefs.remove(CURRENT_PROFILE_NAME)
+            }
+        }
+    }
+
     suspend fun saveCurrentProfile(id: String, name: String) {
         dataStore.edit { prefs ->
             prefs[CURRENT_PROFILE_ID] = id

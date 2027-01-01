@@ -30,6 +30,7 @@ fun GroupManagementDialog(
     onExportGroup: (ProfileGroup) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
     var editGroup by remember { mutableStateOf<ProfileGroup?>(null) }
     var deleteGroup by remember { mutableStateOf<ProfileGroup?>(null) }
@@ -131,7 +132,9 @@ fun GroupManagementDialog(
             onDismiss = { deleteGroup = null },
             onConfirm = {
                         scope.launch {
-                            profilesStore.deleteGroup(target.id)
+                            if (!profilesStore.deleteGroup(target.id)) {
+                                android.widget.Toast.makeText(context, SUBSCRIPTION_VPN_BUSY, android.widget.Toast.LENGTH_LONG).show()
+                            }
                             deleteGroup = null
                         }
             },

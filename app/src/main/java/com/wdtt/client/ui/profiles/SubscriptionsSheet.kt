@@ -140,6 +140,8 @@ fun AddSubscriptionDialog(
     }
 }
 
+internal const val SUBSCRIPTION_VPN_BUSY = "Сначала отключите VPN, затем удалите подписку."
+
 @Composable
 fun DeleteSubscriptionDialog(
     sub: ProfileSubscription,
@@ -148,7 +150,7 @@ fun DeleteSubscriptionDialog(
 ) {
     SLConfirmationDialog(
         title = "Удалить подписку?",
-        message = "«${sub.name}» и папка с профилями будут удалены.",
+        message = "«${sub.name}» и все подключения этой подписки будут удалены с устройства. Сервер и отдельные копии останутся.",
         confirmTitle = "Удалить",
         destructive = true,
         onDismiss = onDismiss,
@@ -295,6 +297,7 @@ fun SubscriptionInfoCard(
 fun ShadowSubscriptionsScreen(
     subscriptions: List<ProfileSubscription>,
     initialSubscriptionId: String?,
+    onSubscriptionDeleted: (String) -> Unit,
     settingsStore: SettingsStore,
     profilesStore: ProfilesStore,
     onBack: () -> Unit,
@@ -472,8 +475,12 @@ fun ShadowSubscriptionsScreen(
             onConfirm = {
                 pendingDelete = null
                 scope.launch {
-                    profilesStore.deleteSubscription(sub.id)
-                    selectedId = null
+                    if (profilesStore.deleteSubscription(sub.id)) {
+                        onSubscriptionDeleted(sub.groupId)
+                        selectedId = null
+                    } else {
+                        error = SUBSCRIPTION_VPN_BUSY
+                    }
                 }
             },
         )

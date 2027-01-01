@@ -351,7 +351,7 @@ fun ProfilesTab(
     var deleteSubTarget by remember { mutableStateOf<ProfileSubscription?>(null) }
     var selectedFilterGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var moveToGroupTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var deleteTarget by rememberSaveable { mutableStateOf<ConnectionProfile?>(null) }
+    var deleteTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeletes by remember { mutableStateOf(setOf<String>()) }
     var scannedProfile by remember { mutableStateOf<ConnectionProfile?>(null) }
     var scannedMultipleProfiles by remember { mutableStateOf<ParsedSubscription?>(null) }
@@ -664,7 +664,11 @@ fun ProfilesTab(
             onDismiss = { deleteSubTarget = null },
             onConfirm = {
                 scope.launch {
-                    profilesStore.deleteSubscription(sub.id)
+                    if (!profilesStore.deleteSubscription(sub.id)) {
+                        deleteSubTarget = null
+                        Toast.makeText(context, SUBSCRIPTION_VPN_BUSY, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
                     if (selectedFilterGroup == sub.groupId) selectedFilterGroup = null
                     deleteSubTarget = null
                     Toast.makeText(context, "Подписка удалена", Toast.LENGTH_SHORT).show()
@@ -707,8 +711,8 @@ fun ProfilesTab(
         )
     }
 
-    if (deleteTarget != null) {
-        val target = deleteTarget!!
+    val target = profiles.firstOrNull { it.id == deleteTarget }
+    if (target != null && target.groupId !in subscriptionGroupIds) {
         SLConfirmationDialog(
             title = "Удалить профиль?",
             message = "Профиль «${target.name}» будет удалён с этого устройства. Это действие нельзя отменить.",
@@ -716,7 +720,11 @@ fun ProfilesTab(
             destructive = true,
             onDismiss = { deleteTarget = null },
             onConfirm = {
-                scope.launch { profilesStore.deleteProfile(target.id) }
+                scope.launch {
+                    if (!profilesStore.deleteProfile(target.id)) {
+                        Toast.makeText(context, "Подключением управляет подписка", Toast.LENGTH_LONG).show()
+                    }
+                }
                 deleteTarget = null
             },
         )
@@ -1285,10 +1293,11 @@ fun ProfilesTab(
                     } else effectiveHashes.isBlank()
                     val hasIssue = missingSource || profile.password.isBlank()
 
+                    val canDelete = profile.groupId !in subscriptionGroupIds
                     val dismissState = rememberDismissState(
                         confirmStateChange = { value ->
-                            if (value == DismissValue.DismissedToStart) {
-                                deleteTarget = profile
+                            if (canDelete && value == DismissValue.DismissedToStart) {
+                                deleteTarget = profile.id
                             }
                             false
                         }
@@ -1301,7 +1310,7 @@ fun ProfilesTab(
 
                     SwipeToDismiss(
                     state = dismissState,
-                    directions = setOf(DismissDirection.EndToStart),
+                    directions = if (canDelete) setOf(DismissDirection.EndToStart) else emptySet(),
                     modifier = Modifier
                         .onGloballyPositioned { coords ->
                             itemHeights = itemHeights + (profile.id to coords.size.height)
@@ -1376,7 +1385,7 @@ fun ProfilesTab(
                             )
                         },
                     background = {
-                        if (dismissState.dismissDirection != null) {
+                        if (canDelete && dismissState.dismissDirection != null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1652,10 +1661,10 @@ fun ProfilesTab(
                 }
             }
         }
-        if (profiles.isNotEmpty()) {
+        if (draggingList.any { it.groupId !in subscriptionGroupIds }) {
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "💡 Смахните профиль влево для удаления",
+                text = "Смахните влево, чтобы удалить подключение без подписки",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 16.dp)

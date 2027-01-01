@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +94,13 @@ class ServersStore(context: Context) {
         private fun vkHashesKey(id: String) = stringPreferencesKey("server_vk_hashes_$id")
         private fun rememberAccessKey(id: String) = booleanPreferencesKey("server_remember_access_$id")
         private fun installationStartedKey(id: String) = booleanPreferencesKey("server_installation_started_$id")
+
+        /** SSH profile replies contain no management settings or credentials. */
+        internal fun refreshOwnerHashes(prefs: MutablePreferences, id: String, hashes: List<String>): Boolean {
+            if (id !in prefs[idsKey()].orEmpty().split(',') || prefs[setupStepKey(id)] != "ready") return false
+            prefs[vkHashesKey(id)] = hashes.joinToString(",")
+            return true
+        }
     }
 
     private val dataStore = appContext.dataStore
@@ -169,6 +177,12 @@ class ServersStore(context: Context) {
 
     suspend fun updateServer(server: ManagedServer) = withContext(Dispatchers.IO) {
         saveServer(server)
+    }
+
+    internal suspend fun refreshOwnerHashes(id: String, hashes: List<String>): Boolean {
+        var updated = false
+        dataStore.edit { prefs -> updated = refreshOwnerHashes(prefs, id, hashes) }
+        return updated
     }
 
     private suspend fun saveServer(server: ManagedServer) {

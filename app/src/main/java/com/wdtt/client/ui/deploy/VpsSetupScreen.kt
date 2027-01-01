@@ -207,10 +207,10 @@ fun DeployScreen(
         }
     }
 
-    suspend fun checkpoint(nextStage: SetupStage = stage): ManagedServer {
+    suspend fun checkpoint(nextStage: SetupStage = stage, attached: ConnectionProfile? = null): ManagedServer {
         val existing = serverId?.let { serversStore.getServerOnce(it) }
         val draft = (existing ?: ManagedServer(
-            id = "",
+            id = attached?.id.orEmpty(),
             name = displayName,
             ip = host.trim(),
             sshLogin = "root",
@@ -224,9 +224,9 @@ fun DeployScreen(
             dns2 = "1.0.0.1",
             adminPassword = "",
         )).copy(
-            name = displayName,
+            name = attached?.name ?: displayName,
             ip = host.trim(),
-            vpnHost = vpnHost.trim().lowercase(),
+            vpnHost = if (attached != null) effectiveEndpoint else vpnHost.trim().lowercase(),
             sshLogin = "root",
             sshPassword = if (rememberAccess && !useKey) password else "",
             sshUseKey = useKey,
@@ -235,9 +235,9 @@ fun DeployScreen(
             sshPort = port,
             sshFingerprint = fingerprint,
             setupStep = nextStage.persisted(),
-            vkHashes = hashes,
+            vkHashes = attached?.vkHashes?.split(',') ?: hashes,
             rememberAccess = rememberAccess,
-            installationStarted = installationStarted,
+            installationStarted = attached != null || installationStarted,
         )
         val saved = if (draft.id.isBlank()) serversStore.addServer(draft) else {
             serversStore.updateServer(draft)
@@ -320,52 +320,37 @@ fun DeployScreen(
             try {
                 val result = runner.run(request("profile"))
                 if (!result.ok) { error = VpsProvisionRunner.errorText(result.error); return@launch }
-                val remote = result.data
-                val savedProfile = adminConnectionProfileFromRemote(
-                    serverId = serverId ?: UUID.randomUUID().toString(),
-                    remote = remote,
-                    fallbackName = displayName,
-                    fallbackEndpoint = effectiveEndpoint,
-                )
-                if (savedProfile == null) {
-                    error = "На VPS не найдены настроенные VK-хеши."
+                val id = serverId ?: UUID.randomUUID().toString()
+                val existing = serversStore.getServerOnce(id)
+                val refresh = existing?.setupStep == SetupStage.READY.persisted()
+                if (stage == SetupStage.READY && !refresh) {
+                    error = "Запись VPS изменилась. Откройте сервер заново."
                     return@launch
                 }
-                val id = savedProfile.id
-                val remoteHashes = savedProfile.vkHashes.split(',').filter { it.isNotBlank() }
-                val remoteName = savedProfile.name
-                val savedServer = ManagedServer(
-                    id = id,
-                    name = remoteName,
-                    ip = host.trim(),
-                    sshLogin = "root",
-                    sshPassword = if (rememberAccess && !useKey) password else "",
-                    sshUseKey = useKey,
-                    sshPrivateKey = if (rememberAccess && useKey) privateKey else "",
-                    sshKeyPassphrase = if (rememberAccess && useKey) passphrase else "",
-                    sshKeyName = "",
-                    sshPort = port,
-                    dns1 = "1.1.1.1",
-                    dns2 = "1.0.0.1",
-                    adminPassword = "",
-                    dtlsPort = 56000,
-                    wgPort = 56001,
-                    vpnHost = effectiveEndpoint,
-                    sshFingerprint = fingerprint,
-                    setupStep = SetupStage.READY.persisted(),
-                    vkHashes = remoteHashes,
-                    rememberAccess = rememberAccess,
-                    installationStarted = true,
-                )
-                if (serverId == null) serversStore.addServer(savedServer) else serversStore.updateServer(savedServer)
-                profilesStore.saveProfile(savedProfile)
-                profilesStore.applyProfile(context, id)
-                serversStore.setSelectedServerId(id)
-                serverId = id
-                name = remoteName
+                val remote = adminConnectionProfileFromRemote(id, result.data, displayName, effectiveEndpoint)
+                if (remote == null) {
+                    error = "VPS вернул неполные или некорректные данные подключения."
+                    return@launch
+                }
+                val remoteHashes = remote.vkHashes.split(',')
+                val created = profilesStore.saveOwnerProfile(remote, existing?.vkHashes.orEmpty())
+                if (refresh) {
+                    if (!serversStore.refreshOwnerHashes(id, remoteHashes)) {
+                        error = "Запись VPS изменилась. Откройте сервер заново."
+                        return@launch
+                    }
+                } else {
+                    checkpoint(SetupStage.READY, remote)
+                    if (created) {
+                        profilesStore.applyProfile(context, id)
+                        serversStore.setSelectedServerId(id)
+                    }
+                    name = remote.name
+                }
                 hashes = remoteHashes
+                installationStarted = true
                 stage = SetupStage.READY
-                message = "Профиль VPS синхронизирован и добавлен в подключения."
+                message = if (created) "Профиль VPS добавлен в подключения." else "Профиль VPS синхронизирован."
                 Toast.makeText(context, "Подключение VPS синхронизировано", Toast.LENGTH_LONG).show()
             } finally { busy = false }
         }
@@ -455,23 +440,14 @@ fun DeployScreen(
             try {
                 val result = runner.run(request("finish"))
                 if (!result.ok) { error = VpsProvisionRunner.errorText(result.error); return@launch }
-                val profile = result.data
                 val id = serverId ?: return@launch
-                profilesStore.saveProfile(
-                    ConnectionProfile(
-                        id = id,
-                        name = profile.optString("name", displayName),
-                        peer = profile.optString("peer", "$effectiveEndpoint:56000"),
-                        vkHashes = hashes.joinToString(","),
-                        workersPerHash = profile.optInt("workers", 30),
-                        listenPort = 9000,
-                        password = profile.optString("password"),
-                        useGlobalHashes = false,
-                        serverWgPort = 56001,
-                        serverRawPort = 56003,
-                        serverDirectPort = 56002,
-                    )
-                )
+                val remote = adminConnectionProfileFromRemote(id, result.data, displayName, effectiveEndpoint)
+                if (remote == null) {
+                    error = "VPS вернул неполные или некорректные данные подключения."
+                    return@launch
+                }
+                profilesStore.saveOwnerProfile(remote, serversStore.getServerOnce(id)?.vkHashes.orEmpty())
+                hashes = remote.vkHashes.split(',')
                 stage = SetupStage.READY
                 checkpoint(stage)
             } finally { busy = false }

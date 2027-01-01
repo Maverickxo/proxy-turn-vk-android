@@ -154,6 +154,34 @@ class ProfilesStore(context: Context) {
         private fun serverVKKey(id: String) = stringPreferencesKey("profile_server_vk_$id")
         private fun workspaceCallLinkKey(id: String) = stringPreferencesKey("profile_workspace_call_link_$id")
 
+        /** Patch the latest stored values, including profiles with unreadable old secrets. */
+        internal fun refreshOwnerProfile(
+            prefs: MutablePreferences,
+            remote: ConnectionProfile,
+            previousServerHashes: List<String>,
+            encrypt: (String) -> String,
+        ): Boolean {
+            val id = remote.id
+            if (prefs[nameKey(id)] == null) return false
+            val source = VKHashSource.fromStored(prefs[vkHashSourceKey(id)])
+            val hashes = prefs[hashesKey(id)].orEmpty()
+            val global = prefs[useGlobalHashesKey(id)] ?: hashes.isBlank()
+            // Legacy personal and catalogue profiles can still use vkHashes as their only copy.
+            val followsOwner = when (source) {
+                VKHashSource.PROVIDED -> true
+                VKHashSource.UNSPECIFIED -> !ServerVKSettings.fromJson(prefs[serverVKKey(id)]).enabled &&
+                    (hashes.isBlank() || hashes.split(',').map(String::trim) == previousServerHashes)
+                else -> false
+            }
+            if (!global && followsOwner) prefs[hashesKey(id)] = remote.vkHashes
+            // The wizard reports the default port even for manually configured endpoints.
+            val port = PeerAddress.port(prefs[peerKey(id)].orEmpty())
+            prefs[peerKey(id)] = if (port != null && port in 1..65535 && PeerAddress.port(remote.peer) == 56000)
+                PeerAddress.withPort(remote.peer, port) else remote.peer
+            prefs[passKey(id)] = encrypt(remote.password)
+            return true
+        }
+
         private const val GROUPS_IDS_KEY = "groups_ids"
         private fun groupsIdsKey() = stringPreferencesKey(GROUPS_IDS_KEY)
         private fun groupNameKey(id: String) = stringPreferencesKey("group_name_$id")
@@ -446,6 +474,18 @@ class ProfilesStore(context: Context) {
         }
         VKLocalRoomArchive.record(appContext, profile)
     }
+
+    /** Returns true only for the first insertion. Refreshing must not activate a profile. */
+    internal suspend fun saveOwnerProfile(remote: ConnectionProfile, previousServerHashes: List<String>): Boolean =
+        withContext(Dispatchers.IO) {
+            var created = false
+            dataStore.edit { prefs ->
+                created = !refreshOwnerProfile(prefs, remote, previousServerHashes, secureStore::encrypt)
+                if (created) writeProfilePrefs(prefs, remote)
+            }
+            VKLocalRoomArchive.record(appContext, remote)
+            created
+        }
 
     private fun writeProfilePrefs(prefs: MutablePreferences, profile: ConnectionProfile) {
         val idsRaw = prefs[idsKey()] ?: ""

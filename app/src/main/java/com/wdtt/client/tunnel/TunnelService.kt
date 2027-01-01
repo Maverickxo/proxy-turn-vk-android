@@ -44,6 +44,7 @@ class TunnelService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var updateJob: Job? = null
+    private var preparationJob: Job? = null
     private var accessHeartbeatJob: Job? = null
     private var cardObserverJob: Job? = null
     /** Rebuild only when visible content/state/counters change; chronometer runs in SystemUI. */
@@ -152,6 +153,7 @@ class TunnelService : Service() {
 
         when (intent.action) {
             "START", "START_FORCED", "START_SAVED" -> {
+                if (TunnelManager.running.value) return START_STICKY
                 ensureNotificationSession()
                 val notification = createNotification(
                     "Запуск...",
@@ -160,7 +162,8 @@ class TunnelService : Service() {
                 startPersistentForeground(notification)
 
                 val appContext = applicationContext
-                TunnelManager.scope.launch {
+                preparationJob?.cancel()
+                preparationJob = TunnelManager.scope.launch {
                     try {
                         val store = SettingsStore(appContext)
                         SettingsStore.awaitMigrations(appContext)
@@ -170,9 +173,15 @@ class TunnelService : Service() {
                         // combine credentials from one profile with the address of another.
                         // Keep SettingsStore only as a fallback for the manual, profile-less UI.
                         val profilesStore = ProfilesStore(appContext)
+                        val manualPeer = intent.getStringExtra("peer")?.takeIf { it.isNotBlank() }
+                        val manualPassword = intent.getStringExtra("connection_password")?.takeIf { it.isNotEmpty() }
                         var activeProfile = store.currentProfileId.first()
                             .takeIf { it.isNotBlank() }
                             ?.let { profilesStore.getProfileOnce(it) }
+                            ?.takeIf { profile ->
+                                (manualPeer == null || PeerAddress.host(manualPeer).equals(PeerAddress.host(profile.peer), true)) &&
+                                    (manualPassword == null || manualPassword == profile.password)
+                            }
                         activeProfile = activeProfile?.let { profile ->
                             if (profile.vkHashSource.requiresManagedServerStep()) {
                                 ManagedVkPolicyResolver.refresh(appContext, profilesStore, profile)
@@ -189,18 +198,23 @@ class TunnelService : Service() {
                         val serverVK = activeProfile?.serverVK?.takeIf {
                             activeProfile?.vkHashSource == VKHashSource.SERVER &&
                             it.hashList().isNotEmpty() && it.hashList().size <= it.effectiveRoomPoolLimit() &&
-                                ServerVKClient.endpoint(it.endpoint) != null &&
+                                ServerVKClient.managedEndpoint(it.endpoint, activeProfile.peer) != null &&
                                 runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
-                        }
-                        val accessHeartbeat = activeProfile?.let {
-                            AccessHeartbeatConfig.fromProfile(appContext, it)
                         }
                         val profileHashes = activeProfile?.let { profile ->
                             profile.effectiveVkHashes(globalHashes)
                         }
-                        val basePeer = intent.getStringExtra("peer")?.takeIf { it.isNotEmpty() }
+                        val basePeer = manualPeer
                             ?: activeProfile?.peer
                             ?: store.peer.first()
+                        val password = manualPassword
+                            ?: activeProfile?.password
+                            ?: store.connectionPassword.first()
+                        // Manual starts can override the saved profile's peer or password.
+                        val owner = activeProfile?.takeIf {
+                            it.password == password && PeerAddress.ensurePort(it.peer, 56000) == PeerAddress.ensurePort(basePeer, 56000)
+                        }
+                        val accessHeartbeat = owner?.let { AccessHeartbeatConfig.fromProfile(appContext, it) }
                         val hasManagedProfilePorts = activeProfile?.let {
                             it.serverWgPort > 0 || it.serverRawPort > 0 || it.serverDirectPort > 0
                         } == true
@@ -263,6 +277,7 @@ class TunnelService : Service() {
                             ?: store.socksPassword.first()
                         
                         val params = TunnelParams(
+                            profileId = owner?.id.orEmpty(),
                             peer = peerWithPort,
                             vkHashes = intent.getStringExtra("vk_hashes")?.takeIf { it.isNotEmpty() }
                                 ?: profileHashes
@@ -275,9 +290,7 @@ class TunnelService : Service() {
                                 ?: activeProfile?.listenPort
                                 ?: store.listenPort.first(),
                             sni = intent.getStringExtra("sni")?.takeIf { it.isNotEmpty() } ?: store.sni.first(),
-                            connectionPassword = intent.getStringExtra("connection_password")?.takeIf { it.isNotEmpty() }
-                                ?: activeProfile?.password
-                                ?: store.connectionPassword.first(),
+                            connectionPassword = password,
                             protocol = intent.getStringExtra("protocol")?.takeIf { it.isNotEmpty() } ?: store.protocol.first(),
                             captchaMode = sanitizeCaptchaMode(intent.getStringExtra("captcha_mode")?.takeIf { it.isNotEmpty() } ?: store.captchaMode.first()),
                             captchaSolveMethod = intent.getStringExtra("captcha_solve_method")?.takeIf { it.isNotEmpty() } ?: store.captchaSolveMethod.first(),
@@ -305,8 +318,8 @@ class TunnelService : Service() {
                                 ?: store.diagKey.first(),
                             deviceId = serverVK?.deviceId.orEmpty(),
                             serverVkConfigJson = serverVK?.let {
-                                val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turns.orEmpty()
-                                ServerVKConnection(it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
+                                val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turnsFor(it).orEmpty()
+                                ServerVKConnection(basePeer, it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
                             }.orEmpty(),
                             diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort)
                         )
@@ -365,7 +378,8 @@ class TunnelService : Service() {
         startPersistentForeground(notification)
         
         val appContext = applicationContext
-        TunnelManager.scope.launch {
+        preparationJob?.cancel()
+        preparationJob = TunnelManager.scope.launch {
             try {
                 val store = SettingsStore(appContext)
                 SettingsStore.awaitMigrations(appContext)
@@ -388,7 +402,7 @@ class TunnelService : Service() {
                 val serverVK = activeProfile?.serverVK?.takeIf {
                     activeProfile?.vkHashSource == VKHashSource.SERVER &&
                         it.hashList().isNotEmpty() && it.hashList().size <= it.effectiveRoomPoolLimit() &&
-                            ServerVKClient.endpoint(it.endpoint) != null &&
+                            ServerVKClient.managedEndpoint(it.endpoint, activeProfile.peer) != null &&
                         runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
                 }
                 val accessHeartbeat = activeProfile?.let {
@@ -426,6 +440,7 @@ class TunnelService : Service() {
                     else if (isRawTunRestore || noDtlsEnabled) PeerAddress.withPort(basePeer, effectiveServerPort)
                     else PeerAddress.ensurePort(basePeer, effectiveServerPort)
                 val params = TunnelParams(
+                    profileId = activeProfile?.id.orEmpty(),
                     peer = peerWithPort,
                     vkHashes = activeProfile?.effectiveVkHashes(globalHashes) ?: store.vkHashes.first(),
                     secondaryVkHash = store.secondaryVkHash.first(),
@@ -458,8 +473,8 @@ class TunnelService : Service() {
                     diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort),
                     deviceId = serverVK?.deviceId.orEmpty(),
                     serverVkConfigJson = serverVK?.let {
-                        val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turns.orEmpty()
-                        ServerVKConnection(it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
+                        val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turnsFor(it).orEmpty()
+                        ServerVKConnection(basePeer, it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
                     }.orEmpty(),
                 )
                 if (params.peer.isNotEmpty() && params.vkHashes.isNotEmpty()) {
@@ -504,7 +519,7 @@ class TunnelService : Service() {
         // Вызываем всегда — дёшево, а WebView создаётся на лету при каждом запросе капчи
         CaptchaWebViewManager.onTunnelStart(applicationContext)
 
-        TunnelManager.start(this, params, isSwitching = false, forceStart = forceStart)
+        if (!TunnelManager.start(this, params, isSwitching = false, forceStart = forceStart)) return
         startAccessHeartbeat(accessHeartbeat)
         startStatsUpdater()
     }
@@ -513,25 +528,29 @@ class TunnelService : Service() {
         accessHeartbeatJob?.cancel()
         accessHeartbeatJob = null
         if (config == null) return
-        accessHeartbeatJob = TunnelManager.scope.launch {
+        // Service commands and the final stop run on Main. Network and store
+        // operations suspend so a replacement can cancel this exact session.
+        accessHeartbeatJob = TunnelManager.scope.launch(Dispatchers.Main) {
             // iOS starts only after the TUN is attached. Do the same here so a
             // failed/cancelled connection never reports itself as an active client.
             while (isActive && TunnelManager.isConnecting.value && !TunnelManager.running.value) {
                 delay(250)
             }
             if (!isActive || !TunnelManager.running.value) return@launch
-            while (isActive) {
-                val denial = AccessHeartbeatClient.checkDetailed(config)
-                if (denial != null) {
-                    launch(Dispatchers.Main) { handleAccessHeartbeatDenial(denial.code, denial.message) }
-                    return@launch
-                }
-                delay(15_000)
-                if (!TunnelManager.running.value &&
-                    !TunnelManager.isConnecting.value &&
-                    !TunnelManager.isReconnecting.value
-                ) return@launch
-            }
+            val denial = AccessHeartbeatClient.monitor(
+                sessionActive = {
+                    TunnelManager.running.value || TunnelManager.isConnecting.value ||
+                        TunnelManager.isReconnecting.value
+                },
+                request = { AccessHeartbeatClient.check(config) },
+            ) ?: return@launch
+            AccessHeartbeatClient.applyDenial(
+                config, denial,
+                persist = { owner, result, job ->
+                    ProfilesStore(applicationContext).recordAccessDenial(owner, result, job)
+                },
+                stop = ::handleAccessHeartbeatDenial,
+            )
         }
     }
 
@@ -540,25 +559,9 @@ class TunnelService : Service() {
         accessHeartbeatJob = null
     }
 
-    private fun handleAccessHeartbeatDenial(code: String, message: String) {
-        // Persist the authoritative denial before stopping. This blocks an
-        // offline snapshot from silently reconnecting until a later broker
-        // sync explicitly succeeds.
-        TunnelManager.scope.launch(Dispatchers.IO) {
-            runCatching {
-                val settings = SettingsStore(applicationContext)
-                val id = settings.currentProfileId.first().takeIf { it.isNotBlank() } ?: return@runCatching
-                val store = ProfilesStore(applicationContext)
-                val profile = store.getProfileOnce(id) ?: return@runCatching
-                store.saveProfile(profile.copy(serverVK = profile.serverVK.copy(
-                    deniedCode = code,
-                    deniedMessage = message,
-                    deniedAt = System.currentTimeMillis(),
-                )))
-            }
-        }
+    private fun handleAccessHeartbeatDenial(message: String) {
         stopAccessHeartbeat()
-        TunnelManager.addNetworkLog("[ДОСТУП] Сервер подтвердил отзыв доступа")
+        TunnelManager.addNetworkLog("[ДОСТУП] $message")
         TunnelManager.handleServerAccessDenied(message)
         updateJob?.cancel()
         releaseWakeLock()
@@ -620,6 +623,8 @@ class TunnelService : Service() {
     }
 
     private fun stopTunnel() {
+        preparationJob?.cancel()
+        preparationJob = null
         updateJob?.cancel()
         stopAccessHeartbeat()
 

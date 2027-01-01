@@ -84,7 +84,7 @@ class ConnectionProfileValidationTest {
     }
 
     @Test fun assignedServerPayloadBootstrapsWithoutServerHealthProbe() {
-        val value = profile(hashes = "").copy(
+        val value = profile(peer = "old-vps.invalid:56000", hashes = "").copy(
             vkHashSource = VKHashSource.SERVER,
             serverVK = ServerVKSettings(
                 endpoint = "https://old-vps.invalid:8443/v1/vk",
@@ -95,6 +95,9 @@ class ConnectionProfileValidationTest {
         assertNull(value.connectionValidationIssue("", managedPolicyAlreadySynced = true))
         assertTrue(value.hasUsableVkBootstrap())
         assertTrue(ProfileSyncCoordinator.canBootstrapAfterManagedFailure(value))
+        val moved = value.copy(peer = "new-vps.invalid:56000")
+        assertTrue(moved.connectionValidationIssue("", managedPolicyAlreadySynced = true) != null)
+        assertTrue(!ProfileSyncCoordinator.canBootstrapAfterManagedFailure(moved))
     }
 
     @Test fun explicitServerSourceIgnoresLegacyEnabledFlag() {
@@ -161,9 +164,58 @@ class ConnectionProfileValidationTest {
 
     @Test fun workspaceSourceRequiresCallLinkAndDoesNotUseHashes() {
         val missing = profile(hashes = "").copy(vkHashSource = VKHashSource.WORKSPACE)
-        assertEquals("Укажите ссылку вида https://calls.myteam.mail.ru/join/…", missing.connectionValidationIssue("", managedPolicyAlreadySynced = true))
+        assertEquals("Создайте звонок WorkSpace или вставьте ссылку вида https://calls.myteam.mail.ru/join/…", missing.connectionValidationIssue("", managedPolicyAlreadySynced = true))
         val ready = missing.copy(workspaceCallLink = "https://calls.myteam.mail.ru/join/workspace-room")
         assertNull(ready.connectionValidationIssue("", managedPolicyAlreadySynced = true))
         assertEquals("", ready.effectiveVkHashes("ignored"))
+    }
+
+    @Test fun workspaceStartsAsGuestAndNeverFallsBackToPersonalHashes() {
+        val link = "https://calls.myteam.mail.ru/join/guest-room"
+        val params = TunnelParams(peer = "example.test:56000", vkHashes = "personal", secondaryVkHash = "backup",
+            workersPerHash = 30, port = 9000, vkSource = "workspace", vkAuthMode = "authorized",
+            workspaceCallLink = link)
+        assertEquals(VKAuthorizationMode.AUTOMATIC, params.coreAuthorization)
+        assertEquals(link, params.callInput(false))
+        assertEquals(link, params.callInput(true))
+        assertEquals("", params.copy(workspaceCallLink = "").callInput(false))
+        assertEquals("", params.copy(workspaceCallLink = "https://vk.ru/call/join/test").callInput(false))
+        val personal = params.copy(vkSource = "personal", vkAuthMode = "automatic")
+        assertEquals(VKAuthorizationMode.AUTHORIZED, personal.coreAuthorization)
+        assertEquals("personal", personal.callInput(false))
+    }
+
+    @Test fun firstConnectionUsesOnlyTheSelectedSource() {
+        val retained = profile(hashes = "").copy(
+            serverVK = ServerVKSettings(enabled = true, managedSource = "server"),
+            vkHashSource = VKHashSource.PERSONAL,
+        )
+        assertTrue(retained.needsPersonalRooms)
+        assertTrue(!retained.needsWorkspaceRoom && !retained.needsFirstVKLogin(false))
+        val personal = retained.copy(personalVkHashes = "my-own-room-0001")
+        assertTrue(!personal.needsPersonalRooms && personal.needsFirstVKLogin(false))
+        val workspace = personal.copy(vkHashSource = VKHashSource.WORKSPACE)
+        assertTrue(workspace.needsWorkspaceRoom && !workspace.needsPersonalRooms && !workspace.needsFirstVKLogin(false))
+        val ready = workspace.copy(workspaceCallLink = "https://calls.myteam.mail.ru/join/test-call")
+        assertTrue(!ready.needsWorkspaceRoom && !ready.needsFirstVKLogin(false))
+        val server = ready.copy(vkHashSource = VKHashSource.SERVER)
+        assertTrue(!server.needsWorkspaceRoom && !server.needsPersonalRooms && !server.needsFirstVKLogin(false))
+        for (source in listOf(VKHashSource.CATALOG, VKHashSource.PROVIDED, VKHashSource.UNSPECIFIED)) {
+            val assigned = profile().copy(vkHashSource = source)
+            assertTrue(assigned.needsFirstVKLogin(false))
+            assertTrue(!assigned.needsFirstVKLogin(true))
+            assertTrue(!assigned.needsPersonalRooms && !assigned.needsWorkspaceRoom)
+        }
+    }
+
+    @Test fun staleLoginCannotStartAnotherConnection() {
+        val requested = profile().copy(vkHashSource = VKHashSource.CATALOG)
+        assertTrue(requested.matchesConnectionRequest(requested.copy(name = "Renamed")))
+        assertTrue(!requested.matchesConnectionRequest(null))
+        for (changed in listOf(requested.copy(id = "other"), requested.copy(peer = "other.example:56000"),
+            requested.copy(password = "new-password"), requested.copy(invitationId = "other"),
+            requested.copy(managedSubId = "another-account"), requested.copy(vkHashSource = VKHashSource.SERVER))) {
+            assertTrue(!requested.matchesConnectionRequest(changed))
+        }
     }
 }

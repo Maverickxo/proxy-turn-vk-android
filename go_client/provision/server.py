@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import sqlite3
 import stat
 import subprocess
@@ -406,7 +407,35 @@ def valid_host(value):
 
 def active_user(values):
     expiry = bounded(values.get("expires_at")) or 0
-    return not bool(values.get("is_deactivated")) and (expiry == 0 or expiry > int(time.time()))
+    limit = bounded(values.get("total_bytes")) or 0
+    used = (bounded(values.get("up_bytes")) or 0) + (bounded(values.get("down_bytes")) or 0)
+    return (not bool(values.get("is_deactivated")) and (expiry == 0 or expiry > int(time.time()))
+            and (limit == 0 or used < limit))
+
+def assigned_vk(db, password, raw):
+    hashes = [part.strip() for part in str(raw or "").split(",") if part.strip()]
+    source = "provided" if hashes else None
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "shadowlink_vk_sources" in tables:
+        row = db.execute("SELECT source FROM shadowlink_vk_sources WHERE password=?", (password,)).fetchone()
+        if row:
+            source = row[0]
+    if source not in (None, "personal", "server", "provided", "catalog", "workspace"):
+        raise ValueError()
+    link = None
+    if source == "workspace" and "shadowlink_workspace_links" in tables:
+        row = db.execute("SELECT link FROM shadowlink_workspace_links WHERE password=?", (password,)).fetchone()
+        link = row[0] if row else None
+        if link is not None and not re.fullmatch(r"https://calls\.myteam\.mail\.ru/join/[A-Za-z0-9_-]{1,256}", link):
+            raise ValueError()
+    if source == "catalog":
+        row = db.execute("SELECT hashes FROM shadowlink_vk_catalog_users WHERE password=?", (password,)).fetchone()
+        hashes = json.loads(row[0]) if row else []
+    elif source != "provided":
+        hashes = []
+    if not isinstance(hashes, list) or len(hashes) > 10 or any(not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,512}", h) for h in hashes):
+        raise ValueError()
+    return source, hashes, link
 
 def sync_answer(request):
     password = request.get("password")
@@ -426,6 +455,7 @@ def sync_answer(request):
                 return {"ok": False, "error": "unavailable"}
             inbound = dict(inbound)
             revision_row = db.execute("SELECT users_rev FROM wdtt_global WHERE id=1").fetchone()
+            source, hashes, link = assigned_vk(db, password, values.get("vk_hash"))
         host = valid_host(inbound.get("server_host"))
         port = bounded(inbound.get("dtls_port"))
         raw_port = bounded(inbound.get("raw_direct_port"))
@@ -437,7 +467,10 @@ def sync_answer(request):
             "endpointHost": host,
             "dtlsPort": port,
             "rawPort": raw_port,
-            "hashes": [part.strip() for part in str(values.get("vk_hash") or "").split(",") if part.strip()][:4],
+            "hashes": hashes,
+            "vkSource": source,
+            "serverVKURL": f"https://{host}:8443/v1/vk" if source in ("personal", "server", "catalog") else None,
+            "workspaceCallLink": link,
             "workers": 30,
             "subID": str(values.get("sub_id") or ""),
             "configRevision": bounded(revision_row[0]) if revision_row else 0,
@@ -939,11 +972,107 @@ class LocalPanel:
         return result.get("obj")
 
 
+def check_vk_broker(endpoint):
+    endpoint = validate_endpoint(endpoint)
+    context = ssl.create_default_context()
+    try:
+        with socket.create_connection((endpoint, 8443), timeout=5) as raw:
+            with context.wrap_socket(raw, server_hostname=endpoint) as conn:
+                request = b"GET /v1/vk HTTP/1.1\r\nHost: " + endpoint.encode() + b"\r\nConnection: close\r\n\r\n"
+                conn.sendall(request)
+                response = conn.recv(256)
+        return response.startswith(b"HTTP/") and (b" 405 " in response or b" 400 " in response)
+    except (OSError, ssl.SSLError, ValueError):
+        return False
+
+
+def server_vk_session(host, endpoint, request):
+    # Readiness only. Creating a guest never provisions or replaces a VK login.
+    require_owned(host)
+    status = LocalPanel(credentials()).call("panel/api/vk/server-session", {"operation": "check"})
+    ready = isinstance(status, dict) and status.get("ready") is True
+    return {"ready": ready, "reachable": ready and check_vk_broker(endpoint)}
+
+
+def guest_read_db():
+    database = CONFIG / "panel.db"
+    if database.is_symlink():
+        raise ProvisionError("Refusing a symlink at a managed path")
+    return sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=10)
+
+
+def guest_catalog_query(db):
+    columns = {row[1] for row in db.execute("PRAGMA table_info(shadowlink_vk_catalog)")}
+    if not {"hash", "approved"} <= columns:
+        raise ProvisionError("Guest management server update required")
+    sql = "SELECT hash FROM shadowlink_vk_catalog WHERE approved=1"
+    if {"checked_at", "check_code"} <= columns:
+        sql += " AND NOT (checked_at>0 AND check_code='room_unavailable')"
+    return sql
+
+
+def guest_catalog_page(offset):
+    # Only the approved room identifiers, never claims, targets or device IDs.
+    with guest_read_db() as db:
+        rows = db.execute(guest_catalog_query(db) + " ORDER BY hash LIMIT 51 OFFSET ?", (offset,)).fetchall()
+        return {"hashes": [row[0] for row in rows[:50]], "more": len(rows) > 50}
+
+
+def validate_guest_source(source, hashes, link=None):
+    if source not in ("personal", "provided", "server", "catalog", "workspace"):
+        raise ProvisionError("Invalid VK source")
+    if source in ("provided", "catalog"):
+        if (not isinstance(hashes, list) or not 1 <= len(hashes) <= 10 or
+                any(not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,512}", h) for h in hashes)
+                or len(set(hashes)) != len(hashes)):
+            raise ProvisionError("Invalid VK source")
+    elif hashes != []:
+        raise ProvisionError("Invalid VK source")
+    if link is not None and (source != "workspace" or not isinstance(link, str) or
+                             (link.strip() and not re.fullmatch(r"https://calls\.myteam\.mail\.ru/join/[A-Za-z0-9_-]{1,256}", link.strip()))):
+        raise ProvisionError("Invalid VK source")
+
+
+def guest_invitation_settings(password, spec):
+    # Assignments may have changed on another administrator device after creation.
+    with guest_read_db() as db:
+        db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        row = db.execute("SELECT vk_hash FROM wdtt_users WHERE password=?", (password,)).fetchone()
+        if not row:
+            raise ProvisionError("Guest access not found")
+        hashes = [h.strip() for h in (row[0] or "").split(",") if h.strip()]
+        source = spec.get("vkSource") or ("provided" if hashes else "personal")
+        if "shadowlink_vk_sources" in tables:
+            assigned = db.execute("SELECT source FROM shadowlink_vk_sources WHERE password=?", (password,)).fetchone()
+            if assigned:
+                source = assigned[0]
+        link = None
+        if source == "catalog":
+            row = db.execute("SELECT hashes FROM shadowlink_vk_catalog_users WHERE password=?", (password,)).fetchone()
+            hashes = json.loads(row[0]) if row else []
+        elif source != "provided":
+            hashes = []
+        if source == "workspace":
+            if "shadowlink_workspace_links" in tables:
+                row = db.execute("SELECT link FROM shadowlink_workspace_links WHERE password=?", (password,)).fetchone()
+                link = row[0] if row else None
+            else:
+                link = spec.get("workspaceCallLink")
+        validate_guest_source(source, hashes, link)
+        return source, hashes, link
+
+
 def validate_guest_request(request):
     if not isinstance(request, dict):
         raise ProvisionError("Invalid guest request")
     operation = request.get("operation")
-    if operation not in ("list", "create", "export", "revoke", "quota", "settings", "detach", "reset", "delete"):
+    if operation == "catalog":
+        offset = request.get("catalogOffset", 0)
+        if type(offset) is not int or not 0 <= offset <= 1000000:
+            raise ProvisionError("Invalid guest request")
+        return
+    if operation not in ("list", "create", "export", "revoke", "pause", "resume", "disconnect", "quota", "settings", "detach", "reset", "delete"):
         raise ProvisionError("Invalid guest operation")
     if operation != "list" and not re.fullmatch(r"[a-fA-F0-9-]{36}", str(request.get("id", ""))):
         raise ProvisionError("Invalid invitation ID")
@@ -961,7 +1090,9 @@ def validate_guest_request(request):
         slots, expiry = request.get("max_devices"), request.get("expires_at")
         if type(slots) is not int or not 1 <= slots <= 20 or type(expiry) is not int or not 0 <= expiry <= 4102444800:
             raise ProvisionError("Invalid guest limits")
-    if operation in ("detach", "reset", "delete"):
+    if operation in ("pause", "resume", "disconnect") and (request.get("device_id") or request.get("resume_access")):
+        raise ProvisionError("Invalid guest operation")
+    if operation in ("detach", "reset", "delete", "disconnect"):
         if not re.fullmatch(r"[a-fA-F0-9-]{36}", str(request.get("mutation_id", ""))):
             raise ProvisionError("Invalid mutation ID")
     if operation == "detach":
@@ -976,8 +1107,8 @@ def validate_guest_request(request):
         if type(slots) is not int or not 1 <= slots <= 20 or type(expiry) is not int or expiry < 0:
             raise ProvisionError("Invalid guest limits")
         hashes = request.get("hashes", [])
-        if hashes != []:
-            validate_hashes(hashes)
+        source = request.get("vkSource", "provided" if hashes else "personal")
+        validate_guest_source(source, hashes, request.get("workspaceCallLink"))
 
 
 def guest_hot_reload(creds):
@@ -1002,6 +1133,13 @@ def guest_write(creds, password, spec=None):
     with sqlite3.connect(f"file:{database}?mode=rw", uri=True, timeout=10) as db:
         db.execute("BEGIN IMMEDIATE")
         if spec is not None:
+            source = spec.get("vkSource") or ("provided" if spec["hashes"] else "personal")
+            if source == "catalog":
+                query = guest_catalog_query(db) + " AND hash=?"
+                if not all(db.execute(query, (h,)).fetchone() for h in spec["hashes"]):
+                    raise ProvisionError("Catalog room is not approved")
+                db.execute("INSERT INTO shadowlink_vk_catalog_users(password,hashes) VALUES(?,?)",
+                           (password, json.dumps(spec["hashes"], separators=(",", ":"))))
             limit = db.execute("SELECT max_users FROM wdtt_inbound WHERE id=1").fetchone()
             # Match WDTT's countActivePasswords: disabling is reversible and
             # does not release a password slot; expiration does.
@@ -1011,6 +1149,11 @@ def guest_write(creds, password, spec=None):
             db.execute("INSERT INTO wdtt_users (password,max_devices,expires_at,comment,vk_hash,sub_id,total_bytes,max_down_mbps,max_up_mbps) VALUES (?,?,?,?,?,?,?,?,?)",
                 (password, spec["max_devices"], spec["expires_at"], spec["label"], ",".join(spec["hashes"]), secrets.token_urlsafe(18), spec.get("traffic_limit_bytes", 0),
                  spec.get("download_mbps", 0) / 8, spec.get("upload_mbps", 0) / 8))
+            db.execute("CREATE TABLE IF NOT EXISTS shadowlink_vk_sources(password TEXT PRIMARY KEY,source TEXT NOT NULL)")
+            db.execute("INSERT INTO shadowlink_vk_sources(password,source) VALUES(?,?)", (password, source))
+            db.execute("CREATE TABLE IF NOT EXISTS shadowlink_workspace_links(password TEXT PRIMARY KEY,link TEXT NOT NULL)")
+            if source == "workspace" and spec.get("workspaceCallLink"):
+                db.execute("INSERT INTO shadowlink_workspace_links(password,link) VALUES(?,?)", (password, spec["workspaceCallLink"]))
         else:
             if db.execute("UPDATE wdtt_users SET is_deactivated=1 WHERE password=?", (password,)).rowcount != 1:
                 raise ProvisionError("Guest access not found")
@@ -1044,6 +1187,11 @@ def guest_set_quota(creds, password, user, limit, resume=False, changes=None, de
                "password": password, "total_gb": limit / 1024**3, "active": user["active"] or resume}
     if changes:
         payload.update(changes)
+    # Keep active for legacy servers. New servers preserve the live pause
+    # unless the administrator explicitly requests a change.
+    payload["access_action"] = "resume" if resume else "preserve"
+    if changes and changes.get("active") is False:
+        payload["access_action"] = "pause"
     if device_ids is not None:
         payload["device_ids"] = device_ids
     # Device IDs deliberately omitted, so bindings made since the read survive.
@@ -1073,14 +1221,19 @@ def guest_devices(user, devices):
     return result
 
 
-def guest_mutations_supported(creds, require_delete=False):
+def guest_mutations_supported(creds, require_delete=False, require_feature=None, features_out=None):
     request = urllib.request.Request("http://127.0.0.1:2861/admin/shadowlink/guests",
         headers={"X-WDTT-Admin-Token": creds["session_key"]})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:
             result = json.loads(response.read(8192))
             base = response.status == 200 and result.get("ok") is True and result.get("msg") == "guest-mutations-v1"
-            return base and (not require_delete or "delete" in result.get("features", []))
+            features = result.get("features")
+            if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
+                features = []
+            if base and features_out is not None:
+                features_out.update(features)
+            return base and (not require_delete or "delete" in features) and (not require_feature or require_feature in features)
     except (OSError, ValueError):
         return False
 
@@ -1089,7 +1242,8 @@ def guest_mutate(creds, password, request):
     """Atomic native operation with durable receipts, never SQL/reset fallback."""
     if password in (creds["main_password"], creds["vpn_password"]):
         raise ProvisionError("Owner access is protected")
-    if not guest_mutations_supported(creds, require_delete=request["operation"] == "delete"):
+    if not guest_mutations_supported(creds, require_delete=request["operation"] == "delete",
+                                     require_feature="disconnect_preserves_access" if request["operation"] == "disconnect" else None):
         raise ProvisionError("Guest management server update required")
     payload = {"operation": request["operation"], "password": password,
                "mutation_id": request["mutation_id"].lower(), "device_id": request.get("device_id", "")}
@@ -1115,6 +1269,10 @@ def manage_guests(host, endpoint, request):
         except BlockingIOError:
             raise ProvisionError("Installation or another guest operation is running") from None
         creds = credentials()
+        if request["operation"] == "catalog":
+            if not guest_mutations_supported(creds, require_feature="vk_catalog"):
+                raise ProvisionError("Guest management server update required")
+            return guest_catalog_page(request.get("catalogOffset", 0))
         panel = LocalPanel(creds)
         path = STATE / "guests.json"
         records = json.loads(path.read_text()) if path.exists() else {}
@@ -1123,16 +1281,39 @@ def manage_guests(host, endpoint, request):
         if operation == "create":
             specification = {k: request[k] for k in ("label", "max_devices", "expires_at")}
             specification["hashes"] = request.get("hashes", [])
+            source = request.get("vkSource") or ("provided" if specification["hashes"] else "personal")
+            if "vkSource" in request:
+                specification["vkSource"] = source
+            if source == "workspace":
+                specification["workspaceCallLink"] = (request.get("workspaceCallLink") or "").strip() or None
             specification["traffic_limit_bytes"] = request.get("traffic_limit_bytes", 0)
             specification["download_mbps"] = request.get("download_mbps", 0)
             specification["upload_mbps"] = request.get("upload_mbps", 0)
             if identifier in records:
                 old_spec = {"traffic_limit_bytes": 0, "download_mbps": 0, "upload_mbps": 0, **records[identifier]["spec"]}
-                if old_spec != specification or records[identifier].get("revoked"):
+                old_source = old_spec.get("vkSource", "provided" if old_spec["hashes"] else "personal")
+                if ({**old_spec, "vkSource": old_source} != {**specification, "vkSource": source}
+                        or records[identifier].get("revoked")):
                     raise ProvisionError("Invitation already exists with different settings")
             else:
                 if len(records) >= 500:
                     raise ProvisionError("Invitation library limit reached")
+                feature = {"workspace": "workspace", "catalog": "vk_catalog", "server": "vk_server"}.get(source)
+                if feature and not guest_mutations_supported(creds, require_feature=feature):
+                    raise ProvisionError("Guest management server update required")
+                if source == "server":
+                    state = server_vk_session(host, endpoint, {"operation": "check"})
+                    if not state["ready"]:
+                        raise ProvisionError("Server VK is not ready")
+                    if not state["reachable"]:
+                        raise ProvisionError("VK broker is unavailable")
+                if source == "catalog":
+                    if not check_vk_broker(endpoint):
+                        raise ProvisionError("VK broker is unavailable")
+                    with guest_read_db() as db:
+                        query = guest_catalog_query(db) + " AND hash=?"
+                        if not all(db.execute(query, (h,)).fetchone() for h in specification["hashes"]):
+                            raise ProvisionError("Catalog room is not approved")
                 records[identifier] = {"spec": specification, "password": secrets.token_hex(24),
                                        "stats_token": secrets.token_urlsafe(32),
                                        "created_at": int(time.time()), "confirmed": False, "revoked": False}
@@ -1188,9 +1369,35 @@ def manage_guests(host, endpoint, request):
                 return {"revoked": True}
             if not user:
                 raise ProvisionError("Guest access not found")
-            if operation in ("quota", "settings", "detach", "reset"):
+            if operation in ("quota", "settings", "detach", "reset", "pause", "resume", "disconnect"):
                 if not record["confirmed"] or record.get("revoked") or record.get("revocation_pending"):
                     raise ProvisionError("Guest access is inactive")
+            if operation == "disconnect":
+                if user.get("active") is not True:
+                    raise ProvisionError("Guest access is inactive")
+                return {**guest_mutate(creds, password, request), "disconnected": True}
+            if operation in ("pause", "resume"):
+                resume = operation == "resume"
+                traffic = guest_traffic(user)
+                limit = traffic["traffic_limit_bytes"]
+                if limit is None:
+                    raise ProvisionError("Guest settings update was not confirmed")
+                if resume and limit and (traffic["upload_bytes"] is None or traffic["download_bytes"] is None or
+                                         traffic["upload_bytes"] + traffic["download_bytes"] >= limit):
+                    raise ProvisionError("Guest traffic limit reached")
+                if not resume and not user.get("active") and not record.get("paused"):
+                    raise ProvisionError("Guest access is inactive")
+                # Reuse the fresh panel row under the guest lock so a stale
+                # card cannot restore obsolete limits or device assignments.
+                guest_set_quota(creds, password, user, limit, resume=resume,
+                                changes=None if resume else {"active": False})
+                fresh = panel.call("panel/api/users")["users"]
+                updated = next((u for u in fresh if u["password_key"] == password), None)
+                if not updated or updated.get("access_enabled", updated.get("active")) is not resume:
+                    raise ProvisionError("Guest settings update was not confirmed")
+                record["paused"] = not resume
+                write_json(path, records)
+                return {"updated": True, "paused": not resume}
             if operation in ("reset", "detach"):
                 return guest_mutate(creds, password, request)
             if operation in ("quota", "settings"):
@@ -1209,6 +1416,9 @@ def manage_guests(host, endpoint, request):
                     raise ProvisionError("Guest quota update was not confirmed")
                 if changes and any(updated.get(k) != v for k, v in changes.items()):
                     raise ProvisionError("Guest settings update was not confirmed")
+                if request.get("resume_access"):
+                    record["paused"] = False
+                    write_json(path, records)
                 return {"updated": True, "traffic_limit_bytes": limit}
             if operation == "revoke":
                 record["revocation_pending"] = True
@@ -1232,26 +1442,38 @@ def manage_guests(host, endpoint, request):
             # Export ONLY the guest password; never owner/admin credentials,
             # SSH access, cookies, device identity, or other people's hashes.
             spec = record["spec"]
+            source, hashes, link = guest_invitation_settings(password, spec)
             return {"name": spec["label"], "peer": f"{endpoint}:56000", "password": password, "invitationID": identifier,
-                    "hashes": spec["hashes"], "vkSource": "personal" if not spec["hashes"] else "provided",
+                    "hashes": hashes, "vkSource": source, "workspaceCallLink": link,
+                    "serverVKURL": f"https://{endpoint}:8443/v1/vk" if source in ("personal", "server", "catalog") else None,
                     "statsToken": record["stats_token"], "workers": 30, "mode": "wg"}
         result = []
-        mutations_supported = guest_mutations_supported(creds)
-        delete_supported = guest_mutations_supported(creds, require_delete=True)
+        features = set()
+        mutations_supported = guest_mutations_supported(creds, features_out=features)
+        delete_supported = mutations_supported and "delete" in features
+        with guest_read_db() as db:
+            sources = dict(db.execute("SELECT password,source FROM shadowlink_vk_sources")) if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shadowlink_vk_sources'").fetchone() else {}
         for identifier, record in records.items():
             if record.get("cancelled_before_create") or record.get("deleted"):
                 continue
             if record["password"] in (creds["main_password"], creds["vpn_password"]):
                 continue
             user = by_password.get(record["password"])
-            result.append({"id": identifier, "name": record["spec"]["label"],
+            paused = bool(user and not user.get("active") and not record.get("revoked") and
+                          (user.get("access_enabled") is False if "access_enabled" in user else record.get("paused")))
+            spec = record["spec"]
+            source = sources.get(record["password"]) or spec.get("vkSource") or ("provided" if spec["hashes"] else "personal")
+            result.append({"id": identifier, "name": spec["label"], "vkSource": source,
+                "paused": paused,
+                "disconnect_supported": mutations_supported and "disconnect_preserves_access" in features,
                 "max_devices": user.get("max_devices", 0) if user else record["spec"]["max_devices"],
                 "devices_bound": user.get("devices_bound", 0) if user else 0,
                 "expires_at": user.get("expires_at", 0) if user else record["spec"]["expires_at"],
                 "active": bool(user and user.get("active") and not record.get("revoked")),
                 "online": bool(user and user.get("online")),
                 "pending": not record.get("revoked") and (not record["confirmed"] or bool(record.get("revocation_pending"))),
-                "personal_vk": not record["spec"]["hashes"], "revoked": bool(record.get("revoked")),
+                "personal_vk": source == "personal", "revoked": bool(record.get("revoked")),
                 "download_mbps": user["max_down_mbps"] * 8 if user and type(user.get("max_down_mbps")) in (int, float) else None,
                 "upload_mbps": user["max_up_mbps"] * 8 if user and type(user.get("max_up_mbps")) in (int, float) else None,
                 "mutations_supported": mutations_supported,

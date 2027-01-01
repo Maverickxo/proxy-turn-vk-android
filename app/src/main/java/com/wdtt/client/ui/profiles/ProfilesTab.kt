@@ -46,13 +46,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.PlatformTextStyle
 import com.wdtt.client.PeerAddress
+import com.wdtt.client.ServersStore
+import com.wdtt.client.existingInvitation
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.portableProfileJson
+import com.wdtt.client.needsPersonalRooms
 import com.wdtt.client.DeviceIdentity
 import com.wdtt.client.DeviceEnrollmentClient
 import com.wdtt.client.DeviceEnrollmentLink
-import com.wdtt.client.ServerVKClient
-import com.wdtt.client.ServerVKSettings
 import com.wdtt.client.VKHashSource
+import com.wdtt.client.SubscriptionImport
 import com.wdtt.client.WorkspaceCallLink
 import com.wdtt.client.effectiveVkHashes
 import com.wdtt.client.ProfilesStore
@@ -112,6 +115,7 @@ import androidx.compose.material.SwipeToDismiss
 import androidx.compose.material.DismissValue
 import androidx.compose.material.DismissDirection
 import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Share
@@ -136,6 +140,7 @@ fun ProfilesTab(
     requestCreateProfile: Boolean = false,
     onCreateProfileHandled: () -> Unit = {},
     onCreateFlowFinished: () -> Unit = {},
+    onExistingInvitation: (String) -> Unit = {},
     onCreateVps: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -215,25 +220,11 @@ fun ProfilesTab(
                 try {
                     withContext(Dispatchers.IO) {
                         val jsonArray = JSONArray()
-                        profiles.forEach { p ->
-                            val obj = JSONObject()
-                            obj.put("id", p.id)
-                            obj.put("name", p.name)
-                            obj.put("peer", p.peer)
-                            obj.put("vkHashes", p.vkHashes.takeIf {
-                                p.vkHashSource == VKHashSource.PROVIDED || p.vkHashSource == VKHashSource.UNSPECIFIED
-                            }.orEmpty())
-                            obj.put("workersPerHash", p.workersPerHash)
-                            obj.put("listenPort", p.listenPort)
-                            obj.put("password", p.password)
-                            obj.put("vkSource", p.vkHashSource.storedValue)
-                            if (p.vkHashSource == VKHashSource.SERVER && p.serverVK.endpoint.isNotBlank()) {
-                                obj.put("serverVKURL", p.serverVK.endpoint)
-                            }
-                            val groupName = groups.find { it.id == p.groupId }?.name ?: ""
-                            obj.put("groupName", groupName)
-                            jsonArray.put(obj)
+                        profiles.filter { it.invitationId.isBlank() }.forEach { p ->
+                            val groupName = groups.find { it.id == p.groupId }?.name.orEmpty()
+                            jsonArray.put(p.portableProfileJson().put("groupName", groupName))
                         }
+                        require(jsonArray.length() > 0) { "Гостевые подключения передаются через QR добавления устройства." }
                         context.contentResolver.openOutputStream(uri)?.use { os ->
                             ZipOutputStream(os).use { zos ->
                                 val entry = ZipEntry("profiles.json")
@@ -258,23 +249,10 @@ fun ProfilesTab(
                     withContext(Dispatchers.IO) {
                         val jsonArray = JSONArray()
                         val profilesToExport = if (groupToExport != null) profiles.filter { it.groupId == groupToExport!!.id } else profiles
-                        profilesToExport.forEach { p ->
-                            val obj = JSONObject()
-                            obj.put("id", p.id)
-                            obj.put("name", p.name)
-                            obj.put("peer", p.peer)
-                            obj.put("vkHashes", p.vkHashes.takeIf {
-                                p.vkHashSource == VKHashSource.PROVIDED || p.vkHashSource == VKHashSource.UNSPECIFIED
-                            }.orEmpty())
-                            obj.put("workersPerHash", p.workersPerHash)
-                            obj.put("listenPort", p.listenPort)
-                            obj.put("password", p.password)
-                            obj.put("vkSource", p.vkHashSource.storedValue)
-                            if (p.vkHashSource == VKHashSource.SERVER && p.serverVK.endpoint.isNotBlank()) {
-                                obj.put("serverVKURL", p.serverVK.endpoint)
-                            }
-                            jsonArray.put(obj)
+                        profilesToExport.filter { it.invitationId.isBlank() }.forEach { p ->
+                            jsonArray.put(p.portableProfileJson())
                         }
+                        require(jsonArray.length() > 0) { "Гостевые подключения передаются через QR добавления устройства." }
                         context.contentResolver.openOutputStream(uri)?.use { os ->
                             val output = if (groupToExport != null) {
                                 val rootObj = JSONObject()
@@ -312,36 +290,12 @@ fun ProfilesTab(
                                     if (entry.name.endsWith(".json")) {
                                         val content = zis.bufferedReader(Charsets.UTF_8).readText()
                                         val jsonArray = JSONArray(content)
-                                        val localGroupsCache = mutableMapOf<String, String>()
-
-                                        for (i in 0 until jsonArray.length()) {
-                                            val obj = jsonArray.getJSONObject(i)
-                                            val name = obj.optString("name", "Imported")
-                                            val peer = obj.optString("peer", "")
-                                            val vkHashes = obj.optString("vkHashes", "")
-                                            val workers = obj.optInt("workersPerHash", 9)
-                                            val port = obj.optInt("listenPort", 9000)
-                                            val pass = obj.optString("password", "")
-                                            val vkSource = VKHashSource.fromStored(obj.optString("vkSource"))
-                                            val serverVkUrl = obj.optString("serverVKURL").trim()
-                                            val groupName = obj.optString("groupName", "")
-                                            
-                                            val targetGroupId = if (groupName.isNotBlank()) {
-                                                localGroupsCache.getOrPut(groupName.trim().lowercase()) {
-                                                    profilesStore.resolveGroupIdForImport(groupName)
-                                                }
-                                            } else {
-                                                ""
-                                            }
-                                            
-                                            val created = profilesStore.createProfile(name, peer, vkHashes, workers, port, pass, targetGroupId)
-                                            profilesStore.saveProfile(created.copy(
-                                                vkHashSource = vkSource,
-                                                serverVK = ServerVKSettings(
-                                                    endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty(),
-                                                ),
-                                            ))
-                                            importedCount++
+                                        val parsed = SubscriptionImport.parsePayload(content)
+                                            ?: error(SubscriptionImport.INCOMPLETE_INVITATION)
+                                        fun folder(index: Int) = jsonArray.getJSONObject(index).optString("groupName", "").trim()
+                                        val byFolder = parsed.profiles.withIndex().groupBy { folder(it.index).lowercase() }
+                                        for (rows in byFolder.values) {
+                                            importedCount += profilesStore.importLocalGroup(folder(rows.first().index), rows.map { it.value })
                                         }
                                         break
                                     }
@@ -350,7 +304,7 @@ fun ProfilesTab(
                             }
                         }
                     }
-                    Toast.makeText(context, "Импортировано профилей: $importedCount", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, if (importedCount == 0) "Новых подключений нет" else "Импортировано профилей: $importedCount", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     Toast.makeText(context, "Ошибка импорта: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -389,6 +343,11 @@ fun ProfilesTab(
     var showAddSubscriptionDialog by rememberSaveable { mutableStateOf(false) }
     var savingSubscription by remember { mutableStateOf(false) }
     var refreshingSubId by remember { mutableStateOf<String?>(null) }
+    val refreshSub = subscriptionRefreshAction(
+        profilesStore, { refreshingSubId = it },
+        onSuccess = { Toast.makeText(context, "Обновлено профилей: $it", Toast.LENGTH_SHORT).show() },
+        onError = { Toast.makeText(context, "Ошибка: $it", Toast.LENGTH_LONG).show() },
+    )
     var deleteSubTarget by remember { mutableStateOf<ProfileSubscription?>(null) }
     var selectedFilterGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var moveToGroupTarget by rememberSaveable { mutableStateOf<ConnectionProfile?>(null) }
@@ -407,6 +366,16 @@ fun ProfilesTab(
     val savedManualPortsEnabled by settingsStore.manualPortsEnabled.collectAsStateWithLifecycle(initialValue = false)
     val advancedMode by settingsStore.advancedMode.collectAsStateWithLifecycle(initialValue = false)
 
+    var incompleteInvitation by rememberSaveable { mutableStateOf(false) }
+    if (incompleteInvitation) {
+        AlertDialog(
+            onDismissRequest = { incompleteInvitation = false },
+            title = { Text("Не удалось добавить подключение") },
+            text = { Text(SubscriptionImport.INCOMPLETE_INVITATION) },
+            confirmButton = { TextButton(onClick = { incompleteInvitation = false }) { Text("Понятно") } },
+        )
+    }
+
     fun prepareImport(rawText: String) {
         val trimmed = rawText.trim()
         if (trimmed.startsWith("qwdtt://enroll", ignoreCase = true)) {
@@ -422,7 +391,12 @@ fun ProfilesTab(
         }
         val parsed = parseMultipleConfigs(rawText)
         if (parsed == null) {
-            Toast.makeText(context, "Ссылка или файл не распознаны", Toast.LENGTH_LONG).show()
+            if (trimmed.startsWith("qwdtt:", true) || trimmed.startsWith("wdtt:", true) ||
+                trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                incompleteInvitation = true
+            } else {
+                Toast.makeText(context, "Ссылка или файл не распознаны", Toast.LENGTH_LONG).show()
+            }
             return
         }
         showCreateSheet = false
@@ -515,20 +489,29 @@ fun ProfilesTab(
         }
     }
 
+    val ownedServers by remember(context) { ServersStore(context) }.servers.collectAsStateWithLifecycle(initialValue = emptyList())
+    fun canEditTechnical(profile: ConnectionProfile) = advancedMode &&
+        profile.canEditTechnicalSettings(ownedServers.any { it.id == profile.id })
+
     fun openEditor(profile: ConnectionProfile? = null) {
+        if (!advancedMode || (profile != null && !canEditTechnical(profile))) return
+        val allowDefaults = profiles.firstOrNull { it.id == currentProfileId }?.let(::canEditTechnical) == true
         editingProfileId = profile?.id
         nameInput = profile?.name ?: ""
-        peerInput = profile?.peer ?: currentPeer
-        hashesInput = profile?.vkHashes ?: currentHashes
+        peerInput = profile?.peer ?: currentPeer.takeIf { allowDefaults }.orEmpty()
+        hashesInput = if (profile?.vkHashSource == VKHashSource.PERSONAL)
+            profile.personalVkHashes.ifBlank { profile.vkHashes } else profile?.vkHashes ?: currentHashes.takeIf { allowDefaults }.orEmpty()
         workersInput = (profile?.workersPerHash ?: currentWorkers).toString()
         portInput = (profile?.listenPort ?: currentPort).toString()
         portInput = (profile?.listenPort ?: currentPort).toString()
-        passwordInput = profile?.password ?: currentPassword
+        passwordInput = profile?.password ?: currentPassword.takeIf { allowDefaults }.orEmpty()
         useGlobalHashesInput = profile?.useGlobalHashes ?: true
         editorVisible = true
     }
 
-    val editingWorkspace = profiles.firstOrNull { it.id == editingProfileId }?.vkHashSource == VKHashSource.WORKSPACE
+    val editingSource = profiles.firstOrNull { it.id == editingProfileId }?.vkHashSource
+    val editingWorkspace = editingSource == VKHashSource.WORKSPACE
+    val editRoomList = !editingWorkspace && editingSource != VKHashSource.SERVER && editingSource != VKHashSource.CATALOG
 
     fun saveEditor() {
         if (!editorVisible) return
@@ -541,7 +524,7 @@ fun ProfilesTab(
         val port = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9000
         val password = passwordInput
         
-        if (name.isBlank() || peer.isBlank() || (!editingWorkspace && !useGlobalHashesInput && hashes.isBlank()) || password.isBlank()) {
+        if (name.isBlank() || peer.isBlank() || (editRoomList && !useGlobalHashesInput && hashes.isBlank()) || password.isBlank()) {
             editorVisible = true // Revert if validation fails
             return
         }
@@ -557,26 +540,25 @@ fun ProfilesTab(
                 val diagKey = existingProfile.diagKey.takeIf {
                     PeerAddress.host(existingProfile.peer).equals(PeerAddress.host(peer), ignoreCase = true)
                 }.orEmpty()
-                val updated = if (existingProfile.vkHashSource == VKHashSource.WORKSPACE) {
-                    existingProfile.copy(
-                        name = name, peer = peer, listenPort = port, password = password,
-                        diagKey = diagKey, useGlobalHashes = false,
-                    )
-                } else {
-                    ConnectionProfile(
-                        id = currentEditId, name = name, peer = peer, vkHashes = hashes,
-                        workersPerHash = workers, listenPort = port, password = password,
-                        trafficMb = existingProfile.trafficMb, groupId = existingProfile.groupId,
-                        useGlobalHashes = useGlobal, diagKey = diagKey,
-                    )
+                val updated = existingProfile.copy(
+                    name = name, peer = peer, listenPort = port, password = password, diagKey = diagKey,
+                    workersPerHash = if (editingWorkspace) existingProfile.workersPerHash else workers,
+                    vkHashes = if (editRoomList) hashes else existingProfile.vkHashes,
+                    personalVkHashes = if (editingSource == VKHashSource.PERSONAL && !useGlobal)
+                        hashes else existingProfile.personalVkHashes,
+                    useGlobalHashes = editRoomList && useGlobal,
+                )
+                runCatching { profilesStore.saveTechnicalEdit(existingProfile, updated) }.onFailure {
+                    Toast.makeText(context, it.message ?: "Не удалось сохранить параметры", Toast.LENGTH_LONG).show()
+                    return@launch
                 }
-                profilesStore.saveProfile(updated)
             }
             onCreateFlowFinished()
         }
     }
 
-    if (editorVisible) {
+    if (editorVisible && advancedMode &&
+        (editingProfileId == null || profiles.any { it.id == editingProfileId && canEditTechnical(it) })) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { editorVisible = false; onCreateFlowFinished() },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -604,7 +586,7 @@ fun ProfilesTab(
                                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                             )
                         }
-                        if (!editingWorkspace) {
+                        if (editRoomList) {
                             SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
                             SLCard {
                                 SLMenuRow(
@@ -634,7 +616,7 @@ fun ProfilesTab(
                         }
                         SLPrimaryButton(
                             "Сохранить",
-                            enabled = nameInput.trim().isNotEmpty() && peerInput.trim().isNotEmpty() && passwordInput.isNotEmpty() && (editingWorkspace || useGlobalHashesInput || hashesInput.trim().isNotEmpty()),
+                            enabled = nameInput.trim().isNotEmpty() && peerInput.trim().isNotEmpty() && passwordInput.isNotEmpty() && (!editRoomList || useGlobalHashesInput || hashesInput.trim().isNotEmpty()),
                             onClick = ::saveEditor,
                         )
                         Text("Ручной ввод доступен в расширенном режиме. Для готового сервера удобнее использовать ссылку, QR-код или файл .qwdtt.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
@@ -715,7 +697,7 @@ fun ProfilesTab(
                 val target = moveToGroupTarget!!
                 scope.launch {
                     try {
-                        profilesStore.saveProfile(target.copy(groupId = groupId))
+                        profilesStore.updateLocalIdentity(target.id, groupId)
                     } catch (e: Exception) {
                         Toast.makeText(context, e.message ?: "Ошибка", Toast.LENGTH_LONG).show()
                     }
@@ -776,25 +758,58 @@ fun ProfilesTab(
 
     if (scannedProfile != null) {
         val profile = scannedProfile!!
-        SLFullScreenSheet(title = "Импорт профиля", onDismiss = { scannedProfile = null; onCreateFlowFinished() }) {
-            SLCard {
-                SLMenuRow(profile.name, profile.peer, Icons.Filled.Download, tint = MaterialTheme.colorScheme.primary)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (profile.vkHashSource == VKHashSource.WORKSPACE) {
-                    SLValueRow("Источник доступа", "VK WorkSpace")
-                    SLValueRow("Потоков", "1")
-                } else {
-                    SLValueRow("Потоков", profile.workersPerHash.toString())
+        val existing = profile.existingInvitation(profiles.filterNot { it.groupId in subscriptionGroupIds })
+        SLFullScreenSheet(title = if (existing == null) "Импорт профиля" else "Подключение уже добавлено", onDismiss = { scannedProfile = null; onCreateFlowFinished() }) {
+            if (existing != null) {
+                SLCard {
+                    SLMenuRow(existing.name, existing.peer, Icons.Filled.Link)
+                    Text("Сохранённые настройки останутся без изменений.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                SLCard {
+                    SLMenuRow(profile.name, profile.peer, Icons.Filled.Download, tint = MaterialTheme.colorScheme.primary)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SLValueRow("VK-хешей", profile.vkHashes.split(",").count { it.isNotBlank() }.toString())
+                    if (profile.vkHashSource == VKHashSource.WORKSPACE) {
+                        SLValueRow("Источник доступа", "VK WorkSpace")
+                        SLValueRow("Потоков", "1")
+                        if (profile.workspaceCallLink.isBlank()) {
+                            Text("После сохранения откройте подключение и нажмите «Настроить WorkSpace». Создайте звонок или вставьте свою ссылку.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        if (profile.vkHashSource != VKHashSource.UNSPECIFIED) {
+                            SLValueRow("Источник доступа", vkSourceTitle(profile.vkHashSource.storedValue))
+                        }
+                        SLValueRow("Потоков", profile.workersPerHash.toString())
+                        if (profile.vkHashes.isNotBlank()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SLValueRow("VK-хешей", com.wdtt.client.VkRoomPool.parse(profile.vkHashes).size.toString())
+                        }
+                    }
+                }
+                if (profile.needsPersonalRooms) {
+                    Text("После сохранения нажмите «Настроить личный VK» и создайте свои хеши.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                } else if (profile.vkHashSource in setOf(VKHashSource.PROVIDED, VKHashSource.UNSPECIFIED) &&
+                    profile.effectiveVkHashes(globalHashes).isBlank()) {
+                    Text("VK-хеш не указан. После сохранения добавьте его в настройках профиля.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
-            if (profile.vkHashSource != VKHashSource.WORKSPACE && profile.vkHashes.isBlank()) {
-                Text("VK-хеш не указан. После сохранения добавьте его в настройках профиля.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
-            }
-            SLPrimaryButton("Сохранить подключение", onClick = {
+            SLPrimaryButton(if (existing == null) "Сохранить подключение" else "Открыть подключение", onClick = {
                 scope.launch {
-                    profilesStore.saveProfile(profile)
+                    val result = profilesStore.importLocalProfile(profile)
+                    if (result.alreadyAdded) {
+                        scannedProfile = null
+                        Toast.makeText(context, "Подключение уже добавлено", Toast.LENGTH_SHORT).show()
+                        onExistingInvitation(result.id)
+                        return@launch
+                    }
+                    if (profilesStore.profiles.first().singleOrNull()?.id == profile.id &&
+                        !com.wdtt.client.TunnelManager.running.value &&
+                        !com.wdtt.client.TunnelManager.isConnecting.value &&
+                        !com.wdtt.client.TunnelManager.isReconnecting.value) {
+                        profilesStore.applyProfile(context, profile.id)
+                    }
                     Toast.makeText(context, "Профиль «${profile.name}» сохранён", Toast.LENGTH_SHORT).show()
                     scannedProfile = null
                     onCreateFlowFinished()
@@ -897,6 +912,7 @@ fun ProfilesTab(
             val existingGroup = groups.find { it.name.equals(folderNameInput.trim(), ignoreCase = true) }
             if (existingGroup != null) Text(
                 if (subscriptionGroupIds.contains(existingGroup.id)) "«${existingGroup.name}» — папка подписки. Импорт недоступен."
+                else if (list.any { it.invitationId.isNotBlank() }) "Уже добавленные приглашения сохранят свои настройки."
                 else "Папка «${existingGroup.name}» уже есть — её профили будут заменены.",
                 color = MaterialTheme.colorScheme.error,
                 fontSize = 13.sp,
@@ -914,8 +930,8 @@ fun ProfilesTab(
                                 Toast.makeText(context, "«$finalName» — подписка, импорт запрещён", Toast.LENGTH_LONG).show()
                                 return@launch
                             }
-                            try {
-                                profilesStore.importProfilesToGroup(finalName, list)
+                            val added = try {
+                                profilesStore.importLocalGroup(finalName, list)
                             } catch (e: Exception) {
                                 Toast.makeText(context, e.message ?: "Ошибка импорта", Toast.LENGTH_LONG).show()
                                 return@launch
@@ -923,7 +939,9 @@ fun ProfilesTab(
                             val replaced = groups.any { it.name.equals(finalName, ignoreCase = true) }
                             Toast.makeText(
                                 context,
-                                if (replaced) "Папка «$finalName» заменена (${list.size} проф.)"
+                                if (added == 0) "Подключения уже добавлены"
+                                else if (list.any { it.invitationId.isNotBlank() }) "Добавлено подключений — $added"
+                                else if (replaced) "Папка «$finalName» заменена (${list.size} проф.)"
                                 else "Импортировано профилей: ${list.size}",
                                 Toast.LENGTH_SHORT
                             ).show()
@@ -1195,21 +1213,7 @@ fun ProfilesTab(
             SubscriptionInfoCard(
                 sub = sub,
                 isRefreshing = refreshingSubId == sub.id,
-                onRefresh = {
-                    refreshingSubId = sub.id
-                    scope.launch {
-                        val result = profilesStore.refreshSubscription(sub.id)
-                        refreshingSubId = null
-                        result.fold(
-                            onSuccess = { count ->
-                                Toast.makeText(context, "Обновлено профилей: $count", Toast.LENGTH_SHORT).show()
-                            },
-                            onFailure = { e ->
-                                Toast.makeText(context, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        )
-                    }
-                },
+                onRefresh = { refreshSub(sub) },
                 onDelete = { deleteSubTarget = sub },
                 onOpenGroup = if (selectedFilterGroup == null && sub.groupId.isNotBlank()) {
                     { selectedFilterGroup = sub.groupId }
@@ -1603,7 +1607,7 @@ fun ProfilesTab(
 
                                 Spacer(Modifier.width(8.dp))
 
-                                androidx.compose.material3.FilledIconButton(
+                                if (canEditTechnical(profile)) androidx.compose.material3.FilledIconButton(
                                     onClick = { openEditor(profile) },
                                     modifier = Modifier.size(28.dp),
                                     colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
@@ -1724,7 +1728,9 @@ fun ProfilesTab(
         }
     }
 
-    if (showCreateSheet) {
+    // A cold-start deep link also requests the full-screen add dialog.
+    // Keep only one window visible until the import error is dismissed.
+    if (showCreateSheet && !incompleteInvitation) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { showCreateSheet = false; onCreateFlowFinished() },
             properties = androidx.compose.ui.window.DialogProperties(
@@ -1876,121 +1882,6 @@ private fun ProfileLabeledField(
 }
 
 
-private fun parseQrConfig(rawText: String): ConnectionProfile? {
-    val trimmed = rawText.trim()
-    if (trimmed.isEmpty()) return null
-
-    // 0. Try legacy original WDTT scheme
-    if (trimmed.startsWith("wdtt://")) {
-        try {
-            // wdtt://<server_ip>:<dtls_port>:<wg_port>:<local_port>:<password>:<vk_hash>
-            val parts = trimmed.removePrefix("wdtt://").split(":")
-            if (parts.size >= 6) {
-                val ip = parts[0]
-                val dtlsPort = parts[1]
-                val localPort = parts[3].toIntOrNull() ?: 9000
-                val pass = parts[4]
-                val hash = parts.drop(5).joinToString(":")
-                return ConnectionProfile(
-                    id = UUID.randomUUID().toString(),
-                    name = "WDTT $ip",
-                    peer = "$ip:$dtlsPort",
-                    vkHashes = hash,
-                    workersPerHash = 9,
-                    listenPort = localPort,
-                    password = pass
-                )
-            }
-        } catch (e: Exception) {
-            // continue parsing if failed
-        }
-    }
-
-    // 1. Try URL scheme
-    if (trimmed.startsWith("qwdtt://config") || trimmed.startsWith("qwdtt:config")) {
-        try {
-            val uri = android.net.Uri.parse(trimmed.replace("qwdtt:config", "qwdtt://config"))
-            val name = uri.getQueryParameter("name") ?: "QR Профиль"
-            val peerRaw = uri.getQueryParameter("peer") ?: return null
-            val dtlsPortParam = uri.getQueryParameter("dtls_port") ?: uri.getQueryParameter("server_port")
-            val peer = if (dtlsPortParam != null) {
-                PeerAddress.ensurePort(peerRaw, dtlsPortParam.toIntOrNull()?.coerceIn(1, 65535) ?: 56000)
-            } else {
-                peerRaw
-            }
-            val hashes = uri.getQueryParameter("hashes") ?: ""
-            val vkSource = VKHashSource.fromStored(uri.getQueryParameter("vkSource"))
-            val serverVkUrl = uri.getQueryParameter("serverVKURL").orEmpty().trim()
-            val workspaceCallLink = (uri.getQueryParameter("workspaceCallLink") ?: uri.getQueryParameter("callLink")).orEmpty().trim()
-            val workers = uri.getQueryParameter("workers")?.toIntOrNull() ?: 18
-            val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 9000
-            val pass = uri.getQueryParameter("pass") ?: ""
-            return ConnectionProfile(
-                id = UUID.randomUUID().toString(),
-                name = name,
-                peer = peer,
-                vkHashes = hashes,
-                workersPerHash = workers,
-                listenPort = port,
-                password = pass,
-                useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
-                diagKey = uri.getQueryParameter("dk").orEmpty().trim(),
-                vkHashSource = vkSource,
-                personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
-                serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
-                workspaceCallLink = workspaceCallLink,
-            )
-        } catch (e: Exception) {
-            // fallback
-        }
-    }
-
-    // 2. Try JSON (raw or base64)
-    var jsonStr = trimmed
-    if (!trimmed.startsWith("{")) {
-        try {
-            val decodedBytes = android.util.Base64.decode(trimmed, android.util.Base64.DEFAULT)
-            jsonStr = String(decodedBytes, Charsets.UTF_8).trim()
-        } catch (e: Exception) {
-            // not base64
-        }
-    }
-
-    if (jsonStr.startsWith("{")) {
-        try {
-            val jsonObj = JSONObject(jsonStr)
-            val name = jsonObj.optString("name", "QR Профиль")
-            val peer = jsonObj.getString("peer")
-            val hashes = jsonObj.optString("hashes", jsonObj.optString("vkHashes", ""))
-            val workers = jsonObj.optInt("workers", jsonObj.optInt("workersPerHash", 18))
-            val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
-            val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
-            val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
-            val serverVkUrl = jsonObj.optString("serverVKURL").trim()
-            val workspaceCallLink = jsonObj.optString("workspaceCallLink", jsonObj.optString("callLink")).trim()
-            return ConnectionProfile(
-                id = UUID.randomUUID().toString(),
-                name = name,
-                peer = peer,
-                vkHashes = hashes,
-                workersPerHash = workers,
-                listenPort = port,
-                password = pass,
-                useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
-                diagKey = jsonObj.optString("diagKey", jsonObj.optString("dk", "")).trim(),
-                vkHashSource = vkSource,
-                personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
-                serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
-                workspaceCallLink = workspaceCallLink,
-            )
-        } catch (e: Exception) {
-            // invalid json
-        }
-    }
-
-    return null
-}
-
 private data class ParsedSubscription(
     val profiles: List<ConnectionProfile>,
     val suggestedName: String? = null,
@@ -2001,12 +1892,7 @@ private data class ParsedSubscription(
 )
 
 private fun parseMultipleConfigs(rawText: String): ParsedSubscription? {
-    val parsed = com.wdtt.client.SubscriptionImport.parsePayload(rawText) ?: run {
-        val single = parseQrConfig(rawText) ?: return null
-        // The legacy fallback must not bypass WorkSpace validation in SubscriptionImport.
-        if (single.vkHashSource == VKHashSource.WORKSPACE) return null
-        return ParsedSubscription(profiles = listOf(single), suggestedName = single.name)
-    }
+    val parsed = SubscriptionImport.parseLocalPayload(rawText) ?: return null
     return ParsedSubscription(
         profiles = parsed.profiles,
         suggestedName = parsed.subscriptionName,

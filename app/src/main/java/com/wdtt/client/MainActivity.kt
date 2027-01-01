@@ -142,6 +142,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var preparingProfile: kotlinx.coroutines.Job? = null
+
+    /** Both the home button and profile detail use this foreground-only flow.
+     * Reconnects, notification actions and service restarts never open VK. */
+    internal fun connectSelectedProfile(request: ConnectionProfile) {
+        if (preparingProfile?.isActive == true || pendingAfterVpnGranted != null) return
+        val profiles = ProfilesStore(applicationContext)
+        val settings = SettingsStore(applicationContext)
+        suspend fun stillSelected(): Boolean = settings.currentProfileId.first() == request.id &&
+            request.matchesConnectionRequest(profiles.getProfileOnce(request.id))
+        fun changed() = Toast.makeText(this, "Подключение изменилось. Повторите попытку.", Toast.LENGTH_LONG).show()
+        preparingProfile = lifecycleScope.launch {
+            if (!stillSelected()) return@launch changed()
+            if (request.needsFirstVKLogin(VkSelectedCredential.hasStored(applicationContext))) {
+                try {
+                    ProfileSyncCoordinator.withSessionEditing(this@MainActivity, request.id) {
+                        if (!stillSelected()) return@withSessionEditing
+                        if (!VkSelectedCredential.hasStored(applicationContext)) {
+                            VkAuthWebViewManager.loginOnly(this@MainActivity).getOrThrow()
+                            check(VkAuthWebViewManager.hasVkAuthorization())
+                        }
+                    }
+                } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                    Toast.makeText(this@MainActivity, "Время входа в VK истекло.", Toast.LENGTH_LONG).show()
+                    return@launch
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Вход в VK не завершён. VPN не запущен.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                if (!stillSelected()) return@launch changed()
+            }
+            prepareVpnThen {
+                lifecycleScope.launch {
+                    if (stillSelected()) TunnelControl.startFromSavedSettings(applicationContext) else changed()
+                }
+            }
+        }
+    }
+
     fun prepareVpnThen(onGranted: () -> Unit) {
         val vpnIntent = android.net.VpnService.prepare(this)
         if (vpnIntent != null) {
@@ -413,6 +454,7 @@ fun MainScreen(settingsStore: SettingsStore) {
     VisibleEffect(liveStats, detailedStats) {
         TunnelManager.setUiDemand(liveStats, detailedStats)
     }
+    var invitationToOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var connectionsManager by rememberSaveable { mutableStateOf(false) }
     var showNewVpsWizard by rememberSaveable { mutableStateOf(false) }
     var requestCreateProfile by remember { mutableStateOf(false) }
@@ -515,8 +557,9 @@ fun MainScreen(settingsStore: SettingsStore) {
             result.failed > 0 && result.refreshedOk == 0 -> {
                 Toast.makeText(
                     context,
-                    "Не удалось обновить подписки",
-                    Toast.LENGTH_SHORT
+                    if (result.failed == 1) SubscriptionImport.UNAVAILABLE
+                    else "Не удалось обновить подписки. Повторите попытку позже или обратитесь к администратору.",
+                    Toast.LENGTH_LONG
                 ).show()
             }
             result.failed > 0 -> {
@@ -669,15 +712,16 @@ fun MainScreen(settingsStore: SettingsStore) {
                     when (tab) {
                         0 -> ShadowLinkHome(
                             settingsStore = settingsStore,
-                            onConnect = {
-                                (context as? MainActivity)?.prepareVpnThen {
-                                    TunnelControl.startFromSavedSettings(context)
-                                }
-                            },
+                            onConnect = { profile -> (context as? MainActivity)?.connectSelectedProfile(profile) },
                             onDisconnect = { TunnelControl.stop(context) },
                             onOpenConnections = {
                                 requestCreateProfile = true
                                 connectionsManager = true
+                                selectedTab = 1
+                            },
+                            onChooseConnection = {
+                                requestCreateProfile = false
+                                connectionsManager = false
                                 selectedTab = 1
                             },
                         )
@@ -690,6 +734,10 @@ fun MainScreen(settingsStore: SettingsStore) {
                                     requestCreateProfile = requestCreateProfile,
                                     onCreateProfileHandled = { requestCreateProfile = false },
                                     onCreateFlowFinished = { connectionsManager = false },
+                                    onExistingInvitation = { id ->
+                                        invitationToOpen = id
+                                        connectionsManager = false
+                                    },
                                     onCreateVps = {
                                         connectionsManager = false
                                         showNewVpsWizard = true
@@ -699,6 +747,8 @@ fun MainScreen(settingsStore: SettingsStore) {
                         } else {
                             ShadowLinkConnections(
                                 settingsStore = settingsStore,
+                                invitationToOpen = invitationToOpen,
+                                onInvitationOpened = { invitationToOpen = null },
                                 onAdd = { requestCreateProfile = true; connectionsManager = true },
                                 onOpenVps = { if (hasManagedVps) selectedTab = 2 },
                                 onProfileApplied = { selectedTab = 0 },

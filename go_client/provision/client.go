@@ -90,6 +90,9 @@ type MigrationRequest struct {
 
 // No arbitrary panel path, password or shell command can cross this boundary.
 type GuestRequest struct {
+	VKSource          string   `json:"vkSource,omitempty"`
+	WorkspaceCallLink string   `json:"workspaceCallLink,omitempty"`
+	CatalogOffset     int      `json:"catalogOffset,omitempty"`
 	Operation         string   `json:"operation"`
 	ID                string   `json:"id"`
 	Label             string   `json:"label"`
@@ -108,6 +111,12 @@ func (g *GuestRequest) valid() bool {
 	if g == nil {
 		return false
 	}
+	if g.Operation != "create" && (g.VKSource != "" || g.WorkspaceCallLink != "" || len(g.Hashes) != 0) {
+		return false
+	}
+	if g.Operation == "catalog" {
+		return g.CatalogOffset >= 0 && g.CatalogOffset <= 1000000 && g.ID == ""
+	}
 	if g.Operation == "list" {
 		return true
 	}
@@ -117,6 +126,10 @@ func (g *GuestRequest) valid() bool {
 	switch g.Operation {
 	case "export", "revoke":
 		return true
+	case "pause", "resume":
+		return g.DeviceID == "" && g.MutationID == "" && !g.ResumeAccess
+	case "disconnect":
+		return regexp.MustCompile(`^[a-fA-F0-9-]{36}$`).MatchString(g.MutationID) && g.DeviceID == "" && !g.ResumeAccess
 	case "reset":
 		return regexp.MustCompile(`^[a-fA-F0-9-]{36}$`).MatchString(g.MutationID)
 	case "detach":
@@ -137,7 +150,23 @@ func (g *GuestRequest) valid() bool {
 		if g.TrafficLimitBytes != nil && (*g.TrafficLimitBytes < 0 || *g.TrafficLimitBytes > 100000*1024*1024*1024) {
 			return false
 		}
-		if strings.TrimSpace(g.Label) == "" || len([]rune(g.Label)) > 60 || strings.ContainsAny(g.Label, "\x00\r\n") || g.MaxDevices < 1 || g.MaxDevices > 20 || g.ExpiresAt < 0 || len(g.Hashes) > 4 {
+		if strings.TrimSpace(g.Label) == "" || len([]rune(g.Label)) > 60 || strings.ContainsAny(g.Label, "\x00\r\n") || g.MaxDevices < 1 || g.MaxDevices > 20 || g.ExpiresAt < 0 || len(g.Hashes) > 10 {
+			return false
+		}
+		if g.VKSource != "workspace" && g.WorkspaceCallLink != "" {
+			return false
+		}
+		switch g.VKSource {
+		case "": // Legacy client, inferred from hashes.
+		case "personal", "server", "workspace":
+			if len(g.Hashes) != 0 || (g.WorkspaceCallLink != "" && !workspacePattern.MatchString(g.WorkspaceCallLink)) {
+				return false
+			}
+		case "provided", "catalog":
+			if len(g.Hashes) == 0 {
+				return false
+			}
+		default:
 			return false
 		}
 		seen := map[string]bool{}
@@ -193,6 +222,7 @@ func success(value any) Response {
 	return Response{OK: true, Data: b}
 }
 
+var workspacePattern = regexp.MustCompile("^https://calls[.]myteam[.]mail[.]ru/join/[A-Za-z0-9_-]{1,256}$")
 var hashPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,512}$`)
 
 func (r Request) validate() bool {
@@ -996,8 +1026,13 @@ func commandStream(client *ssh.Client, cmd string, payload io.Reader) Response {
 			// Only translate exact known messages. Never return arbitrary remote
 			// stderr, which can include credentials in third-party exceptions.
 			codes := map[string]string{
+				"Server VK is not ready":                                     "guest_vk_unavailable",
+				"VK broker is unavailable":                                   "guest_broker_unavailable",
+				"Catalog room is not approved":                               "guest_catalog_unavailable",
+				"Invalid VK source":                                          "guest_source_invalid",
 				"Server user limit reached":                                  "guest_limit",
 				"Guest access is inactive":                                   "guest_inactive",
+				"Guest traffic limit reached":                                "guest_traffic_limit",
 				"Guest access not found":                                     "guest_missing",
 				"Invitation already exists with different settings":          "guest_conflict",
 				"Guest quota update was not confirmed":                       "guest_quota_unconfirmed",

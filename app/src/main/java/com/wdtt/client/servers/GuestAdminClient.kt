@@ -23,7 +23,54 @@ data class ManagedGuest(
     val uploadBytes: Long?,
     val downloadBytes: Long?,
     val trafficLimitBytes: Long?,
-)
+    val paused: Boolean = false,
+    val disconnectSupported: Boolean = false,
+    val source: VKHashSource = VKHashSource.UNSPECIFIED,
+) {
+    val editable get() = !revoked && !pending && trafficLimitBytes != null &&
+        downloadMbps != null && uploadMbps != null
+    val canDetach get() = !revoked && !pending && mutationsSupported
+    val quotaReached get() = trafficLimitBytes != null && trafficLimitBytes > 0 &&
+        uploadBytes != null && downloadBytes != null && uploadBytes >= trafficLimitBytes - downloadBytes
+
+    fun expired(now: Long = System.currentTimeMillis() / 1000L) = expiresAt > 0 && expiresAt <= now
+
+    fun canConnect(now: Long = System.currentTimeMillis() / 1000L) =
+        active && !pending && !revoked && !paused && !expired(now) && !quotaReached
+
+    fun allows(action: GuestAction, now: Long = System.currentTimeMillis() / 1000L): Boolean = when (action) {
+        GuestAction.DISCONNECT -> canConnect(now) && disconnectSupported
+        GuestAction.PAUSE -> canConnect(now) && editable
+        GuestAction.RESUME -> !active && editable && !expired(now) && !quotaReached
+        GuestAction.RESET -> canDetach && uploadBytes != null && downloadBytes != null
+        GuestAction.REVOKE -> !revoked && (pending || canConnect(now))
+        GuestAction.DELETE -> deleteSupported
+    }
+
+    fun statusTitle(now: Long = System.currentTimeMillis() / 1000L): String = when {
+        revoked -> "Доступ отозван"
+        pending -> "Ожидает подтверждения"
+        paused -> "Приостановлен"
+        quotaReached -> "Лимит исчерпан"
+        expired(now) -> "Срок истёк"
+        !active -> "Отключён"
+        online -> "Онлайн"
+        else -> "Активен"
+    }
+}
+
+enum class GuestAction(val operation: String, val requiresReceipt: Boolean = false) {
+    DISCONNECT("disconnect", true), PAUSE("pause"), RESUME("resume"),
+    RESET("reset", true), REVOKE("revoke"), DELETE("delete", true);
+
+    fun confirmed(data: JSONObject): Boolean = when (this) {
+        DISCONNECT -> data.opt("disconnected") == true && data.opt("updated") == true
+        PAUSE, RESUME -> data.opt("updated") == true && data.opt("paused") == (this == PAUSE)
+        RESET -> data.opt("updated") == true
+        REVOKE -> data.opt("revoked") == true
+        DELETE -> data.opt("deleted") == true
+    }
+}
 
 data class ManagedGuestDevice(val id: String, val ip: String)
 
@@ -54,7 +101,10 @@ class GuestAdminClient(context: Context) {
                     online = item.optBoolean("online"),
                     pending = item.optBoolean("pending"),
                     personalVk = item.optBoolean("personal_vk"),
+                    source = VKHashSource.fromStored(item.optString("vkSource")),
                     revoked = item.optBoolean("revoked"),
+                    paused = item.opt("paused") == true,
+                    disconnectSupported = item.opt("disconnect_supported") == true,
                     downloadMbps = item.optDoubleOrNull("download_mbps"),
                     uploadMbps = item.optDoubleOrNull("upload_mbps"),
                     mutationsSupported = item.optBoolean("mutations_supported"),
@@ -68,6 +118,11 @@ class GuestAdminClient(context: Context) {
         }
     }
 
+    internal suspend fun catalog(server: ManagedServer, offset: Int): Result<GuestCatalogPage> =
+        call(server, VpsGuestRequest("catalog", catalogOffset = offset)).mapCatching { data ->
+            GuestCatalogPage(VkRoomPool.parseJson(data.getJSONArray("hashes"), max = 50), data.getBoolean("more"))
+        }
+
     suspend fun create(
         server: ManagedServer,
         id: String,
@@ -75,23 +130,33 @@ class GuestAdminClient(context: Context) {
         maxDevices: Int,
         expiresAt: Long,
         hashes: List<String>,
+        source: VKHashSource,
+        workspaceCallLink: String,
         trafficLimitBytes: Long,
         downloadMbps: Double,
         uploadMbps: Double,
-    ): Result<ConnectionProfile> = call(server, VpsGuestRequest(
+    ): Result<GuestInvitation> = call(server, VpsGuestRequest(
         operation = "create",
         id = id,
         label = name,
         maxDevices = maxDevices,
         expiresAt = expiresAt,
         hashes = hashes,
+        vkSource = source,
+        workspaceCallLink = workspaceCallLink,
         trafficLimitBytes = trafficLimitBytes,
         downloadMbps = downloadMbps,
         uploadMbps = uploadMbps,
-    )).mapCatching(::profile)
+    )).mapCatching { data ->
+        GuestInvitation.fromReply(data, server.vpnHost.ifBlank { server.ip }, id).also {
+            check(it.source == source) { "Сервер вернул другой источник. Проверьте пользователя на VPS." }
+        }
+    }
 
-    suspend fun export(server: ManagedServer, guest: ManagedGuest): Result<ConnectionProfile> =
-        call(server, VpsGuestRequest("export", id = guest.id)).mapCatching(::profile)
+    suspend fun export(server: ManagedServer, guest: ManagedGuest): Result<GuestInvitation> =
+        call(server, VpsGuestRequest("export", id = guest.id)).mapCatching {
+            GuestInvitation.fromReply(it, server.vpnHost.ifBlank { server.ip }, guest.id)
+        }
 
     suspend fun settings(
         server: ManagedServer,
@@ -113,17 +178,19 @@ class GuestAdminClient(context: Context) {
         uploadMbps = uploadMbps,
     )).map { Unit }
 
-    suspend fun resetTraffic(server: ManagedServer, guest: ManagedGuest): Result<Unit> =
-        mutation(server, guest, "reset") { id -> call(server, VpsGuestRequest("reset", id = guest.id, mutationId = id)) }
+    suspend fun perform(server: ManagedServer, guest: ManagedGuest, action: GuestAction): Result<Unit> {
+        if (!guest.allows(action)) return Result.failure(IllegalStateException("Действие недоступно. Обновите список пользователей."))
+        suspend fun send(id: String) = call(server, VpsGuestRequest(action.operation, id = guest.id, mutationId = id))
+            .mapCatching { data ->
+                check(action.confirmed(data)) { "Сервер не подтвердил действие. Обновите список пользователей." }
+                data
+            }
+        return if (action.requiresReceipt) mutation(server, guest, action.operation) { send(it) }
+        else send("").map { Unit }
+    }
 
     suspend fun detach(server: ManagedServer, guest: ManagedGuest, deviceId: String): Result<Unit> =
         mutation(server, guest, "detach:$deviceId") { id -> call(server, VpsGuestRequest("detach", id = guest.id, deviceId = deviceId, mutationId = id)) }
-
-    suspend fun revoke(server: ManagedServer, guest: ManagedGuest): Result<Unit> =
-        call(server, VpsGuestRequest("revoke", id = guest.id)).map { Unit }
-
-    suspend fun delete(server: ManagedServer, guest: ManagedGuest): Result<Unit> =
-        mutation(server, guest, "delete") { id -> call(server, VpsGuestRequest("delete", id = guest.id, mutationId = id)) }
 
     private suspend fun mutation(
         server: ManagedServer,
@@ -133,7 +200,9 @@ class GuestAdminClient(context: Context) {
     ): Result<Unit> {
         val key = "${server.id}:${guest.id}:$operation"
         val mutationId = mutations.getString(key, null) ?: UUID.randomUUID().toString().also {
-            mutations.edit().putString(key, it).commit()
+            if (!mutations.edit().putString(key, it).commit()) {
+                return Result.failure(IllegalStateException("Не удалось сохранить номер операции. Повторите попытку."))
+            }
         }
         val result = block(mutationId)
         if (result.isSuccess) mutations.edit().remove(key).apply()
@@ -160,37 +229,6 @@ class GuestAdminClient(context: Context) {
         else Result.failure(IllegalStateException(VpsProvisionRunner.errorText(response.error)))
     }
 
-    private fun profile(data: JSONObject): ConnectionProfile {
-        val id = data.optString("invitationID")
-        val token = data.optString("statsToken")
-        require(id.isNotBlank() && token.isNotBlank()) { "Сервер не вернул приглашение" }
-        val hashes = buildList {
-            val array = data.optJSONArray("hashes")
-            if (array != null) for (index in 0 until array.length()) array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
-        }.joinToString(",")
-        val vkSource = VKHashSource.fromStored(data.optString("vkSource"))
-        if (vkSource == VKHashSource.WORKSPACE) {
-            require(hashes.isBlank()) { "WorkSpace приглашение не должно содержать VK-хеши" }
-        }
-        return ConnectionProfile(
-            id = UUID.randomUUID().toString(),
-            name = data.optString("name", "Гостевой доступ"),
-            peer = data.optString("peer"),
-            vkHashes = hashes,
-            workersPerHash = data.optInt("workers", 30),
-            listenPort = 9000,
-            password = data.optString("password"),
-            useGlobalHashes = hashes.isBlank() && vkSource != VKHashSource.PERSONAL,
-            invitationId = id,
-            guestStatsToken = token,
-            vkHashSource = vkSource,
-            personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
-            workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
-                WorkspaceCallLink.validated(data.optString("workspaceCallLink", data.optString("callLink")))
-                    ?: throw IllegalArgumentException("Сервер вернул недействительную ссылку WorkSpace")
-            } else data.optString("workspaceCallLink", data.optString("callLink")),
-        )
-    }
 }
 
 private fun JSONObject.optLongOrNull(name: String): Long? = if (has(name) && !isNull(name)) optLong(name) else null

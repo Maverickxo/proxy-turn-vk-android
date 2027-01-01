@@ -204,7 +204,8 @@ internal object ProfileSyncVault {
     private const val RECORD_PREFIX = "record_"
 
     fun account(profile: ConnectionProfile): String {
-        val scope = profile.peer.lowercase() + ":" + profile.invitationId.lowercase()
+        val scope = profile.peer.lowercase() + ":" + profile.invitationId.lowercase() +
+            if (profile.isolatedSubscriptionSync) ":subscription:" + profile.id.lowercase() else ""
         return MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
@@ -295,7 +296,8 @@ internal object ProfileSyncCoordinator {
     @Volatile private var applyingSession = false
 
     internal fun canBootstrapAfterManagedFailure(profile: ConnectionProfile): Boolean =
-        profile.hasUsableVkBootstrap() &&
+        (profile.serverVK.endpoint.isBlank() || ServerVKClient.managedEndpoint(profile.serverVK.endpoint, profile.peer) != null) &&
+        profile.serverVK.deniedCode.isBlank() && profile.hasUsableVkBootstrap() &&
             (profile.vkHashSource == VKHashSource.SERVER || profile.vkHashSource == VKHashSource.CATALOG)
 
     suspend fun synchronizeActive(context: Context) {
@@ -320,17 +322,25 @@ internal object ProfileSyncCoordinator {
         context: Context,
         profilesStore: ProfilesStore,
         profile: ConnectionProfile,
-    ): ConnectionProfile = if (profile.vkHashSource.requiresManagedServerStep()) {
-        runCatching { synchronize(context, profilesStore, profile) }.getOrElse { failure ->
-            // A previously assigned VK payload is itself a valid bootstrap.
-            // Do not strand the tunnel on a stale VPS/profile-sync endpoint;
-            // the server stage can be reached after VK transport is up.
-            if (canBootstrapAfterManagedFailure(profile)) profile else throw failure
+    ): ConnectionProfile = try {
+        prepareManagedConnection(profile) { synchronize(context, profilesStore, profile) }
+    } catch (failure: ServerVKFailure) {
+        val denied = ManagedVkPolicyResolver.withDenial(profile, failure)
+        if (denied != profile) profilesStore.saveIfUnchanged(profile, denied)
+        throw failure
+    }
+
+    internal suspend fun prepareManagedConnection(
+        profile: ConnectionProfile,
+        sync: suspend () -> ConnectionProfile,
+    ): ConnectionProfile {
+        if (!profile.vkHashSource.requiresManagedServerStep()) return profile
+        return try {
+            sync()
+        } catch (failure: ServerVKFailure) {
+            if (!failure.temporaryManagementFailure || !canBootstrapAfterManagedFailure(profile)) throw failure
+            profile
         }
-    } else {
-        // Personal VK and WorkSpace do not require managed endpoint health or
-        // profile-sync availability to bootstrap their own transport.
-        profile
     }
 
     suspend fun activateSelected(
@@ -605,12 +615,14 @@ internal object ProfileSyncCoordinator {
         merged: VKEnrollmentBundle,
     ): ConnectionProfile {
         val hashText = merged.personalHashes.joinToString(",")
-        val personalActive = ownsPersonalHashes(profile)
+        val personalActive = profile.vkHashSource == VKHashSource.PERSONAL
         val updated = profile.copy(
             personalVkHashes = hashText,
             vkHashes = if (personalActive) hashText else profile.vkHashes,
         )
-        if (updated != profile) profilesStore.saveProfile(updated)
+        if (updated != profile && !profilesStore.saveIfUnchanged(profile, updated)) {
+            error("Профиль изменился во время синхронизации. Повторите попытку.")
+        }
         val activeID = SettingsStore(context).currentProfileId.first()
         if (activeID == profile.id && editingProfileID == null) {
             applyingSession = true
@@ -754,7 +766,7 @@ internal object ProfileSyncCoordinator {
             ?: DeviceIdentity.stableUuid(context)
         return try {
             ServerVKClient.request(
-                connection = ServerVKConnection(endpoint, profile.password, deviceID, profile.serverVK.hashList()),
+                connection = ServerVKConnection(profile.peer, endpoint, profile.password, deviceID, profile.serverVK.hashList()),
                 operation = operation,
                 syncID = syncID,
                 syncRevision = syncRevision,
@@ -773,8 +785,6 @@ internal object ProfileSyncCoordinator {
 
     /** A live managed policy overrides legacy/local flags left on the profile. */
     private fun ownsPersonalHashes(profile: ConnectionProfile): Boolean {
-        val managed = VKHashSource.fromStored(profile.serverVK.managedSource)
-        return if (managed != VKHashSource.UNSPECIFIED) managed == VKHashSource.PERSONAL
-        else profile.vkHashSource == VKHashSource.PERSONAL
+        return profile.vkHashSource == VKHashSource.PERSONAL
     }
 }

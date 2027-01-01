@@ -104,7 +104,7 @@ import com.wdtt.client.BuildConfig
 import com.wdtt.client.SettingsStore
 import com.wdtt.client.ProfilesStore
 import com.wdtt.client.TunnelManager
-import com.wdtt.client.TunnelControl
+import com.wdtt.client.needsWorkspaceRoom
 import com.wdtt.client.MainActivity
 import com.wdtt.client.ConnectionProfile
 import com.wdtt.client.DeviceIdentity
@@ -112,6 +112,9 @@ import com.wdtt.client.VKHashSource
 import com.wdtt.client.VKAuthorizationMode
 import com.wdtt.client.connectionValidationIssue
 import com.wdtt.client.effectiveVkHashes
+import com.wdtt.client.assignmentForLocalChoice
+import com.wdtt.client.selectProvidedLinks
+import com.wdtt.client.needsPersonalRooms
 import com.wdtt.client.ProfileGroup
 import com.wdtt.client.ServersStore
 import com.wdtt.client.ManagedVpsAccess
@@ -196,7 +199,7 @@ fun ShadowLinkDetailFrame(
     }
 }
 
-private fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
+internal fun vkSourceTitle(raw: String): String = when (raw.trim().lowercase()) {
     "server" -> "VK сервера"
     "catalog" -> "Хеши из базы · личный VK"
     "personal" -> "Личный VK"
@@ -217,9 +220,10 @@ private fun activeHashSourceTitle(raw: String): String = when (raw.trim().lowerc
 @Composable
 fun ShadowLinkHome(
     settingsStore: SettingsStore,
-    onConnect: () -> Unit,
+    onConnect: (ConnectionProfile) -> Unit,
     onDisconnect: () -> Unit,
     onOpenConnections: () -> Unit,
+    onChooseConnection: () -> Unit,
 ) {
     val context = LocalContext.current
     val profilesStore = remember { ProfilesStore(context) }
@@ -242,18 +246,34 @@ fun ShadowLinkHome(
     val showTimer by settingsStore.vpnCardTimer.collectAsStateWithLifecycle(initialValue = true)
     val showStats by settingsStore.vpnCardStats.collectAsStateWithLifecycle(initialValue = true)
     val currentProfile = profiles.firstOrNull { it.id == currentProfileId }
+    val setupWorkspace = currentProfile?.needsWorkspaceRoom == true
+    val setupPersonal = currentProfile?.needsPersonalRooms == true
+    var showPersonal by rememberSaveable(currentProfileId) { androidx.compose.runtime.mutableStateOf(false) }
+    if (showPersonal && currentProfile != null) {
+        ShadowPersonalVkScreen(settingsStore, currentProfile, profilesStore, onBack = { showPersonal = false })
+        return
+    }
+    var showWorkspace by rememberSaveable(currentProfileId) { androidx.compose.runtime.mutableStateOf(false) }
+    if (showWorkspace && currentProfile != null) {
+        ShadowWorkspaceScreen(currentProfile, profilesStore, onBack = { showWorkspace = false })
+        return
+    }
     val configIssue = if (currentProfile == null) {
         "Добавьте подключение."
     } else {
         currentProfile.connectionValidationIssue(globalVkHashes)
     }
-    LaunchedEffect(running, currentProfileId, connectedSince) {
-        val profile = currentProfile ?: return@LaunchedEffect
-        if (!running) return@LaunchedEffect
+    val sessionProfileId by TunnelManager.activeProfileId.collectAsStateWithLifecycle()
+    LaunchedEffect(running, sessionProfileId, connectedSince) {
+        if (!running || sessionProfileId.isBlank()) return@LaunchedEffect
+        val profile = profilesStore.getProfileOnce(sessionProfileId) ?: return@LaunchedEffect
         if (profile.serverRawPort > 0 || profile.diagKey.isNotBlank() || profile.invitationId.isNotBlank()) {
             runCatching { GuestProfileClient.sync(context, profile) }.onSuccess { remote ->
-                val updated = GuestProfileClient.merge(profile, remote)
-                if (updated != profile) profilesStore.saveProfile(updated)
+                val updated = GuestProfileClient.merge(profile, remote,
+                    subscription = profilesStore.belongsToSubscription(profile))
+                if (updated != profile && TunnelManager.activeProfileId.value == profile.id) {
+                    profilesStore.saveIfUnchanged(profile, updated)
+                }
             }
         }
     }
@@ -287,16 +307,19 @@ fun ShadowLinkHome(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Icon(Icons.Outlined.Storage, null, tint = ShadowLinkColors.Accent, modifier = Modifier.size(38.dp))
-                        Text("Нет подключений", color = ShadowLinkColors.Primary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        val hasSaved = profiles.isNotEmpty()
+                        Text(if (hasSaved) "Подключение не выбрано" else "Нет подключений", color = ShadowLinkColors.Primary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "Добавьте свой сервер или импортируйте готовое подключение.",
+                            if (hasSaved) "Выберите сохранённое подключение для запуска VPN."
+                            else "Добавьте свой сервер или импортируйте готовое подключение.",
                             color = ShadowLinkColors.Secondary,
                             fontSize = 15.sp,
                             lineHeight = 20.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 12.dp),
                         )
-                        SLPrimaryButton("Добавить подключение", onOpenConnections)
+                        if (hasSaved) SLPrimaryButton("Выбрать подключение", onChooseConnection)
+                        else SLPrimaryButton("Добавить подключение", onOpenConnections)
                     }
                 }
             }
@@ -366,6 +389,9 @@ fun ShadowLinkHome(
                 running -> activeHashSourceTitle(activeVkSource)
                 accessRevoked -> "VPN отключён"
                 fatalError != null -> "Проверьте сообщение ниже"
+                setupWorkspace -> "Создайте звонок или вставьте ссылку WorkSpace"
+                setupPersonal -> "Создайте личные ссылки VK"
+                configIssue != null -> "Проверьте настройки подключения"
                 else -> "Готовы, когда понадобится"
             }
             Text(title, color = ShadowLinkColors.Primary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
@@ -385,9 +411,11 @@ fun ShadowLinkHome(
                 onClick = when {
                     running || connecting || reconnecting -> onDisconnect
                     currentProfile == null -> onOpenConnections
-                    else -> onConnect
+                    setupWorkspace -> ({ showWorkspace = true })
+                    setupPersonal -> ({ showPersonal = true })
+                    else -> ({ onConnect(currentProfile) })
                 },
-                enabled = currentProfile == null || running || connecting || reconnecting || configIssue == null,
+                enabled = currentProfile == null || running || connecting || reconnecting || setupWorkspace || setupPersonal || configIssue == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 22.dp),
@@ -405,6 +433,8 @@ fun ShadowLinkHome(
                     when {
                         running || connecting || reconnecting -> "Отключить"
                         currentProfile == null -> "Добавить подключение"
+                        setupWorkspace -> "Настроить WorkSpace"
+                        setupPersonal -> "Настроить личный VK"
                         else -> "Подключить"
                     },
                     fontWeight = FontWeight.SemiBold,
@@ -420,7 +450,7 @@ fun ShadowLinkHome(
                 )
             }
 
-            if (!running && !connecting && !reconnecting && fatalError == null && currentProfile != null && configIssue != null) {
+            if (!running && !connecting && !reconnecting && !setupPersonal && !setupWorkspace && fatalError == null && currentProfile != null && configIssue != null) {
                 Text(
                     configIssue,
                     color = ShadowLinkColors.Warning,
@@ -437,6 +467,8 @@ fun ShadowLinkHome(
 @Composable
 fun ShadowLinkConnections(
     settingsStore: SettingsStore,
+    invitationToOpen: String? = null,
+    onInvitationOpened: () -> Unit = {},
     onAdd: () -> Unit,
     onOpenVps: () -> Unit = {},
     onProfileApplied: () -> Unit,
@@ -461,8 +493,13 @@ fun ShadowLinkConnections(
     var checkingAll by remember { androidx.compose.runtime.mutableStateOf(false) }
     val inspectingProfile = profiles.firstOrNull { it.id == inspectingProfileId }
 
-    LaunchedEffect(inspectingProfileId, profiles) {
-        if (inspectingProfileId != null && inspectingProfile == null) inspectingProfileId = null
+    LaunchedEffect(invitationToOpen, inspectingProfileId, profiles) {
+        if (invitationToOpen != null && profiles.any { it.id == invitationToOpen }) {
+            inspectingProfileId = invitationToOpen
+            onInvitationOpened()
+        } else if (inspectingProfileId != null && inspectingProfile == null) {
+            inspectingProfileId = null
+        }
     }
 
     BackHandler(enabled = inspectingProfileId != null || showSubscriptions || showLatency || focusedGroupId != null) {
@@ -747,6 +784,7 @@ private fun ShadowLinkConnectionDetail(
         guestStatsToken = profile.guestStatsToken,
     )
     val isManagedByThisApp = connectionRole == ConnectionRole.OWNER
+    val canEditTechnical = advancedMode && profile.canEditTechnicalSettings(isManagedByThisApp)
     val isGuestAccess = connectionRole == ConnectionRole.GUEST
     val sourceLabel = when {
         isManagedByThisApp -> "Ваш VPS · установлен из приложения"
@@ -780,7 +818,7 @@ private fun ShadowLinkConnectionDetail(
         return
     }
     if (configureServerVk) {
-        ShadowServerVkScreen(profile, profilesStore, onBack = { configureServerVk = false })
+        ShadowServerVkScreen(profile, profilesStore, canEditTechnical, onBack = { configureServerVk = false })
         return
     }
     if (configureWorkspace) {
@@ -793,11 +831,24 @@ private fun ShadowLinkConnectionDetail(
             settingsStore = settingsStore,
             active = active,
             activeVkSource = activeVkSource,
-            advancedMode = advancedMode,
+            advancedMode = canEditTechnical,
             onBack = { showAccessSource = false },
             onOpenPersonal = { configureVk = true },
             onOpenServer = { configureServerVk = true },
             onOpenWorkspace = { configureWorkspace = true },
+            onChooseProvided = { ready ->
+                scope.launch {
+                    val notice = try {
+                        if (profilesStore.saveIfUnchanged(profile, ready)) {
+                            if (selected) profilesStore.applyProfile(context, ready.id)
+                            "Готовое подключение выбрано для следующего запуска"
+                        } else "Профиль изменился. Откройте его заново."
+                    } catch (e: java.io.IOException) {
+                        "Не удалось сохранить выбор. Повторите попытку."
+                    }
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                }
+            },
             onOpenTechnical = {
                 showAccessSource = false
                 technicalReturnsToAccess = true
@@ -806,7 +857,7 @@ private fun ShadowLinkConnectionDetail(
         )
         return
     }
-    if (editTechnical) {
+    if (editTechnical && canEditTechnical) {
         ShadowTechnicalProfileScreen(
             profile = profile,
             selected = selected,
@@ -854,14 +905,20 @@ private fun ShadowLinkConnectionDetail(
             SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
             SLCard {
                 SLPrimaryButton(
-                    if (active && (running || connecting)) "VPN уже использует это подключение"
+                    if (profile.needsWorkspaceRoom) "Настроить WorkSpace"
+                    else if (profile.needsPersonalRooms) "Настроить личный VK"
+                    else if (active && (running || connecting)) "VPN уже использует это подключение"
                     else if (running || connecting) "Переключиться сейчас"
                     else "Подключиться",
-                    enabled = !(active && (running || connecting)),
+                    enabled = profile.needsWorkspaceRoom || profile.needsPersonalRooms || !(active && (running || connecting)),
                     onClick = {
-                        scope.launch {
+                        if (profile.needsWorkspaceRoom) {
+                            configureWorkspace = true
+                        } else if (profile.needsPersonalRooms) {
+                            configureVk = true
+                        } else scope.launch {
                             profilesStore.applyProfile(context, profile.id)
-                            (context as? MainActivity)?.prepareVpnThen { TunnelControl.startFromSavedSettings(context) }
+                            (context as? MainActivity)?.connectSelectedProfile(profile)
                             onProfileApplied()
                         }
                     },
@@ -916,7 +973,9 @@ private fun ShadowLinkConnectionDetail(
             SLCard {
                 SLMenuRow("Название и группа", "Изменить локальные метаданные", Icons.Outlined.Edit, showChevron = true) { editIdentity = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                if (advancedMode) {
+                if (advancedMode && !canEditTechnical) {
+                    SLMenuRow("Параметры задаёт администратор", profile.peer, Icons.Outlined.Tune, showChevron = false)
+                } else if (canEditTechnical) {
                     SLMenuRow("Технические параметры", "Сервер, порты и локальный туннель", Icons.Outlined.Tune, showChevron = true) {
                         technicalReturnsToAccess = false
                         editTechnical = true
@@ -1025,6 +1084,7 @@ private fun ShadowAccessSourceScreen(
     onOpenPersonal: () -> Unit,
     onOpenServer: () -> Unit,
     onOpenWorkspace: () -> Unit,
+    onChooseProvided: (ConnectionProfile) -> Unit,
     onOpenTechnical: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1084,6 +1144,15 @@ private fun ShadowAccessSourceScreen(
                     showChevron = true,
                     onClick = onOpenWorkspace,
                 )
+                profile.selectProvidedLinks()?.let { ready ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLMenuRow(
+                        "Использовать готовое подключение",
+                        "Ссылок от администратора: ${VkRoomPool.parse(ready.vkHashes).size}",
+                        Icons.Outlined.DataObject,
+                        onClick = { onChooseProvided(ready) },
+                    )
+                }
                 if (!profile.useGlobalHashes || profile.vkHashSource == VKHashSource.PROVIDED) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     SLMenuRow(
@@ -1128,7 +1197,7 @@ private fun ShadowWorkspaceScreen(
     var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
     var creating by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
-    val valid = WorkspaceCallLink.validated(link) != null
+    val normalizedLink = WorkspaceCallLink.validated(link)
 
     ShadowLinkDetailFrame("VK WorkSpace", onBack) {
         Column(
@@ -1168,19 +1237,20 @@ private fun ShadowWorkspaceScreen(
             )
             SLPrimaryButton(
                 title = if (saving) "Сохраняем…" else "Сохранить и выбрать WorkSpace",
-                enabled = valid && !saving,
+                enabled = normalizedLink != null && !saving && !creating,
                 onClick = {
                     scope.launch {
+                        if (normalizedLink == null) return@launch
                         saving = true
                         val updated = profile.copy(
-                            workspaceCallLink = link.trim(),
+                            workspaceCallLink = normalizedLink,
                             vkHashSource = VKHashSource.WORKSPACE,
                             useGlobalHashes = false,
-                            serverVK = profile.serverVK.copy(
-                                managedSource = profile.serverVK.managedSource.ifBlank { profile.vkHashSource.storedValue },
-                            ),
+                            serverVK = profile.assignmentForLocalChoice(),
                         )
-                        runCatching { profilesStore.saveProfile(updated) }
+                        runCatching {
+                            check(profilesStore.saveIfUnchanged(profile, updated)) { "Профиль изменился. Откройте его заново." }
+                        }
                             .onSuccess {
                                 profilesStore.applyProfile(context, updated.id)
                                 message = "Ссылка сохранена; источник выбран для следующего запуска"
@@ -1206,8 +1276,12 @@ private fun ShadowTechnicalProfileScreen(
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val original = remember(profile.id) { profile }
     var peer by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.peer) }
-    var hashes by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.vkHashes) }
+    var hashes by remember(profile.id) {
+        androidx.compose.runtime.mutableStateOf(if (profile.vkHashSource == VKHashSource.PERSONAL)
+            profile.personalVkHashes.ifBlank { profile.vkHashes } else profile.vkHashes)
+    }
     var workers by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.workersPerHash.toString()) }
     var listenPort by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.listenPort.toString()) }
     var password by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.password) }
@@ -1220,12 +1294,13 @@ private fun ShadowTechnicalProfileScreen(
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
 
     val workspace = profile.vkHashSource == VKHashSource.WORKSPACE
+    val editRoomList = !workspace && profile.vkHashSource != VKHashSource.SERVER && profile.vkHashSource != VKHashSource.CATALOG
     val parsedWorkers = workers.toIntOrNull()
     val parsedListenPort = listenPort.toIntOrNull()
     val valid = peer.trim().isNotEmpty() && password.isNotEmpty() &&
         (workspace || (parsedWorkers != null && parsedWorkers in 1..SettingsStore.MAX_TOTAL_WORKERS)) &&
         parsedListenPort != null && parsedListenPort in 1..65535 &&
-        (workspace || useGlobalHashes || hashes.trim().isNotEmpty())
+        (!editRoomList || useGlobalHashes || hashes.trim().isNotEmpty())
 
     ShadowLinkDetailFrame("Технические параметры", onBack) {
         Column(
@@ -1251,7 +1326,7 @@ private fun ShadowTechnicalProfileScreen(
                 )
             }
 
-            if (!workspace) {
+            if (editRoomList) {
                 SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
                 SLCard {
                     SLMenuRow(
@@ -1300,7 +1375,7 @@ private fun ShadowTechnicalProfileScreen(
                             .map(String::trim).filter(String::isNotEmpty).joinToString(",")
                         val updated = profile.copy(
                             peer = peer.trim(),
-                            vkHashes = if (workspace) profile.vkHashes else normalizedHashes,
+                            vkHashes = if (editRoomList) normalizedHashes else profile.vkHashes,
                             workersPerHash = parsedWorkers ?: profile.workersPerHash,
                             listenPort = parsedListenPort ?: profile.listenPort,
                             password = password,
@@ -1314,7 +1389,7 @@ private fun ShadowTechnicalProfileScreen(
                             } else profile.personalVkHashes,
                         )
                         runCatching {
-                            profilesStore.saveProfile(updated)
+                            profilesStore.saveTechnicalEdit(original, updated)
                             if (selected) profilesStore.applyProfile(context, updated.id)
                         }.onSuccess {
                             message = "Параметры сохранены"
@@ -1358,6 +1433,7 @@ private fun ShadowLinkIdentityEditor(
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     val groups by profilesStore.groups.collectAsStateWithLifecycle(initialValue = emptyList())
     val initialGroupName = groups.firstOrNull { it.id == profile.groupId }?.name.orEmpty()
     var name by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.name) }
@@ -1398,9 +1474,10 @@ private fun ShadowLinkIdentityEditor(
                                 profilesStore.saveGroup(ProfileGroup(it, trimmedGroup))
                             }
                         }
-                        profilesStore.saveProfile(profile.copy(name = name.trim(), groupId = groupId))
+                        runCatching { profilesStore.updateLocalIdentity(profile.id, groupId, name.trim()) }
+                            .onSuccess { onBack() }
+                            .onFailure { Toast.makeText(context, it.message ?: "Не удалось сохранить", Toast.LENGTH_LONG).show() }
                         saving = false
-                        onBack()
                     }
                 },
             )
@@ -1437,7 +1514,6 @@ private fun ShadowPersonalVkScreen(
     }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val loggedIn = VkAuthWebViewManager.hasVkAuthorization()
-    val managedSource = profile.invitationId.isNotBlank() || ServerVKClient.endpoint(profile.serverVK.endpoint) != null
 
     LaunchedEffect(profile.id, profile.invitationId, profile.serverVK.endpoint, profile.password) {
         policyLoading = true
@@ -1448,7 +1524,6 @@ private fun ShadowPersonalVkScreen(
             personalHashes = updated.personalVkHashes.ifBlank {
                 updated.vkHashes.takeIf { updated.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
             }
-            if (updated != profile) profilesStore.saveProfile(updated)
         }.onFailure { error ->
             messageIsError = true
             message = error.message ?: "Не удалось обновить выбор VK с сервера"
@@ -1482,8 +1557,10 @@ private fun ShadowPersonalVkScreen(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            if (effectiveSource == VKHashSource.PERSONAL) {
-                                "Сейчас используются для подключения"
+                            if (personalHashList.isEmpty()) {
+                                "Создайте ссылки для подключения через личный VK"
+                            } else if (effectiveSource == VKHashSource.PERSONAL) {
+                                "Выбраны для следующего подключения"
                             } else {
                                 "Сохраняются отдельно и готовы к переключению"
                             },
@@ -1564,12 +1641,8 @@ private fun ShadowPersonalVkScreen(
                             }
                             check(updated.size == VkRoomPool.MAX) { "VK создал не все личные ссылки" }
                             val newPersonalHashes = updated.joinToString(",")
-                            val latest = profilesStore.getProfileOnce(profile.id) ?: profile
-                            val keepManagedSource = managedSource && latest.vkHashSource in setOf(
-                                VKHashSource.SERVER,
-                                VKHashSource.PROVIDED,
-                                VKHashSource.CATALOG,
-                            )
+                            val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено.")
+                            val keepManagedSource = latest.vkHashSource != VKHashSource.PERSONAL
                             val savedProfile = if (keepManagedSource) {
                                 latest.copy(personalVkHashes = newPersonalHashes)
                             } else {
@@ -1580,7 +1653,7 @@ private fun ShadowPersonalVkScreen(
                                     personalVkHashes = newPersonalHashes,
                                 )
                             }
-                            profilesStore.saveProfile(savedProfile)
+                            check(profilesStore.saveIfUnchanged(latest, savedProfile)) { "Подключение изменилось. Повторите попытку." }
                             created.forEach { hash ->
                                 VKLocalRoomArchive.record(context, listOf(hash), "android-created:${profile.id}")
                             }
@@ -1610,24 +1683,26 @@ private fun ShadowPersonalVkScreen(
             if (personalHashList.isNotEmpty() && effectiveSource != VKHashSource.PERSONAL) {
                 SLSecondaryButton("Использовать личный VK", onClick = {
                     scope.launch {
-                        val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                        val latest = profilesStore.getProfileOnce(profile.id) ?: return@launch
                         val updated = latest.copy(
                             vkHashes = personalHashes,
                             personalVkHashes = personalHashes,
                             useGlobalHashes = false,
                             vkHashSource = VKHashSource.PERSONAL,
-                            serverVK = latest.serverVK.copy(
-                                managedSource = latest.serverVK.managedSource.ifBlank { latest.vkHashSource.storedValue },
-                            ),
+                            serverVK = latest.assignmentForLocalChoice(),
                         )
-                        profilesStore.saveProfile(updated)
-                        if (updated.id == profile.id) profilesStore.applyProfile(context, updated.id)
+                        if (!profilesStore.saveIfUnchanged(latest, updated)) {
+                            messageIsError = true
+                            message = "Подключение изменилось. Откройте его заново."
+                            return@launch
+                        }
+                        profilesStore.applyProfile(context, updated.id)
                         effectiveSource = VKHashSource.PERSONAL
                         message = "Личный VK выбран для следующего запуска"
                     }
                 })
             }
-            if (managedSource && effectiveSource != VKHashSource.PERSONAL) {
+            if (effectiveSource != VKHashSource.PERSONAL) {
                 Text(
                     "Создание личных ссылок не меняет источник подключения. Выберите «Использовать личный VK», чтобы применить их при следующем запуске.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1701,7 +1776,7 @@ private fun ShadowPersonalVkScreen(
                             this[slot - 1] = replacement
                         }
                         val newPersonalHashes = updated.joinToString(",")
-                        val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                        val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено.")
                         val savedProfile = if (latest.vkHashSource == VKHashSource.PERSONAL) {
                             latest.copy(
                                 vkHashes = newPersonalHashes,
@@ -1711,7 +1786,7 @@ private fun ShadowPersonalVkScreen(
                         } else {
                             latest.copy(personalVkHashes = newPersonalHashes)
                         }
-                        profilesStore.saveProfile(savedProfile)
+                        check(profilesStore.saveIfUnchanged(latest, savedProfile)) { "Подключение изменилось. Повторите попытку." }
                         VKLocalRoomArchive.record(context, listOf(replacement), "android-created:${profile.id}")
                         VKCreatedRoomSync.capture(context, savedProfile, listOf(replacement))
                         effectiveSource = savedProfile.vkHashSource
@@ -1749,6 +1824,7 @@ internal fun serverVkPolicyAllowed(profile: ConnectionProfile): Boolean {
 private fun ShadowServerVkScreen(
     profile: ConnectionProfile,
     profilesStore: ProfilesStore,
+    canEditTechnical: Boolean,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -1759,13 +1835,11 @@ private fun ShadowServerVkScreen(
     val saved = profile.serverVK
     val deviceId = remember(context) { DeviceIdentity.stableUuid(context) }
     val defaultEndpoint = remember(profile.peer) {
-        PeerAddress.host(profile.peer).takeIf(String::isNotBlank)?.let { host ->
-            val formatted = if (host.contains(':')) "[$host]" else host
-            "https://$formatted:8443/v1/vk"
-        }.orEmpty()
+        ServerVKClient.defaultEndpoint(profile.peer).orEmpty()
     }
-    var endpoint by remember(profile.id) {
-        androidx.compose.runtime.mutableStateOf(saved.pendingEndpoint.ifBlank { saved.endpoint.ifBlank { defaultEndpoint } })
+    val configuredEndpoint = saved.pendingEndpoint.ifBlank { saved.endpoint.ifBlank { defaultEndpoint } }
+    var endpoint by remember(profile.id, configuredEndpoint, canEditTechnical) {
+        androidx.compose.runtime.mutableStateOf(configuredEndpoint)
     }
     var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
@@ -1785,8 +1859,8 @@ private fun ShadowServerVkScreen(
     val serverPolicyAllowed = serverVkPolicyAllowed(profile)
     val assignedSource = VKHashSource.fromStored(profile.serverVK.managedSource)
 
-    LaunchedEffect(profile.id) {
-        if (ServerVKClient.endpoint(profile.serverVK.endpoint) != null) {
+    LaunchedEffect(profile.id, profile.peer) {
+        if (ServerVKClient.managedEndpoint(profile.serverVK.endpoint, profile.peer) != null) {
             busy = true
             runCatching {
                 ManagedVkPolicyResolver.refresh(context, profilesStore, profile)
@@ -1820,10 +1894,10 @@ private fun ShadowServerVkScreen(
             message = "VK сервера доступны только по назначению администратора. Личный VK и WorkSpace доступны отдельно."
             return
         }
-        val rawEndpoint = endpoint.trim()
-        if (ServerVKClient.endpoint(rawEndpoint) == null) {
+        val rawEndpoint = (if (canEditTechnical) endpoint else configuredEndpoint).trim()
+        if (ServerVKClient.managedEndpoint(rawEndpoint, profile.peer) == null) {
             messageIsError = true
-            message = "Укажите HTTPS-адрес сервера, заканчивающийся на /v1/vk."
+            message = "Адрес управления должен совпадать с сервером VPN. Используйте $defaultEndpoint."
             return
         }
         if (operation == "turn" && saved.endpoint != rawEndpoint) {
@@ -1844,9 +1918,13 @@ private fun ShadowServerVkScreen(
             busy = true
             message = ""
             messageIsError = false
-            if (operation != "turn") profilesStore.saveProfile(profile.copy(serverVK = operationSettings))
-            val connection = ServerVKConnection(rawEndpoint, profile.password, deviceId, operationSettings.hashList())
+            val connection = ServerVKConnection(profile.peer, rawEndpoint, profile.password, deviceId, operationSettings.hashList())
             runCatching {
+                if (operation != "turn") {
+                    check(profilesStore.saveIfUnchanged(profile, profile.copy(serverVK = operationSettings))) {
+                        "Параметры подключения изменились. Повторите попытку."
+                    }
+                }
                 if (operation == "turn") {
                     check(hashes.isNotEmpty()) { "Сначала создайте хеши этого устройства" }
                     checkingServerHashes = true
@@ -1879,7 +1957,7 @@ private fun ShadowServerVkScreen(
                     val replyLimit = VkRoomPool.effectiveLimit(reply.roomPoolLimit ?: poolLimit)
                     check(reply.hashes.isNotEmpty() && reply.hashes.size <= replyLimit) { "Сервер вернул неверный набор хешей" }
                     val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено")
-                    check(latest.password == profile.password && latest.serverVK.pendingRequest == requestId) {
+                    check(latest.peer == profile.peer && latest.password == profile.password && latest.serverVK.pendingRequest == requestId) {
                         "Настройки подключения изменились; ответ не применён"
                     }
                     val responseHashes = if (operation == "replace") {
@@ -1900,7 +1978,7 @@ private fun ShadowServerVkScreen(
                         pendingEndpoint = "",
                         roomPoolLimit = reply.roomPoolLimit ?: saved.roomPoolLimit,
                     )
-                    profilesStore.saveProfile(latest.copy(serverVK = updated))
+                    check(profilesStore.saveIfUnchanged(latest, latest.copy(serverVK = updated))) { "Параметры подключения изменились." }
                     serverHashResults = emptyMap()
                     if (responseHashes.size == replyLimit) {
                         "Набор из ${replyLimit} хешей ${if (operation == "replace") "обновлён" else "готов"}. Он будет использован при следующем подключении."
@@ -1932,7 +2010,8 @@ private fun ShadowServerVkScreen(
             }
             SLSectionTitle("Сервер", modifier = Modifier.padding(start = 0.dp))
             SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
-                ShadowLabeledFormField(
+                if (!canEditTechnical) SLValueRow("HTTPS-адрес VK сервера", configuredEndpoint)
+                else ShadowLabeledFormField(
                     "HTTPS-адрес VK сервера",
                     endpoint,
                     { endpoint = it },
@@ -2032,7 +2111,12 @@ private fun ShadowServerVkScreen(
             if (hashes.isNotEmpty() && profile.vkHashSource != VKHashSource.SERVER && serverPolicyAllowed) {
                 SLSecondaryButton("Использовать VK сервера", onClick = {
                     scope.launch {
-                        val latest = profilesStore.getProfileOnce(profile.id) ?: profile
+                        val latest = profilesStore.getProfileOnce(profile.id) ?: return@launch
+                        if (!serverVkPolicyAllowed(latest) || latest.serverVK.hashList().isEmpty()) {
+                            messageIsError = true
+                            message = "VK сервера больше недоступен для этого подключения."
+                            return@launch
+                        }
                         val updated = latest.copy(
                             vkHashSource = VKHashSource.SERVER,
                             useGlobalHashes = false,
@@ -2040,9 +2124,13 @@ private fun ShadowServerVkScreen(
                                 managedSource = latest.serverVK.managedSource.ifBlank { latest.vkHashSource.storedValue },
                             ),
                         )
-                        profilesStore.saveProfile(updated)
+                        if (!profilesStore.saveIfUnchanged(latest, updated)) {
+                            messageIsError = true
+                            message = "Подключение изменилось. Откройте его заново."
+                            return@launch
+                        }
                         profilesStore.applyProfile(context, updated.id)
-                        message = "VK сервера выбраны для следующего запуска"
+                        message = "VK сервера выбран для следующего запуска"
                     }
                 })
             }

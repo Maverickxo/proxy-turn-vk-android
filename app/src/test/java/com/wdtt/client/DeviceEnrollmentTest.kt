@@ -141,6 +141,31 @@ class DeviceEnrollmentTest {
         assertEquals(DeviceEnrollmentFailure.Reason.UPGRADE_REQUIRED, DeviceEnrollmentFailure.fromServer(ServerVKFailure("sync_upgrade_required")).reason)
     }
 
+    @Test fun rejectInvalidGuestQrBeforeRedeem() {
+        val guest = sampleLink().copy(vkSource = VKHashSource.WORKSPACE,
+            workspaceCallLink = "https://calls.myteam.mail.ru/join/workspace-test")
+        val raw = DeviceEnrollmentClient.buildUri(guest)
+        for (invalid in listOf(raw.replace("mode=wg", "mode=raw"), raw + "&hashes=aaaaaaaa",
+            raw.replace("vkSource=workspace", "vkSource=personal"), raw.substringBefore("&workspaceCallLink="),
+            raw + "&VKSOURCE=personal", raw + "&callLink=another")) {
+            assertEquals(null, DeviceEnrollmentLink.parse(invalid))
+        }
+    }
+
+    @Test fun redeemSeparatesAssignmentFromSelectedSourceAndAcceptsDeferredServerPool() {
+        val reply = ServerVKReply(true, "ok", VKHashSource.SERVER, emptyList(), null, enrollmentPassword = "test")
+        for (source in listOf(VKHashSource.PERSONAL, VKHashSource.WORKSPACE, VKHashSource.SERVER)) {
+            val link = sampleLink().copy(vkSource = source, workspaceCallLink =
+                if (source == VKHashSource.WORKSPACE) "https://calls.myteam.mail.ru/join/workspace-test" else "")
+            val result = DeviceEnrollmentClient.profileFromReply(link, "device", reply, bundle)
+            assertEquals(source, result.vkHashSource)
+            assertEquals("server", result.serverVK.managedSource)
+            assertEquals(link.workspaceCallLink, result.workspaceCallLink)
+            assertEquals("", result.serverVK.hashes)
+            if (source == VKHashSource.SERVER) assertEquals(null, result.connectionValidationIssue(""))
+        }
+    }
+
     private fun sampleLink() = DeviceEnrollmentLink(
         name = "Samsung", peer = "48.103.229.231:56000", workers = 30, rawMode = false,
         rawPort = 56003, vkSource = VKHashSource.PERSONAL, hashes = emptyList(),

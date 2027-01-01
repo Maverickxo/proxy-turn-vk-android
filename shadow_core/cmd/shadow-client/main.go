@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -29,6 +30,17 @@ import (
 )
 
 const version = "shadow-link-android-core/0.1"
+
+// Compare the launcher-provided peer to the broker before installing credentials.
+// The VPN port may change between DTLS and RAW. DNS address rotation is immaterial.
+func brokerMatchesPeer(raw, peer string) bool {
+	host, _, err := net.SplitHostPort(peer)
+	if err != nil || host == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Port() == "8443" && strings.EqualFold(u.Hostname(), host)
+}
 
 func main() {
 	peer := flag.String("peer", "", "Shadow Link server host:port")
@@ -101,7 +113,8 @@ func main() {
 		_ = os.Unsetenv("SHADOW_VK_API_TOKEN")
 		_ = os.Unsetenv("SHADOW_VK_API_EXPIRES_AT")
 		var serverVK proxy.ServerVKConfig
-		if json.Unmarshal([]byte(serverVKRaw), &serverVK) != nil || proxy.SetServerVK(&serverVK) != nil {
+		if json.Unmarshal([]byte(serverVKRaw), &serverVK) != nil ||
+			!brokerMatchesPeer(serverVK.URL, *peer) || proxy.SetServerVK(&serverVK) != nil {
 			log.Fatal("shadow core: invalid server VK configuration")
 		}
 		links = append([]string(nil), serverVK.Hashes...)

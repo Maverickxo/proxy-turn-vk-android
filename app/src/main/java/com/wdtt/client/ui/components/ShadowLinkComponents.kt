@@ -348,7 +348,8 @@ fun SLConfirmationDialog(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                    Text(message, fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Text(message, modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                        fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
                 Box(Modifier.fillMaxWidth().heightIn(min = 0.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 Row(Modifier.fillMaxWidth().height(46.dp)) {

@@ -1,6 +1,7 @@
 package com.wdtt.client
 
 import android.content.Context
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -40,7 +41,7 @@ data class DeviceEnrollmentLink(
         fun parse(raw: String): DeviceEnrollmentLink? = runCatching {
             val uri = URI(raw.trim())
             require(uri.scheme.equals("qwdtt", true) && uri.host.equals("enroll", true))
-            require(uri.userInfo == null && uri.fragment == null && uri.path.orEmpty().isEmpty())
+            require(uri.userInfo == null && uri.port == -1 && uri.fragment == null && uri.path.orEmpty().isEmpty())
             val fields = parseQuery(uri.rawQuery.orEmpty())
             fun value(name: String): String = fields.entries
                 .firstOrNull { it.key.equals(name, true) }?.value.orEmpty().trim()
@@ -61,21 +62,26 @@ data class DeviceEnrollmentLink(
             require(expiry > System.currentTimeMillis() / 1_000L - 30L)
             require(source in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED, VKHashSource.WORKSPACE))
             require(hashes.size <= 4 && hashes.all(hashPattern::matches))
-            require(source != VKHashSource.PROVIDED || hashes.isNotEmpty())
+            require((source == VKHashSource.PROVIDED) == hashes.isNotEmpty())
+            require(value("workspaceCallLink").isEmpty() || value("callLink").isEmpty())
             val rawWorkspaceLink = value("workspaceCallLink").ifBlank { value("callLink") }
-            require(source != VKHashSource.WORKSPACE ||
-                (hashes.isEmpty() && WorkspaceCallLink.validated(rawWorkspaceLink) != null))
+            val rawMode = value("mode").equals("raw", true)
+            val workspace = if (source == VKHashSource.WORKSPACE) {
+                require(!rawMode)
+                requireNotNull(WorkspaceCallLink.validated(rawWorkspaceLink))
+            } else {
+                require(rawWorkspaceLink.isBlank())
+                ""
+            }
             require(key.size == 32)
             DeviceEnrollmentLink(
                 name = value("name").ifBlank { "Shadow Link" }.take(100),
                 peer = peer,
                 workers = (value("workers").toIntOrNull() ?: 30).coerceIn(1, 128),
-                rawMode = value("mode").equals("raw", true),
+                rawMode = rawMode,
                 rawPort = (value("rawPort").toIntOrNull() ?: 56003).coerceIn(1, 65535),
                 vkSource = source,
-                workspaceCallLink = if (source == VKHashSource.WORKSPACE) {
-                    WorkspaceCallLink.validated(rawWorkspaceLink)!!
-                } else rawWorkspaceLink,
+                workspaceCallLink = workspace,
                 hashes = hashes,
                 brokerUrl = broker,
                 invitationId = invitation,
@@ -88,10 +94,10 @@ data class DeviceEnrollmentLink(
 
         private fun parseQuery(query: String): Map<String, String> = query.split('&')
             .filter(String::isNotBlank)
-            .associate { item ->
+            .map { item ->
                 val parts = item.split('=', limit = 2)
-                decode(parts[0]) to decode(parts.getOrElse(1) { "" })
-            }
+                decode(parts[0]).lowercase() to decode(parts.getOrElse(1) { "" })
+            }.let { pairs -> pairs.toMap().also { require(it.size == pairs.size) } }
 
         private fun decode(value: String): String = URLDecoder.decode(value, Charsets.UTF_8.name())
     }
@@ -443,9 +449,29 @@ internal object DeviceEnrollmentClient {
 
     fun brokerUrl(profile: ConnectionProfile): String? {
         profile.serverVK.endpoint.takeIf { ServerVKClient.managedEndpoint(it, profile.peer) != null }?.let { return it }
-        val host = PeerAddress.host(profile.peer).takeIf(String::isNotBlank) ?: return null
-        return runCatching { URI("https", null, host, 8443, "/v1/vk", null, null).toString() }
-            .getOrNull()?.takeIf { ServerVKClient.managedEndpoint(it, profile.peer) != null }
+        return ServerVKClient.defaultEndpoint(profile.peer)
+    }
+
+    internal data class EnrollmentSource(val source: VKHashSource, val workspace: String, val hashes: List<String>)
+
+    internal fun enrollmentSource(profile: ConnectionProfile, rawMode: Boolean, global: String): EnrollmentSource {
+        val source = ManagedVkPolicyResolver.resolveRequestedSource(
+            profile.vkHashSource, VKHashSource.fromStored(profile.serverVK.managedSource)
+        ).takeUnless { it == VKHashSource.UNSPECIFIED } ?: VKHashSource.PROVIDED
+        val workspace = if (source == VKHashSource.WORKSPACE) {
+            require(!rawMode) { "Для WorkSpace выберите режим WG." }
+            requireNotNull(WorkspaceCallLink.validated(profile.workspaceCallLink)) {
+                "Сначала создайте звонок WorkSpace или вставьте ссылку на него."
+            }
+        } else ""
+        val hashes = if (source == VKHashSource.PROVIDED) {
+            val values = VkRoomPool.parse(profile.effectiveVkHashes(global))
+            require(values.size in 1..4 && values.all { it.matches(Regex("^[A-Za-z0-9_-]{8,512}$")) }) {
+                "Для передачи профиля укажите от одной до четырёх ссылок VK."
+            }
+            values
+        } else emptyList()
+        return EnrollmentSource(source, workspace, hashes)
     }
 
     suspend fun create(context: Context, profile: ConnectionProfile, serverDtlsPort: Int): DeviceEnrollmentLink {
@@ -453,9 +479,15 @@ internal object DeviceEnrollmentClient {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.DENIED)
         }
         val endpoint = brokerUrl(profile) ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.DENIED)
+        val settings = SettingsStore(context)
+        val rawMode = settings.connectionMode.first() == SettingsStore.CONNECTION_MODE_RAWTUN
+        val (source, workspace, hashes) = enrollmentSource(profile, rawMode, settings.globalVkHashes.first())
+        require(runCatching { UUID.fromString(profile.invitationId) }.isSuccess && tokenPattern.matches(profile.guestStatsToken)) {
+            "Проверьте данные приглашения профиля."
+        }
         val deviceId = profile.serverVK.deviceId.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
             ?: DeviceIdentity.stableUuid(context)
-        val connection = ServerVKConnection(endpoint, profile.password, deviceId, profile.serverVK.hashList())
+        val connection = ServerVKConnection(profile.peer, endpoint, profile.password, deviceId, profile.serverVK.hashList())
         try {
             ServerVKClient.request(connection, operation = "enroll_check")
         } catch (failure: ServerVKFailure) {
@@ -485,22 +517,14 @@ internal object DeviceEnrollmentClient {
         if (enrollmentSchema == 2 && (reply.syncSupportedSchema != 2 || reply.syncSchema != 2)) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.UPGRADE_REQUIRED)
         }
-        val source = VKHashSource.fromStored(profile.serverVK.managedSource)
-            .takeUnless { it == VKHashSource.UNSPECIFIED }
-            ?: profile.vkHashSource.takeUnless { it == VKHashSource.UNSPECIFIED }
-            ?: VKHashSource.PROVIDED
-        val hashes = if (source == VKHashSource.PROVIDED) {
-            profile.vkHashes.split(Regex("[,\\s]+"))
-                .map(String::trim).filter(String::isNotEmpty).distinct().take(4)
-        } else emptyList()
         val link = DeviceEnrollmentLink(
             name = profile.name,
             peer = PeerAddress.ensurePort(profile.peer, serverDtlsPort),
             workers = profile.workersPerHash,
-            rawMode = profile.serverRawPort > 0,
+            rawMode = rawMode,
             rawPort = profile.serverRawPort.takeIf { it > 0 } ?: 56003,
             vkSource = source,
-            workspaceCallLink = profile.workspaceCallLink,
+            workspaceCallLink = workspace,
             hashes = hashes,
             brokerUrl = endpoint,
             invitationId = profile.invitationId.lowercase(),
@@ -529,7 +553,7 @@ internal object DeviceEnrollmentClient {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_LINK)
         }
         val reply = try {
-            requester(ServerVKConnection(link.brokerUrl, "", deviceId, emptyList()))
+            requester(ServerVKConnection(link.peer, link.brokerUrl, "", deviceId, emptyList()))
         } catch (failure: DeviceEnrollmentFailure) {
             throw failure
         } catch (failure: ServerVKFailure) {
@@ -554,7 +578,7 @@ internal object DeviceEnrollmentClient {
     ): ConnectionProfile {
         val password = reply.enrollmentPassword
         if (password.isBlank() || password.length > 128) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
-        val source = reply.source.takeUnless { it == VKHashSource.UNSPECIFIED } ?: link.vkSource
+        val source = ManagedVkPolicyResolver.resolveRequestedSource(link.vkSource, reply.source)
         if (source !in setOf(VKHashSource.PERSONAL, VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED, VKHashSource.WORKSPACE)) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
@@ -574,16 +598,18 @@ internal object DeviceEnrollmentClient {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
         val serverHashes = reply.assignedHashes.takeIf { source == VKHashSource.SERVER }.orEmpty()
-        if (source == VKHashSource.SERVER && !VkRoomPool.isReady(serverHashes, poolLimit)) {
+        // enroll_redeem returns the assignment only. The first managed refresh
+        // obtains the device's pool. Never borrow the sender's assigned rooms.
+        if (serverHashes.isNotEmpty() && !VkRoomPool.isReady(serverHashes, poolLimit)) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         }
         val workspaceLink = if (source == VKHashSource.WORKSPACE) {
-            if (link.hashes.isNotEmpty() || link.workspaceCallLink.isBlank()) {
+            if (link.rawMode || link.hashes.isNotEmpty() || link.workspaceCallLink.isBlank()) {
                 throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
             }
             WorkspaceCallLink.validated(link.workspaceCallLink)
                 ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
-        } else link.workspaceCallLink
+        } else ""
         return ConnectionProfile(
             id = existing?.id ?: UUID.randomUUID().toString(), name = link.name, peer = link.peer,
             vkHashes = hashes.joinToString(","), workersPerHash = link.workers,
@@ -597,8 +623,8 @@ internal object DeviceEnrollmentClient {
             serverVK = ServerVKSettings(
                 endpoint = link.brokerUrl, enabled = source == VKHashSource.SERVER && serverHashes.isNotEmpty(),
                 hashes = serverHashes.joinToString(","), deviceId = deviceId,
-                catalogHashes = hashes.takeIf { source == VKHashSource.CATALOG }.orEmpty().joinToString(","),
-                assignmentId = reply.assignmentId, managedSource = source.storedValue,
+                catalogHashes = reply.catalogHashes.takeIf { reply.source == VKHashSource.CATALOG || source == VKHashSource.CATALOG }.orEmpty().joinToString(","),
+                assignmentId = reply.assignmentId, managedSource = reply.source.takeUnless { it == VKHashSource.UNSPECIFIED }?.storedValue ?: source.storedValue,
                 clientProtocol = reply.clientProtocol, bootstrapVersion = reply.bootstrapVersion,
                 roomPoolLimit = reply.roomPoolLimit ?: 0,
                 lastSyncAt = System.currentTimeMillis(),
@@ -641,7 +667,8 @@ internal object DeviceEnrollmentClient {
     }
 
     fun findExisting(profiles: List<ConnectionProfile>, link: DeviceEnrollmentLink): ConnectionProfile? = profiles.firstOrNull {
-        it.invitationId.equals(link.invitationId, ignoreCase = true) && PeerAddress.host(it.peer).equals(PeerAddress.host(link.peer), ignoreCase = true)
+        !it.isolatedSubscriptionSync && it.invitationId.equals(link.invitationId, ignoreCase = true) &&
+            PeerAddress.host(it.peer).equals(PeerAddress.host(link.peer), ignoreCase = true)
     }
 
     fun buildUri(link: DeviceEnrollmentLink): String {
@@ -653,7 +680,7 @@ internal object DeviceEnrollmentClient {
             "token" to link.token, "expiresAt" to link.expiresAt.toString(), "vkKey" to encodeBase64Url(link.vkKey),
         )
         if (link.rawMode) fields += "rawPort" to link.rawPort.toString()
-        if (link.workspaceCallLink.isNotBlank()) fields += "workspaceCallLink" to link.workspaceCallLink
+        if (link.vkSource == VKHashSource.WORKSPACE) fields += "workspaceCallLink" to link.workspaceCallLink
         if (link.hashes.isNotEmpty()) fields += "hashes" to link.hashes.joinToString(",")
         return "qwdtt://enroll?" + fields.joinToString("&") { (key, value) -> encode(key) + "=" + encode(value) }
     }

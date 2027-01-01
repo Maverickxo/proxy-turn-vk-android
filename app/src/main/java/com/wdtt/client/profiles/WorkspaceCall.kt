@@ -8,8 +8,27 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.UUID
 
+// Android's JSONObject.optString can render an explicit JSON null as "null".
+// The VPS returns null for unassigned fields on a WorkSpace invitation.
+internal fun JSONObject.optionalSourceField(key: String): String =
+    if (isNull(key)) "" else optString(key).trim()
+
+internal fun JSONObject.workspaceRoomValue(): String =
+    optionalSourceField(if (isNull("workspaceCallLink")) "callLink" else "workspaceCallLink")
+
 object WorkspaceCallLink {
     const val HOST = "calls.myteam.mail.ru"
+
+    // Only a managed invitation can defer room creation to the recipient.
+    // Invalid nonempty links and ordinary incomplete profiles remain errors.
+    internal fun imported(raw: String, invitationId: String, statsToken: String): String? {
+        if (raw.isNotEmpty()) return validated(raw)
+        val uuid = runCatching { UUID.fromString(invitationId) }.getOrNull() ?: return null
+        if (!uuid.toString().equals(invitationId, ignoreCase = true) ||
+            !Regex("[A-Za-z0-9_-]{32,128}").matches(statsToken)) return null
+        return ""
+    }
+
     fun validated(raw: String): String? {
         val u = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return null
         if (u.scheme?.lowercase() != "https" || u.host?.lowercase() != HOST || u.userInfo != null || u.port != -1 || u.query != null || u.fragment != null) return null

@@ -66,6 +66,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.wdtt.client.ConnectionProfile
+import com.wdtt.client.portableProfileJson
 import com.wdtt.client.DeviceEnrollmentClient
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.VKHashSource
@@ -103,12 +104,12 @@ fun ExportProfileSheet(
             profile.vkHashSource == VKHashSource.PROVIDED || profile.vkHashSource == VKHashSource.UNSPECIFIED
         }.orEmpty()
         val hashesEsc = URLEncoder.encode(exportedHashes, "UTF-8")
-        val passEsc = URLEncoder.encode(profile.password, "UTF-8")
+        val passEsc = URLEncoder.encode(profile.password, "UTF-8").replace("+", "%20")
         val dkPart = if (profile.diagKey.isNotBlank()) "&dk=" + URLEncoder.encode(profile.diagKey, "UTF-8") else ""
         val sourcePart = profile.vkHashSource.storedValue.takeIf(String::isNotBlank)?.let {
             "&vkSource=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
-        val serverPart = profile.serverVK.endpoint.takeIf { profile.vkHashSource == VKHashSource.SERVER && it.isNotBlank() }?.let {
+        val serverPart = profile.serverVK.endpoint.takeIf { profile.vkHashSource in setOf(VKHashSource.SERVER, VKHashSource.CATALOG) && it.isNotBlank() }?.let {
             "&serverVKURL=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
         val workspacePart = profile.workspaceCallLink
@@ -117,7 +118,7 @@ fun ExportProfileSheet(
             ?.let {
             "&workspaceCallLink=" + URLEncoder.encode(it, "UTF-8")
         }.orEmpty()
-        "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart$workspacePart&pass=$passEsc$dkPart"
+        "qwdtt://config?name=$nameEsc&peer=$peerEsc&hashes=$hashesEsc&workers=${profile.workersPerHash}&port=${profile.listenPort}$sourcePart$serverPart$workspacePart$dkPart&pass=$passEsc"
     }
     val enrollmentMode = profile.invitationId.isNotBlank()
 
@@ -137,6 +138,8 @@ fun ExportProfileSheet(
                 }
                 .onFailure { enrollmentError = it.message ?: "Не удалось создать одноразовый QR" }
             loading = false
+        } else if (profile.vkHashSource == VKHashSource.WORKSPACE && WorkspaceCallLink.validated(profile.workspaceCallLink) == null) {
+            enrollmentError = "Сначала создайте звонок WorkSpace или вставьте ссылку на него."
         } else {
             link = legacyLink
             enrollmentExpiry = 0L
@@ -263,7 +266,7 @@ fun ExportProfileSheet(
                         Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
                     }
 
-                    if (!enrollmentMode) {
+                    if (!enrollmentMode && link.isNotBlank()) {
                         SLSecondaryAction("Поделиться файлом .qwdtt", Icons.Outlined.Description) {
                             shareProfileFile(context, profile, exportPeer)
                         }
@@ -312,23 +315,8 @@ private fun shareText(context: Context, link: String) {
 
 private fun shareProfileFile(context: Context, profile: ConnectionProfile, exportPeer: String) {
     try {
-        val json = JSONObject().apply {
-            val exportedHashes = profile.vkHashes.takeIf {
-                profile.vkHashSource == VKHashSource.PROVIDED || profile.vkHashSource == VKHashSource.UNSPECIFIED
-            }.orEmpty()
-            put("name", profile.name)
+        val json = profile.portableProfileJson().apply {
             put("peer", exportPeer)
-            put("vkHashes", exportedHashes)
-            put("workersPerHash", profile.workersPerHash)
-            put("listenPort", profile.listenPort)
-            put("password", profile.password)
-            if (profile.vkHashSource != VKHashSource.UNSPECIFIED) put("vkSource", profile.vkHashSource.storedValue)
-            if (profile.vkHashSource == VKHashSource.SERVER && profile.serverVK.endpoint.isNotBlank()) {
-                put("serverVKURL", profile.serverVK.endpoint)
-            }
-            WorkspaceCallLink.validated(profile.workspaceCallLink)?.let { link ->
-                if (profile.vkHashSource == VKHashSource.WORKSPACE) put("workspaceCallLink", link)
-            }
             if (profile.diagKey.isNotBlank()) put("diagKey", profile.diagKey)
         }.toString(2)
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }

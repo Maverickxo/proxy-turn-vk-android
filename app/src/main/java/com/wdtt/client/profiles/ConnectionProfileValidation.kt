@@ -1,5 +1,84 @@
 package com.wdtt.client
 
+/** Only the device identity survives a move. Rooms and pending operations belong to the old broker. */
+internal fun ServerVKSettings.boundToPeer(peer: String): ServerVKSettings {
+    if (endpoint.isNotBlank() && ServerVKClient.managedEndpoint(endpoint, peer) == null) {
+        return ServerVKSettings(endpoint = ServerVKClient.defaultEndpoint(peer).orEmpty(), deviceId = deviceId)
+    }
+    if (pendingEndpoint.isNotBlank() && ServerVKClient.managedEndpoint(pendingEndpoint, peer) == null) {
+        return copy(pendingRequest = "", pendingEndpoint = "", pendingOperation = "", pendingHash = "")
+    }
+    return this
+}
+
+internal fun ConnectionProfile.boundToServer(): ConnectionProfile {
+    val bound = serverVK.boundToPeer(peer)
+    if (bound == serverVK) return this
+    val moved = serverVK.endpoint != bound.endpoint
+    val source = if (moved && vkHashSource == VKHashSource.UNSPECIFIED && serverVK.enabled)
+        VKHashSource.SERVER else vkHashSource
+    return copy(
+        serverVK = bound,
+        vkHashSource = source,
+        vkHashes = if (moved && (source == VKHashSource.SERVER || source == VKHashSource.CATALOG)) "" else vkHashes,
+    )
+}
+
+internal fun validatedProvidedHashes(raw: String): String {
+    val hashes = VkRoomPool.parse(raw)
+    return if (VkRoomPool.isValid(hashes, allowEmpty = false)) hashes.joinToString(",") else ""
+}
+
+internal fun ConnectionProfile.assignmentForLocalChoice(): ServerVKSettings {
+    val assigned = serverVK.managedSource.ifBlank { vkHashSource.storedValue }
+    return serverVK.copy(
+        managedSource = assigned,
+        providedHashes = when {
+            assigned != VKHashSource.PROVIDED.storedValue -> ""
+            vkHashSource != VKHashSource.PROVIDED -> serverVK.providedHashes
+            useGlobalHashes -> ""
+            else -> validatedProvidedHashes(vkHashes)
+        },
+    )
+}
+
+/** Only an explicit user action can replace a local choice with ready-made links. */
+internal fun ConnectionProfile.selectProvidedLinks(): ConnectionProfile? {
+    if (!ManagedVkPolicyResolver.userSelectableSource(vkHashSource) ||
+        serverVK.managedSource != VKHashSource.PROVIDED.storedValue || serverVK.deniedCode.isNotBlank()) return null
+    val ready = validatedProvidedHashes(serverVK.providedHashes).ifBlank { return null }
+    return copy(
+        vkHashSource = VKHashSource.PROVIDED, vkHashes = ready, useGlobalHashes = false,
+        personalVkHashes = personalVkHashes.ifBlank { if (vkHashSource == VKHashSource.PERSONAL) vkHashes else "" },
+        serverVK = serverVK.copy(enabled = false),
+    )
+}
+
+internal val ConnectionProfile.needsWorkspaceRoom: Boolean
+    get() = vkHashSource == VKHashSource.WORKSPACE && WorkspaceCallLink.validated(workspaceCallLink) == null
+
+/** Interactive first start only. Stored sessions go through normal renewal.
+ * The personal setup screen owns login and room creation for an empty pool. */
+internal fun ConnectionProfile.needsFirstVKLogin(hasStored: Boolean): Boolean {
+    if (hasStored || serverVK.deniedCode.isNotBlank()) return false
+    return when (vkHashSource) {
+        VKHashSource.SERVER, VKHashSource.WORKSPACE -> false
+        VKHashSource.PERSONAL -> !needsPersonalRooms
+        VKHashSource.CATALOG, VKHashSource.PROVIDED -> true
+        // Older iOS ready-room invitations do not declare a source.
+        VKHashSource.UNSPECIFIED -> !serverVK.enabled && serverVK.managedSource != "server" &&
+            !useGlobalHashes && vkHashes.isNotBlank()
+    }
+}
+
+internal fun ConnectionProfile.matchesConnectionRequest(other: ConnectionProfile?): Boolean =
+    other != null && id == other.id && peer == other.peer && password == other.password &&
+        invitationId == other.invitationId && managedSubId == other.managedSubId &&
+        vkHashSource == other.vkHashSource && workspaceCallLink == other.workspaceCallLink
+
+internal val ConnectionProfile.needsPersonalRooms: Boolean
+    get() = vkHashSource == VKHashSource.PERSONAL && VkRoomPool.parse(effectiveVkHashes("")).isEmpty()
+
 /**
  * Returns the first problem that makes a saved profile unsafe to start.
  * Keep this gate beside the model so the home screen and future entry points
@@ -46,33 +125,25 @@ fun ConnectionProfile.connectionValidationIssue(
     // managed endpoint. Validate only the source the user selected.
     if (!vkHashSource.requiresManagedServerStep()) {
         if (vkHashSource == VKHashSource.WORKSPACE) {
-            return if (WorkspaceCallLink.validated(workspaceCallLink) == null) "Укажите ссылку вида https://calls.myteam.mail.ru/join/…" else null
+            return if (WorkspaceCallLink.validated(workspaceCallLink) == null) "Создайте звонок WorkSpace или вставьте ссылку вида https://calls.myteam.mail.ru/join/…" else null
         }
         val localHashes = VkRoomPool.parse(effectiveVkHashes(globalVkHashes))
         if (localHashes.isEmpty()) return "Добавьте хотя бы одну ссылку VK."
         if (localHashes.none { it.length >= 16 }) return "Проверьте формат ссылок VK."
         return null
     }
-    if (managed && !managedPolicyAlreadySynced) {
-        if (serverVK.endpoint.isNotBlank() && ServerVKClient.endpoint(serverVK.endpoint) == null) {
-            return "Проверьте адрес VK сервера."
-        }
-        return null
-    }
+    if (serverVK.endpoint.isNotBlank() && ServerVKClient.managedEndpoint(serverVK.endpoint, peer) == null)
+        return "Адрес управления не соответствует серверу VPN. Обновите параметры подключения."
+    if (managed && !managedPolicyAlreadySynced) return null
 
     if (vkHashSource == VKHashSource.SERVER) {
         val limit = serverVK.effectiveRoomPoolLimit()
         if (serverVK.hashList().isEmpty() || serverVK.hashList().size > limit) {
-            if (!managedPolicyAlreadySynced && ServerVKClient.endpoint(serverVK.endpoint) != null) return null
             return "Сервер не подготовил допустимый набор VK-хешей (до $limit)."
         }
         // A valid assigned VK payload is enough to bootstrap the tunnel. The
         // managed endpoint is reached through that VK transport afterwards.
         return null
-    }
-
-    if (vkHashSource == VKHashSource.WORKSPACE) {
-        return if (WorkspaceCallLink.validated(workspaceCallLink) == null) "Укажите ссылку вида https://calls.myteam.mail.ru/join/…" else null
     }
 
     if (vkHashSource == VKHashSource.CATALOG &&

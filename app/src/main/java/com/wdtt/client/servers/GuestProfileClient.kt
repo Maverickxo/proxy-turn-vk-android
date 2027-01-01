@@ -77,7 +77,13 @@ object GuestProfileClient {
         val reply = exchange(context, profile, profile.password, "sync", JSONObject().apply {
             put("invitationID", profile.invitationId.lowercase())
         })
-        require(reply.optBoolean("ok")) { readable(reply.optString("error")) }
+        if (!reply.optBoolean("ok")) {
+            val code = reply.optString("error")
+            if (code in setOf("unauthorized", "inactive", "access_disabled", "access_expired", "traffic_limit", "device_bound")) {
+                throw ServerVKFailure(code)
+            }
+            throw IllegalArgumentException(readable(code))
+        }
         val host = reply.optString("endpointHost").trim().lowercase().trimEnd('.')
         require(isValidHost(host)) { "Сервер прислал неверный адрес" }
         val dtls = reply.optInt("dtlsPort")
@@ -86,21 +92,16 @@ object GuestProfileClient {
         require(dtls in 1..65535 && (raw == 0 || raw in 1..65535) && subIdPattern.matches(subId)) {
             "Сервер прислал неверную конфигурацию"
         }
-        val hashes = buildList {
-            val values = reply.optJSONArray("hashes")
-            if (values != null) for (index in 0 until minOf(values.length(), 4)) {
-                values.optString(index).trim().takeIf { it.isNotEmpty() }?.let(::add)
-            }
-        }.joinToString(",")
+        val hashes = VkRoomPool.parseJson(reply.optJSONArray("hashes")).joinToString(",")
         val source = VKHashSource.fromStored(reply.optString("vkSource"))
-        val serverVkUrl = reply.optString("serverVKURL").trim()
-        val rawWorkspaceCallLink = reply.optString("workspaceCallLink", reply.optString("callLink")).trim()
+        val serverVkUrl = reply.optionalSourceField("serverVKURL")
+        val rawWorkspaceCallLink = reply.workspaceRoomValue()
         val workspaceCallLink = if (source == VKHashSource.WORKSPACE) {
-            require(hashes.isBlank()) { "WorkSpace не должен содержать VK-хеши" }
-            WorkspaceCallLink.validated(rawWorkspaceCallLink)
+            require(hashes.isBlank() && serverVkUrl.isBlank()) { "Нельзя смешивать WorkSpace и другие источники VK" }
+            WorkspaceCallLink.imported(rawWorkspaceCallLink, profile.invitationId, profile.guestStatsToken)
                 ?: throw IllegalArgumentException("Сервер прислал недействительную ссылку WorkSpace")
         } else rawWorkspaceCallLink
-        if (serverVkUrl.isNotEmpty()) require(ServerVKClient.endpoint(serverVkUrl) != null) {
+        if (serverVkUrl.isNotEmpty()) require(ServerVKClient.managedEndpoint(serverVkUrl, host) != null) {
             "Сервер прислал неверный адрес VK"
         }
         Log.i("GuestProfileClient", "Managed profile synced: source=${source.storedValue.ifBlank { "legacy" }}, hashes=${hashes.split(',').count { it.isNotBlank() }}, revision=${reply.optInt("configRevision")}")
@@ -122,51 +123,59 @@ object GuestProfileClient {
      * Applies a managed update without ever treating an empty personal pool as
      * permission to reuse the previously supplied server hashes.
      */
-    fun merge(profile: ConnectionProfile, remote: ManagedProfileConfig): ConnectionProfile {
+    fun merge(profile: ConnectionProfile, remote: ManagedProfileConfig, subscription: Boolean = false): ConnectionProfile {
         val personalHashes = profile.personalVkHashes.ifBlank {
             profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
         }
         // A user-selected Personal VK or WorkSpace source is a local override.
         // Refreshing the managed assignment must update the server marker and
         // assigned payload, but must not silently switch the next connection.
-        val keepLocalSource = (profile.vkHashSource == VKHashSource.PERSONAL ||
-            profile.vkHashSource == VKHashSource.WORKSPACE) &&
-            remote.vkHashSource in setOf(VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.UNSPECIFIED)
-        val effectiveSource = if (keepLocalSource) profile.vkHashSource else remote.vkHashSource
-        val hashes = when (remote.vkHashSource) {
-            VKHashSource.PERSONAL -> if (effectiveSource == VKHashSource.PERSONAL) personalHashes else remote.hashes
-            VKHashSource.PROVIDED -> if (effectiveSource == VKHashSource.PROVIDED) remote.hashes else profile.vkHashes
-            VKHashSource.SERVER -> if (effectiveSource == VKHashSource.SERVER) "" else profile.vkHashes
-            VKHashSource.CATALOG -> if (effectiveSource == VKHashSource.CATALOG) remote.hashes else profile.vkHashes
-            VKHashSource.WORKSPACE -> if (effectiveSource == VKHashSource.WORKSPACE) "" else profile.vkHashes
-            VKHashSource.UNSPECIFIED -> remote.hashes.ifBlank { profile.vkHashes }
+        val effectiveSource = ManagedVkPolicyResolver.resolveRequestedSource(profile.vkHashSource, remote.vkHashSource)
+        val hashes = when (effectiveSource) {
+            VKHashSource.PERSONAL -> personalHashes
+            VKHashSource.SERVER, VKHashSource.WORKSPACE -> ""
+            else -> if (remote.vkHashSource == VKHashSource.UNSPECIFIED) remote.hashes.ifBlank { profile.vkHashes } else remote.hashes
         }
         val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
+        val peer = "$host:${remote.dtlsPort}"
+        // Guest sync runs before and after connecting. Only a subscription refresh
+        // can approve a different endpoint or replace its account identifiers.
+        if (subscription && (!profile.peer.trim().equals(peer, ignoreCase = true) ||
+            (profile.managedSubId.isNotBlank() && profile.managedSubId != remote.subId))) return profile
+        val endpoint = remote.serverVkUrl.ifBlank {
+            profile.serverVK.endpoint.takeIf { ServerVKClient.managedEndpoint(it, peer) != null }.orEmpty()
+        }
+        val broker = profile.serverVK.takeIf { it.endpoint == endpoint } ?: ServerVKSettings(endpoint = endpoint)
         return profile.copy(
-            peer = "$host:${remote.dtlsPort}",
+            peer = peer,
             vkHashes = hashes,
             useGlobalHashes = if (remote.vkHashSource == VKHashSource.UNSPECIFIED) {
                 profile.useGlobalHashes
             } else false,
             workersPerHash = remote.workers,
             serverRawPort = remote.rawPort.takeIf { it > 0 } ?: profile.serverRawPort,
-            managedSubId = remote.subId,
+            managedSubId = if (subscription) profile.managedSubId else remote.subId,
             managedConfigRevision = remote.configRevision,
             vkHashSource = effectiveSource,
-            vkAuthorizationMode = if (remote.vkHashSource == VKHashSource.CATALOG) {
+            vkAuthorizationMode = if (effectiveSource == VKHashSource.CATALOG) {
                 VKAuthorizationMode.AUTHORIZED
             } else profile.vkAuthorizationMode,
             personalVkHashes = personalHashes,
-            serverVK = if (remote.serverVkUrl.isNotBlank()) {
-                profile.serverVK.copy(
-                    endpoint = remote.serverVkUrl,
-                    catalogHashes = if (remote.vkHashSource == VKHashSource.CATALOG) remote.hashes else profile.serverVK.catalogHashes,
-                    managedSource = remote.vkHashSource.storedValue,
-                )
-            } else profile.serverVK,
-            workspaceCallLink = if (effectiveSource == VKHashSource.WORKSPACE && remote.workspaceCallLink.isNotBlank()) {
-                remote.workspaceCallLink
-            } else profile.workspaceCallLink,
+            serverVK = broker.copy(
+                enabled = effectiveSource == VKHashSource.SERVER && broker.enabled,
+                catalogHashes = if (remote.vkHashSource == VKHashSource.CATALOG) remote.hashes else broker.catalogHashes,
+                managedSource = remote.vkHashSource.storedValue.ifBlank { broker.managedSource },
+                providedHashes = when (remote.vkHashSource) {
+                    VKHashSource.PROVIDED -> validatedProvidedHashes(remote.hashes)
+                    VKHashSource.UNSPECIFIED -> broker.providedHashes
+                    else -> ""
+                },
+            ),
+            workspaceCallLink = when {
+                profile.vkHashSource == VKHashSource.WORKSPACE && WorkspaceCallLink.validated(profile.workspaceCallLink) != null -> profile.workspaceCallLink
+                effectiveSource == VKHashSource.WORKSPACE && remote.workspaceCallLink.isNotBlank() -> remote.workspaceCallLink
+                else -> profile.workspaceCallLink
+            },
         )
     }
 

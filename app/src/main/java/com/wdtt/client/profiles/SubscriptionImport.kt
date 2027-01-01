@@ -1,9 +1,11 @@
 package com.wdtt.client
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -18,7 +20,18 @@ data class ParsedRemoteSubscription(
     val version: Int = 0
 )
 
+/** Ordinary invitations select personal VK, but only local setup or encrypted
+ * device enrollment can supply the user's own rooms. Clear vkHashes too,
+ * since older profiles use it when the dedicated personal pool is empty. */
+internal fun VKHashSource.importedRoomHashes(raw: String): String =
+    if (this == VKHashSource.PERSONAL) "" else raw
+
 object SubscriptionImport {
+    internal const val INCOMPLETE_INVITATION =
+        "Приглашение неполное или повреждено. Запросите новую ссылку у администратора."
+
+    internal const val UNAVAILABLE =
+        "Не удалось обновить подписку. Повторите попытку позже или обратитесь к администратору."
 
     /** Keep subscription parsing bounded so a truncated/malicious response can
      * never be treated as a valid partial profile set. */
@@ -46,19 +59,23 @@ object SubscriptionImport {
                     setRequestProperty("Accept", "application/json, text/plain, */*")
                     setRequestProperty("User-Agent", "qWDTT-Subscription/1.0")
                 }
-                val code = conn.responseCode
-                if (code !in 200..299) {
+                val body = try {
+                    if (conn.responseCode !in 200..299) throw IOException(UNAVAILABLE)
+                    conn.inputStream.use(::readBoundedUtf8)
+                } finally {
                     conn.disconnect()
-                    throw IllegalStateException("HTTP $code")
                 }
-                val body = conn.inputStream.use(::readBoundedUtf8)
-                conn.disconnect()
                 val parsed = parsePayload(body)
                     ?: throw IllegalArgumentException("Неверный формат подписки")
                 if (parsed.profiles.isEmpty()) {
                     throw IllegalArgumentException("В подписке нет профилей")
                 }
                 return@withContext Result.success(parsed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                // Do not display or persist a URL containing a private subscription identifier.
+                lastError = IOException(UNAVAILABLE)
             } catch (e: Exception) {
                 lastError = e
             }
@@ -80,7 +97,8 @@ object SubscriptionImport {
         if (trimmed.isEmpty()) return null
 
         var jsonStr = trimmed
-        if (!trimmed.startsWith("[") && !trimmed.startsWith("{") && !trimmed.startsWith("qwdtt:")) {
+        if (!trimmed.startsWith("[") && !trimmed.startsWith("{") &&
+            !trimmed.startsWith("qwdtt:") && !trimmed.startsWith("wdtt://")) {
             try {
                 val decoded = android.util.Base64.decode(trimmed, android.util.Base64.DEFAULT)
                 jsonStr = String(decoded, Charsets.UTF_8).trim()
@@ -115,6 +133,11 @@ object SubscriptionImport {
                 version = root.optInt("version", root.optInt("schema", 0))
 
                 val array = root.optJSONArray("profiles") ?: root.optJSONArray("servers")
+                // iOS exports a single .qwdtt file as a bare JSON object.
+                if (array == null && root.has("peer") && !root.has("profiles") && !root.has("servers")) {
+                    val single = parseProfileObject(root) ?: return null
+                    return ParsedRemoteSubscription(listOf(single), suggestedName ?: single.name)
+                }
                 if (array != null) {
                     val profiles = parseProfileArray(array, suggestedName)
                     if (profiles.isNotEmpty()) {
@@ -173,9 +196,55 @@ object SubscriptionImport {
         return list
     }
 
+    private data class Identity(val invitation: String, val account: String)
+
+    private fun identity(fields: Sequence<Pair<String, Any?>>): Identity? {
+        var invitation = ""
+        var account = ""
+        for ((key, raw) in fields) {
+            val name = key.lowercase()
+            if (name != "invitationid" && name != "managedsubid" && name != "subid") continue
+            // Never round an account number through Double or use a boolean as an ID.
+            if (raw == null || raw === JSONObject.NULL) continue
+            val value = when (raw) {
+                is String -> raw.trim()
+                is Int, is Long -> raw.toString()
+                else -> return null
+            }
+            if (value.isEmpty() || value.equals("null", true)) continue
+            if (value.any(Char::isISOControl)) return null
+            if (name == "invitationid") {
+                val uuid = runCatching { UUID.fromString(value) }.getOrNull() ?: return null
+                if (!uuid.toString().equals(value, true) ||
+                    (invitation.isNotEmpty() && !invitation.equals(value, true))) return null
+                invitation = value
+            } else {
+                if (account.isNotEmpty() && account != value) return null
+                account = value
+            }
+        }
+        return Identity(invitation, account)
+    }
+
+    // Shared by native links, QR, .qwdtt files and all entries of a subscription.
+    // A personal pool or a deferred WorkSpace room is created by the recipient.
+    private fun completeProfile(
+        peer: String, password: String, source: VKHashSource, broker: String, hashes: String,
+    ): Boolean {
+        if (peer.isBlank() || password.isBlank()) return false
+        if (broker.isNotEmpty() && ServerVKClient.managedEndpoint(broker, peer) == null) return false
+        return when (source) {
+            VKHashSource.SERVER -> broker.isNotEmpty()
+            VKHashSource.CATALOG -> broker.isNotEmpty() &&
+                VkRoomPool.isValid(VkRoomPool.parse(hashes), allowEmpty = false)
+            else -> true
+        }
+    }
+
     private fun parseProfileObject(jsonObj: JSONObject): ConnectionProfile? {
+        val identity = identity(jsonObj.keys().asSequence().map { it to jsonObj.opt(it) }) ?: return null
         val name = jsonObj.optString("name", "Imported")
-        val peer = jsonObj.optString("peer", "")
+        val peer = jsonObj.optionalSourceField("peer")
         if (peer.isBlank()) return null
         val hashesValue = if (jsonObj.has("hashes")) jsonObj.opt("hashes") else jsonObj.opt("vkHashes")
         val hashes = when (hashesValue) {
@@ -189,24 +258,31 @@ object SubscriptionImport {
         val workers = jsonObj.optInt("workers", jsonObj.optInt("workersPerHash", 9))
         val port = jsonObj.optInt("port", jsonObj.optInt("listenPort", 9000))
         if (workers !in 1..128 || port !in 1..65535) return null
-        val pass = jsonObj.optString("password", jsonObj.optString("pass", ""))
+        val pass = if (jsonObj.isNull("password")) {
+            if (jsonObj.isNull("pass")) return null else jsonObj.getString("pass")
+        } else jsonObj.getString("password")
         if (pass.isBlank()) return null
-        val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0))
+        val traffic = jsonObj.optDouble("trafficMb", jsonObj.optDouble("trafficUsedMb", 0.0)).takeIf { it.isFinite() } ?: 0.0
         val vkSource = VKHashSource.fromStored(jsonObj.optString("vkSource"))
-        val serverVkUrl = jsonObj.optString("serverVKURL").trim()
-        val rawWorkspaceCallLink = jsonObj.optString("workspaceCallLink", jsonObj.optString("callLink")).trim()
+        val serverVkUrl = jsonObj.optionalSourceField("serverVKURL")
+        if (!completeProfile(peer, pass, vkSource, serverVkUrl, hashes)) return null
+        if (vkSource == VKHashSource.CATALOG && hashesValue is JSONArray &&
+            (0 until hashesValue.length()).any { hashesValue.opt(it) !is String }) return null
+        val rawWorkspaceCallLink = jsonObj.workspaceRoomValue()
         val workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
             // Match iOS import semantics: WorkSpace is a standalone source,
             // so malformed links and mixed VK room hashes must be rejected at
             // the boundary instead of being persisted for a later failure.
-            if (hashes.isNotBlank()) return null
-            WorkspaceCallLink.validated(rawWorkspaceCallLink) ?: return null
+            if (hashes.isNotBlank() || serverVkUrl.isNotBlank() || jsonObj.optString("mode").equals("raw", true) ||
+                jsonObj.optBoolean("raw")) return null
+            WorkspaceCallLink.imported(rawWorkspaceCallLink, identity.invitation, jsonObj.optString("statsToken"))
+                ?: return null
         } else rawWorkspaceCallLink
         return ConnectionProfile(
             id = UUID.randomUUID().toString(),
             name = name,
             peer = peer,
-            vkHashes = hashes,
+            vkHashes = vkSource.importedRoomHashes(hashes),
             workersPerHash = workers,
             listenPort = port,
             password = pass,
@@ -217,15 +293,11 @@ object SubscriptionImport {
             serverWgPort = jsonObj.optInt("wgPort", 0).takeIf { it in 1..65535 } ?: 0,
             serverRawPort = jsonObj.optInt("rawPort", 0).takeIf { it in 1..65535 } ?: 0,
             serverDirectPort = jsonObj.optInt("directPort", 0).takeIf { it in 1..65535 } ?: 0,
-            invitationId = jsonObj.optString("invitationID", jsonObj.optString("invitationId", "")).trim(),
-            guestStatsToken = jsonObj.optString("statsToken").trim(),
-            managedSubId = jsonObj.optString(
-                "managedSubID",
-                jsonObj.optString("managedSubId", jsonObj.optString("subID", jsonObj.optString("subId", ""))),
-            ).trim(),
+            invitationId = identity.invitation,
+            guestStatsToken = jsonObj.optionalSourceField("statsToken"),
+            managedSubId = identity.account,
             managedConfigRevision = jsonObj.optInt("configRevision", 0),
             vkHashSource = vkSource,
-            personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
             workspaceCallLink = workspaceCallLink,
             serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
         )
@@ -247,6 +319,10 @@ object SubscriptionImport {
 
     private fun parseQwdttUri(trimmed: String): ConnectionProfile? {
         return try {
+            fun decode(value: String) = java.net.URLDecoder.decode(value.replace("+", "%2B"), Charsets.UTF_8.name())
+            val identity = identity(trimmed.substringAfter('?', "").substringBefore('#').splitToSequence('&').map {
+                decode(it.substringBefore('=')) to decode(it.substringAfter('=', ""))
+            }) ?: return null
             val name = queryValue(trimmed, "name") ?: "QR Профиль"
             val peer = queryValue(trimmed, "peer") ?: return null
             val hashes = queryValue(trimmed, "hashes") ?: ""
@@ -258,23 +334,28 @@ object SubscriptionImport {
             // Prefer Android's bounded query value whenever fields follow the
             // password; otherwise preserve the server's raw trailing value.
             val passKey = when {
-                Regex("(?:[?&])pass=").containsMatchIn(trimmed) -> "pass"
-                Regex("(?:[?&])password=").containsMatchIn(trimmed) -> "password"
-                else -> null
+                queryValue(trimmed, "pass") != null -> "pass"
+                queryValue(trimmed, "password") != null -> "password"
+                else -> return null
             }
-            val pass = passKey?.let { qwdttPassword(trimmed, it) }.orEmpty()
+            if (queryValue(trimmed, passKey).isNullOrBlank()) return null
+            val pass = qwdttPassword(trimmed.substringBefore('#'), passKey) ?: return null
             val vkSource = VKHashSource.fromStored(queryValue(trimmed, "vkSource"))
-        val serverVkUrl = queryValue(trimmed, "serverVKURL").orEmpty().trim()
-        val rawWorkspaceCallLink = (queryValue(trimmed, "workspaceCallLink") ?: queryValue(trimmed, "callLink")).orEmpty().trim()
-        val workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
-                if (hashes.isNotBlank()) return null
-                WorkspaceCallLink.validated(rawWorkspaceCallLink) ?: return null
+            val serverVkUrl = queryValue(trimmed, "serverVKURL").orEmpty().trim()
+            if (!completeProfile(peer, pass, vkSource, serverVkUrl, hashes)) return null
+            val rawWorkspaceCallLink = (queryValue(trimmed, "workspaceCallLink") ?: queryValue(trimmed, "callLink")).orEmpty().trim()
+            val workspaceCallLink = if (vkSource == VKHashSource.WORKSPACE) {
+                if (hashes.isNotBlank() || serverVkUrl.isNotBlank() ||
+                    queryValue(trimmed, "mode").equals("raw", true) ||
+                    queryValue(trimmed, "raw")?.lowercase() in setOf("true", "1", "yes")) return null
+                WorkspaceCallLink.imported(rawWorkspaceCallLink, identity.invitation,
+                    queryValue(trimmed, "statsToken").orEmpty()) ?: return null
             } else rawWorkspaceCallLink
             ConnectionProfile(
                 id = UUID.randomUUID().toString(),
                 name = name,
                 peer = peer,
-                vkHashes = hashes,
+                vkHashes = vkSource.importedRoomHashes(hashes),
                 workersPerHash = workers,
                 listenPort = port,
                 password = pass,
@@ -283,15 +364,11 @@ object SubscriptionImport {
                 serverWgPort = queryValue(trimmed, "wg")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                 serverRawPort = (queryValue(trimmed, "raw") ?: queryValue(trimmed, "rawPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
                 serverDirectPort = (queryValue(trimmed, "direct") ?: queryValue(trimmed, "directPort"))?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
-                invitationId = queryValue(trimmed, "invitationID").orEmpty().trim(),
+                invitationId = identity.invitation,
                 guestStatsToken = queryValue(trimmed, "statsToken").orEmpty().trim(),
-                managedSubId = (queryValue(trimmed, "managedSubID")
-                    ?: queryValue(trimmed, "managedSubId")
-                    ?: queryValue(trimmed, "subID")
-                    ?: queryValue(trimmed, "subId")).orEmpty().trim(),
+                managedSubId = identity.account,
                 managedConfigRevision = queryValue(trimmed, "configRevision")?.toIntOrNull() ?: 0,
                 vkHashSource = vkSource,
-                personalVkHashes = hashes.takeIf { vkSource == VKHashSource.PERSONAL }.orEmpty(),
                 workspaceCallLink = workspaceCallLink,
                 serverVK = ServerVKSettings(endpoint = serverVkUrl.takeIf { ServerVKClient.endpoint(it) != null }.orEmpty()),
             )
@@ -320,7 +397,7 @@ object SubscriptionImport {
         // percent-encoded password. Server links omit them and intentionally
         // leave pass last so literal ampersands remain part of the password.
         val suffix = Regex(
-            "&(?:invitationID|statsToken|managedSubID|managedSubId|subID|subId|configRevision|vkSource|mode|rawPort|workspaceCallLink|callLink)=",
+            "&(?:invitationID|statsToken|managedSubID|managedSubId|subID|subId|configRevision|vkSource|serverVKURL|mode|rawPort|workspaceCallLink|callLink|dk)=",
             RegexOption.IGNORE_CASE
         ).find(raw)
         val bounded = if (suffix == null) raw else raw.substring(0, suffix.range.first)
@@ -337,11 +414,27 @@ object SubscriptionImport {
         return uri.substring(match.first + match.second.length)
     }
 
+    /** Only the original colon-delimited WDTT syntax has a separate local parser.
+     * Never retry a rejected qWDTT link or JSON file under less strict rules. */
+    internal fun parseLocalPayload(text: String): ParsedRemoteSubscription? {
+        val raw = text.trim()
+        if (!raw.startsWith("wdtt://") || ':' !in raw.removePrefix("wdtt://")) return parsePayload(raw)
+        val fields = raw.removePrefix("wdtt://").split(':', limit = 6)
+        if (fields.size != 6 || fields[0].isBlank() || fields[4].isBlank()) return null
+        val dtls = fields[1].toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        val profile = ConnectionProfile(
+            id = UUID.randomUUID().toString(), name = "WDTT ${fields[0]}",
+            peer = "${fields[0]}:$dtls", vkHashes = fields[5], workersPerHash = 9,
+            listenPort = fields[3].toIntOrNull() ?: 9000, password = fields[4],
+        )
+        return ParsedRemoteSubscription(listOf(profile), profile.name)
+    }
+
     /** Canonical Shadow Link/WDTT link: wdtt:// + base64(JSON). */
     private fun parseWdttJsonUri(trimmed: String): ConnectionProfile? {
         return try {
             val encoded = trimmed.removePrefix("wdtt://").trim()
-            // Colon links are handled by the existing QR importer.
+            // Colon links are handled by parseLocalPayload.
             if (':' in encoded) return null
             val decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
             val root = JSONObject(String(decoded, Charsets.UTF_8))

@@ -70,6 +70,9 @@ data class VpsGuestRequest(
     val uploadMbps: Double? = null,
     val deviceId: String = "",
     val mutationId: String = "",
+    val vkSource: VKHashSource? = null,
+    val workspaceCallLink: String = "",
+    val catalogOffset: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("operation", operation)
@@ -83,6 +86,9 @@ data class VpsGuestRequest(
         downloadMbps?.let { put("download_mbps", it) }
         uploadMbps?.let { put("upload_mbps", it) }
         if (deviceId.isNotBlank()) put("device_id", deviceId)
+        vkSource?.let { put("vkSource", it.storedValue) }
+        if (workspaceCallLink.isNotBlank()) put("workspaceCallLink", workspaceCallLink)
+        if (catalogOffset > 0) put("catalogOffset", catalogOffset)
         if (mutationId.isNotBlank()) put("mutation_id", mutationId)
     }
 }
@@ -216,8 +222,13 @@ class VpsProvisionRunner(private val context: Context) {
             "migration_destination_not_clean" -> "На новом VPS уже есть установка. Нужен чистый Ubuntu 24.04."
             "migration_verify_failed" -> "Новый VPS установлен, но итоговая проверка не завершилась. Исходный VPS оставлен без изменений."
             "duckdns_update_failed" -> "Перенос выполнен, но DuckDNS не подтвердил смену адреса."
+            "guest_vk_unavailable" -> "VK сервера недоступен. Проверьте вход в VK на VPS."
+            "guest_broker_unavailable" -> "Сервис VK недоступен по HTTPS. Проверьте сертификат и порт 8443 на VPS."
+            "guest_catalog_unavailable" -> "Комната каталога недоступна. Обновите список и выберите другую."
+            "guest_source_invalid" -> "Проверьте источник доступа и комнаты пользователя."
             "guest_limit" -> "На сервере достигнут лимит пользователей."
             "guest_inactive" -> "Доступ пользователя отключён или истёк."
+            "guest_traffic_limit" -> "Сначала увеличьте лимит трафика или сбросьте счётчики."
             "guest_missing" -> "Пользователь больше не найден на сервере."
             "guest_conflict" -> "Это приглашение уже существует с другими настройками."
             "guest_quota_unconfirmed" -> "Сервер не подтвердил новые ограничения пользователя."

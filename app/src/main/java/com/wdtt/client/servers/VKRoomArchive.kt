@@ -123,10 +123,10 @@ object VKCreatedRoomSync {
 
     private fun connection(context: Context, profile: ConnectionProfile): ServerVKConnection? {
         val endpoint = profile.serverVK.endpoint
-        if (ServerVKClient.endpoint(endpoint) == null || profile.password.isBlank()) return null
+        if (ServerVKClient.managedEndpoint(endpoint, profile.peer) == null || profile.password.isBlank()) return null
         val deviceId = profile.serverVK.deviceId.ifBlank { DeviceIdentity.stableUuid(context) }
         if (runCatching { UUID.fromString(deviceId) }.isFailure) return null
-        return ServerVKConnection(endpoint, profile.password, deviceId, emptyList())
+        return ServerVKConnection(profile.peer, endpoint, profile.password, deviceId, emptyList())
     }
 
     private fun binding(profile: ConnectionProfile, deviceId: String): String {

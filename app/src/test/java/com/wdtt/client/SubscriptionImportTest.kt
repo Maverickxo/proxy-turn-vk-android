@@ -91,6 +91,57 @@ class SubscriptionImportTest {
     }
 
     @Test
+    fun ordinaryPersonalImportsIgnoreSuppliedRoomsIncludingLegacyFallback() {
+        val foreign = "incoming-room-0001"
+        val fields = """"peer":"vpn.example:56000","password":"fixture","vkSource":"personal""""
+        val inputs = listOf(
+            """{$fields,"hashes":["$foreign"],"personalVkHashes":"$foreign","useGlobalHashes":true}""",
+            """{"profiles":[{$fields,"vkHashes":"$foreign"}]}""",
+            """[{$fields,"hashes":"$foreign"}]""",
+            "qwdtt://config?peer=vpn.example:56000&hashes=$foreign&vkSource=personal&pass=fixture",
+        )
+        for (raw in inputs) {
+            val p = requireNotNull(SubscriptionImport.parsePayload(raw)).profiles.single()
+            assertEquals(VKHashSource.PERSONAL, p.vkHashSource)
+            assertEquals("", p.vkHashes)
+            assertEquals("", p.personalVkHashes)
+            assertEquals(false, p.useGlobalHashes)
+            assertEquals("", p.effectiveVkHashes("unrelated-global"))
+            assertEquals(true, p.needsPersonalRooms)
+            assertEquals("", p.serverVK.providedHashes)
+            assertNull(p.selectProvidedLinks())
+        }
+    }
+
+    @Test
+    fun personalRefreshKeepsOnlyExistingLocalRooms() {
+        val incoming = SubscriptionImport.parsePayload(
+            """{"peer":"vpn.example:56000","password":"new","subID":"same-account",
+                "vkSource":"personal","hashes":["incoming-room-0001"]}"""
+        )!!.profiles.single()
+        for (own in listOf("", "my-local-room-0001,my-local-room-0002")) {
+            val previous = incoming.copy(id = "saved-id", password = "old", personalVkHashes = own, vkHashes = own)
+            val updated = subscriptionReplacements("group", listOf(previous), listOf(incoming)).single()
+            assertEquals(previous.id, updated.id)
+            assertEquals("new", updated.password)
+            assertEquals(own, updated.personalVkHashes)
+            assertEquals(own, updated.effectiveVkHashes("global"))
+            assertEquals(own.isEmpty(), updated.needsPersonalRooms)
+        }
+    }
+
+    @Test
+    fun explicitProvidedRoomsStillWork() {
+        val ready = "shared-room-0001"
+        val p = SubscriptionImport.parsePayload(
+            "qwdtt://config?peer=vpn.example:56000&hashes=$ready&vkSource=provided&pass=fixture"
+        )!!.profiles.single()
+        assertEquals(VKHashSource.PROVIDED, p.vkHashSource)
+        assertEquals(ready, p.effectiveVkHashes("global"))
+        assertEquals("", p.personalVkHashes)
+    }
+
+    @Test
     fun importsWorkspaceSourceAndCallLinkWithoutInventingHashes() {
         val profile = SubscriptionImport.parsePayload(
                 "qwdtt://config?name=Workspace&peer=vpn.example:56000&hashes=" +
@@ -102,6 +153,33 @@ class SubscriptionImportTest {
         assertEquals(false, profile.useGlobalHashes)
         assertNull(profile.connectionValidationIssue(""))
         assertEquals("", profile.vkHashes)
+    }
+
+    @Test
+    fun iosWorkspaceInvitationCanDeferRoomUntilFirstConnect() {
+        val id = "11111111-2222-4333-8444-555555555555"
+        val token = "A".repeat(40)
+        val base = "qwdtt://config?name=Guest&peer=example.test:56000&hashes=&workers=30&port=9000&pass=fixture&vkSource=workspace"
+        val url = "$base&invitationID=$id&statsToken=$token"
+        val json = """{"name":"Guest","peer":"example.test:56000","hashes":[],"workers":30,"password":"fixture",
+            "mode":"wg","vkSource":"workspace","invitationID":"$id","statsToken":"$token"}"""
+        val vpsJson = json.dropLast(1) + ""","workspaceCallLink":null,"serverVKURL":null}"""
+        for (input in listOf(url, json, vpsJson)) {
+            val profile = SubscriptionImport.parsePayload(input)!!.profiles.single()
+            assertEquals(VKHashSource.WORKSPACE, profile.vkHashSource)
+            assertEquals("", profile.workspaceCallLink)
+            assertEquals("fixture", profile.password)
+            assertEquals(id, profile.invitationId)
+            assertEquals(token, profile.guestStatsToken)
+            assertEquals(false, profile.canEditTechnicalSettings())
+            assertEquals(false, profile.useGlobalHashes)
+            assertNotNull(profile.connectionValidationIssue("unused"))
+            assertNull(profile.copy(workspaceCallLink = "https://calls.myteam.mail.ru/join/test").connectionValidationIssue(""))
+        }
+        for (bad in listOf(base, "$url&workspaceCallLink=bad", "$url&mode=raw", "$url&serverVKURL=https://example.test:8443/v1/vk",
+            url.replace(id, "bad"), url.replace(token, "bad"), json.replace("\"wg\"", "\"raw\""))) {
+            assertNull(SubscriptionImport.parsePayload(bad))
+        }
     }
 
     @Test
@@ -137,5 +215,43 @@ class SubscriptionImportTest {
         assertNull(SubscriptionImport.parsePayload("""{
             "profiles":[{"name":"bad","peer":"vpn.example:56000","password":"","workers":0}]
         }"""))
+    }
+
+    @Test fun noSecondParserForIncompleteInvitations() {
+        val base = "qwdtt://config?peer=vpn.example:56000"
+        val broker = "https://vpn.example:8443/v1/vk"
+        for (bad in listOf(
+            "$base&vkSource=personal", "$base&pass=%20&vkSource=server&serverVKURL=$broker",
+            "$base&vkSource=personal#&pass=fake", "$base&pass=fixture&vkSource=server",
+            "$base&pass=fixture&vkSource=catalog&hashes=testroom01",
+            "$base&pass=fixture&vkSource=catalog&serverVKURL=$broker&hashes=",
+            """{"peer":"vpn.example:56000","vkSource":"server","password":"fixture"}""",
+            """{"peer":"vpn.example:56000","vkSource":"catalog","serverVKURL":"$broker","password":"fixture","hashes":[]}""",
+            """{"peer":"vpn.example:56000","password":null}""",
+            """{"peer":"vpn.example:56000","password":" "}""",
+        )) {
+            assertNull(SubscriptionImport.parseLocalPayload(bad))
+            assertNull(SubscriptionImport.parsePayload(bad))
+        }
+    }
+
+    @Test fun invalidGuestCannotReplaceGroupWithPartialSnapshot() {
+        val good = """{"peer":"vpn.example:56000","password":"fixture","vkSource":"personal"}"""
+        val bad = """{"peer":"vpn.example:56000","password":"fixture","vkSource":"server"}"""
+        for (group in listOf("[$good,$bad]", """{"profiles":[$good,$bad]}""", """{"servers":[$good,$bad]}""")) {
+            assertNull(SubscriptionImport.parseLocalPayload(group))
+            assertNull(SubscriptionImport.parsePayload(group))
+        }
+    }
+
+    @Test fun localImportKeepsLegacyWdttAndCompleteCatalog() {
+        val legacy = "wdtt://vpn.example:56000:56001:9000:fixture:https://vk.ru/call/join/testroom01"
+        assertEquals("https://vk.ru/call/join/testroom01",
+            SubscriptionImport.parseLocalPayload(legacy)!!.profiles.single().vkHashes)
+        assertNull(SubscriptionImport.parseLocalPayload(legacy.replace("fixture","")))
+        val catalog = "qwdtt://config?peer=vpn.example:56000&pass=fixture&serverVKURL=https://vpn.example:8443/v1/vk&vkSource=catalog&hashes=testroom01"
+        val p = SubscriptionImport.parseLocalPayload(catalog)!!.profiles.single()
+        assertEquals("fixture", p.password)
+        assertEquals(VKHashSource.CATALOG, p.vkHashSource)
     }
 }

@@ -35,7 +35,7 @@ object ManagedVkPolicyResolver {
     }
 
     private val explicitDenials = setOf(
-        "unauthorized", "device_limit", "device_bound", "access_expired",
+        "unauthorized", "inactive", "device_limit", "device_bound", "access_expired",
         "access_disabled", "traffic_limit", "sync_conflict", "sync_upgrade_required",
         "invalid_reply", "invalid_source", "source_changed", "invalid_endpoint",
         "hash_not_owned", "hash_not_current", "incomplete_pool", "personal_vk_required",
@@ -43,9 +43,15 @@ object ManagedVkPolicyResolver {
 
     private fun isExplicit(failure: ServerVKFailure): Boolean = failure.code in explicitDenials
 
-    private fun isTransient(failure: ServerVKFailure): Boolean =
-        failure.code in setOf("unavailable", "server_timeout", "provider_timeout", "provider_unavailable", "storage_unavailable") ||
-            failure.httpStatus in 500..599
+    internal fun canUseOfflinePool(settings: ServerVKSettings, selected: VKHashSource, observed: VKHashSource?): Boolean =
+        settings.deniedCode.isBlank() && (observed == null || observed == selected)
+
+    internal fun withDenial(profile: ConnectionProfile, failure: ServerVKFailure): ConnectionProfile =
+        if (!isExplicit(failure)) profile else profile.copy(serverVK = profile.serverVK.copy(
+            deniedCode = failure.code,
+            deniedMessage = failure.message ?: "Доступ запрещён",
+            deniedAt = System.currentTimeMillis(),
+        ))
 
     suspend fun refresh(
         context: Context,
@@ -53,6 +59,14 @@ object ManagedVkPolicyResolver {
         original: ConnectionProfile,
     ): ConnectionProfile {
         var profile = original
+        var persisted = original
+        suspend fun persist(next: ConnectionProfile) {
+            if (next == persisted) return
+            if (!profilesStore.saveIfUnchanged(persisted, next)) {
+                throw java.io.IOException("Подключение изменилось. Повторите попытку.")
+            }
+            persisted = next
+        }
         var invitationFailure: Throwable? = null
 
         // Personal VK and WorkSpace are local source choices. An old or
@@ -61,20 +75,28 @@ object ManagedVkPolicyResolver {
         if (userSelectableSource(profile.vkHashSource)) return profile
 
         if (profile.invitationId.isNotBlank()) {
-            runCatching { GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile)) }
+            runCatching {
+                GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile),
+                    subscription = profilesStore.belongsToSubscription(profile))
+            }
                 .onSuccess { profile = it }
                 .onFailure {
+                    if (it is CancellationException) throw it
+                    if (it is ServerVKFailure && isExplicit(it)) {
+                        persist(withDenial(profile, it))
+                        throw it
+                    }
                     invitationFailure = it
                     Log.w("GuestProfileClient", "Managed profile sync failed: ${it.javaClass.simpleName}")
                 }
         }
 
         val endpoint = profile.serverVK.endpoint
-        if (ServerVKClient.endpoint(endpoint) == null) {
+        if (userSelectableSource(profile.vkHashSource) || ServerVKClient.managedEndpoint(endpoint, profile.peer) == null) {
             if (profile.invitationId.isNotBlank() && invitationFailure != null) {
                 throw IllegalStateException("Не удалось обновить настройки подключения с сервера.", invitationFailure)
             }
-            if (profile != original) profilesStore.saveProfile(profile)
+            persist(profile)
             return profile
         }
 
@@ -92,8 +114,7 @@ object ManagedVkPolicyResolver {
         // A denied state is sticky for offline fallback, but an explicit user
         // retry must still be allowed to contact the broker and clear it after
         // a genuinely successful sync.
-        val wasDenied = current.deniedCode.isNotBlank()
-        val connection = ServerVKConnection(endpoint, profile.password, deviceId, current.hashList())
+        val connection = ServerVKConnection(profile.peer, endpoint, profile.password, deviceId, current.hashList())
         val policyHint = profile.vkHashSource
         // Personal VK and WorkSpace are always user-selectable, as on iOS.
         // Server/catalog sources remain broker-assigned; a stale local edit
@@ -140,9 +161,9 @@ object ManagedVkPolicyResolver {
                             pendingOperation = "create",
                             pendingEndpoint = endpoint,
                         )
-                        profilesStore.saveProfile(profile.copy(vkHashSource = policy, serverVK = pending))
+                        persist(profile.copy(vkHashSource = policy, serverVK = pending))
                         ServerVKClient.request(
-                            ServerVKConnection(endpoint, profile.password, deviceId, pending.hashList()),
+                            ServerVKConnection(profile.peer, endpoint, profile.password, deviceId, pending.hashList()),
                             "create", requestId,
                         ).hashes
                     }
@@ -150,7 +171,7 @@ object ManagedVkPolicyResolver {
                         "VK сервера вернул недопустимый набор хешей"
                     }
                     val turns = hashes.associateWith { hash ->
-                        ServerVKClient.seed(ServerVKConnection(endpoint, profile.password, deviceId, hashes), hash)
+                        ServerVKClient.seed(ServerVKConnection(profile.peer, endpoint, profile.password, deviceId, hashes), hash)
                     }
                     val verifiedAt = System.currentTimeMillis()
                     ManagedVkSnapshotStore.save(
@@ -179,7 +200,7 @@ object ManagedVkPolicyResolver {
                 }
                 VKHashSource.PERSONAL -> {
                     val hashes = VkRoomPool.parse(profile.personalVkHashes)
-                    if (!VkRoomPool.isValid(hashes, VkRoomPool.MAX, allowEmpty = false)) {
+                    if (!VkRoomPool.isValid(hashes, VkRoomPool.MAX, allowEmpty = true)) {
                         throw ServerVKFailure("personal_vk_required")
                     }
                     val verifiedAt = System.currentTimeMillis()
@@ -218,7 +239,7 @@ object ManagedVkPolicyResolver {
                     )
                 }
                 VKHashSource.WORKSPACE -> {
-                    check(profile.workspaceCallLink.isNotBlank()) { "Для VK WorkSpace не задана ссылка звонка" }
+                    // Store a pending assignment. Tunnel validation requires a room before launch.
                     profile.copy(
                         vkHashes = "",
                         useGlobalHashes = false,
@@ -231,22 +252,17 @@ object ManagedVkPolicyResolver {
                 ))
                 VKHashSource.UNSPECIFIED -> profile.copy(serverVK = syncedCurrent)
             }
-            if (resolved != original) profilesStore.saveProfile(resolved)
+            persist(resolved)
             return resolved
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ServerVKFailure) {
             if (isExplicit(failure)) {
-                val denied = profile.copy(serverVK = current.copy(
-                    endpoint = endpoint,
-                    deniedCode = failure.code,
-                    deniedMessage = failure.message ?: "Доступ запрещён",
-                    deniedAt = System.currentTimeMillis(),
-                ))
-                profilesStore.saveProfile(denied)
+                persist(withDenial(profile.copy(serverVK = current), failure))
                 throw failure
             }
-            if (isTransient(failure)) {
+            if (failure.temporaryManagementFailure) {
+                if (!canUseOfflinePool(current, profile.vkHashSource, observedPolicy)) throw failure
                 // Server/catalog payloads already present on the profile are a
                 // valid VK bootstrap. Continue with them and let the tunnel
                 // reach the managed endpoint through VK instead of failing
@@ -257,9 +273,8 @@ object ManagedVkPolicyResolver {
                         return profile
                     }
                 }
-                val snapshot = if (wasDenied) null else ManagedVkSnapshotStore.recent(context, profile.id)
+                val snapshot = ManagedVkSnapshotStore.recent(context, profile.id)
                 val policy = profile.vkHashSource
-                if (observedPolicy != null && observedPolicy != policy) throw failure
                 if (snapshot != null && snapshot.matches(current, endpoint, policy)) {
                     val fallback = profile.copy(
                         vkHashes = if (policy == VKHashSource.SERVER) "" else snapshot.hashes.joinToString(","),
@@ -267,13 +282,14 @@ object ManagedVkPolicyResolver {
                         serverVK = current.copy(
                             endpoint = endpoint,
                             enabled = policy == VKHashSource.SERVER,
-                            hashes = snapshot.hashes.joinToString(","),
+                            hashes = if (policy == VKHashSource.SERVER) snapshot.hashes.joinToString(",") else current.hashes,
+                            catalogHashes = if (policy == VKHashSource.CATALOG) snapshot.hashes.joinToString(",") else current.catalogHashes,
                             roomPoolLimit = snapshot.roomPoolLimit,
                             managedSource = if (localSourceOverride) current.managedSource else policy.storedValue,
                             lastVerifiedAt = snapshot.verifiedAt,
                         ),
                     )
-                    profilesStore.saveProfile(fallback)
+                    persist(fallback)
                     return fallback
                 }
             }
@@ -286,7 +302,7 @@ object ManagedVkPolicyResolver {
                 deniedMessage = converted.message ?: "Сервер вернул неполный ответ",
                 deniedAt = System.currentTimeMillis(),
             ))
-            profilesStore.saveProfile(denied)
+            persist(denied)
             throw converted
         } catch (failure: Exception) {
             // ServerVKClient normalises transport failures to ServerVKFailure.

@@ -401,14 +401,14 @@ object TunnelManager {
         }
     }
 
-    fun start(context: Context, params: TunnelParams, isSwitching: Boolean = false, forceStart: Boolean = false) {
+    fun start(context: Context, params: TunnelParams, isSwitching: Boolean = false, forceStart: Boolean = false): Boolean {
         android.util.Log.d("WDTT", "TunnelManager.start() called. isSwitching=$isSwitching, forceStart=$forceStart, running=${running.value}, connecting=${isConnecting.value}")
         val generation = synchronized(startGate) {
-            if (running.value && !isSwitching) return
+            if (running.value && !isSwitching) return false
             // Повторный START (сервис/UI) не должен убивать текущий вход в звонок.
             if (!isSwitching && startJob?.isActive == true) {
                 android.util.Log.d("WDTT", "start() ignored: connect already in progress")
-                return
+                return false
             }
             startGeneration += 1L
             startGeneration
@@ -416,6 +416,18 @@ object TunnelManager {
         
         val appContext = context.applicationContext // Защита от Memory Leak
         activeGeneration = generation
+
+        // A preflight failure occurs before pb.start assigns processGeneration.
+        // Only the attempt that failed may clear its connecting state.
+        fun abortStart(message: String) {
+            if (generation != activeGeneration) return
+            if (isSwitching) {
+                handleSwitchingStartFailed(message)
+            } else {
+                lastFatalError.value = message
+                finishConnectingFailed(generation)
+            }
+        }
         
         if (!isSwitching) {
             resetSessionLogs()
@@ -462,7 +474,7 @@ object TunnelManager {
             forceRegenerateUA = false
             currentCaptchaMode = params.captchaMode
             currentCaptchaSolveMethod = params.captchaSolveMethod
-            _activeProfileId.value = ""
+            _activeProfileId.value = params.profileId
             lastSavedTrafficMb = 0.0
             lastSessionTrafficMb = 0.0
         }
@@ -472,7 +484,7 @@ object TunnelManager {
         synchronized(startGate) {
             if (!isSwitching && startJob?.isActive == true) {
                 android.util.Log.d("WDTT", "start() ignored after prepare: already in progress")
-                return
+                return false
             }
             startJob = scope.launch {
             try {
@@ -496,35 +508,32 @@ object TunnelManager {
                     }
                 }
 
-                if (!isSwitching) {
-                    try {
-                        _activeProfileId.value = SettingsStore(appContext).currentProfileId.first()
-                    } catch (_: Exception) {
-                        _activeProfileId.value = ""
-                    }
+                if (params.isWorkspace && params.isSocksMode) {
+                    abortStart("Для WorkSpace выберите режим VPN")
+                    return@launch
                 }
-                val targetHash = if (activeHashIndex == 0) {
-                    if (params.vkSource.equals(VKHashSource.WORKSPACE.storedValue, ignoreCase = true) && params.workspaceCallLink.isNotBlank()) {
-                        params.workspaceCallLink
-                    } else params.vkHashes
-                } else params.secondaryVkHash
+                val targetHash = params.callInput(activeHashIndex != 0)
+                if (params.isWorkspace && targetHash.isBlank()) {
+                    abortStart("Создайте звонок WorkSpace или вставьте ссылку")
+                    return@launch
+                }
                 
                 // Robust hash parsing: split by comma, newline, or whitespace
                 val hashList = VkRoomPool.parse(targetHash)
 
                 if (hashList.isEmpty()) {
                     updateLog("hash_error", "Ошибка: Хеш не указан", 99, true)
-                    abortStart(isSwitching, "Хеш не указан")
+                    abortStart("Хеш не указан")
                     return@launch
                 }
                 if (hashList.size > SettingsStore.MAX_VK_HASHES) {
                     updateLog("hash_error", "Ошибка: указано больше ${SettingsStore.MAX_VK_HASHES} VK-хешей", 99, true)
-                    abortStart(isSwitching, "Слишком много VK-хешей")
+                    abortStart("Слишком много VK-хешей")
                     return@launch
                 }
                 if (params.connectionPassword.isBlank()) {
                     updateLog("password_error", "Ошибка: пароль подключения не указан", 99, true)
-                    abortStart(isSwitching, "Пароль не указан")
+                    abortStart("Пароль не указан")
                     return@launch
                 }
                 if (
@@ -534,30 +543,20 @@ object TunnelManager {
                         params.socksUsername.toByteArray().size > 255 || params.socksPassword.toByteArray().size > 255)
                 ) {
                     updateLog("socks_auth_error", "Ошибка: заполните корректные логин и пароль SOCKS5", 99, true)
-                    abortStart(isSwitching, "Не заполнены данные авторизации SOCKS5")
+                    abortStart("Не заполнены данные авторизации SOCKS5")
                     return@launch
                 }
 
                 val hashCount = hashList.size.coerceIn(1, SettingsStore.MAX_VK_HASHES)
-                val configuredVkAuthorizationMode = VKAuthorizationMode.fromStored(params.vkAuthMode)
-                // Old profiles may still carry "anonymous"/"automatic".
-                // They must never start the removed anonymous path: require a
-                // local VK credential and fail with the normal login prompt.
-                val vkAuthorizationMode = when (configuredVkAuthorizationMode) {
-                    VKAuthorizationMode.AUTHORIZED -> VKAuthorizationMode.AUTHORIZED
-                    VKAuthorizationMode.AUTOMATIC,
-                    VKAuthorizationMode.ANONYMOUS -> VKAuthorizationMode.AUTHORIZED
-                }
-                val serverVKMode = params.serverVkConfigJson.isNotBlank()
+                val vkAuthorizationMode = params.coreAuthorization
+                val serverVKMode = !params.isWorkspace && params.serverVkConfigJson.isNotBlank()
                 val accountMode = vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED || serverVKMode
                 val maxWorkers = SettingsStore.maxWorkers(accountMode, hashCount)
                 val configuredWorkers = params.workersPerHash.coerceIn(1, maxWorkers)
                 // A WorkSpace source is one call link, so asking the core for
                 // the usual multi-room worker pool only creates saturated
                 // TURN slots and leaves the VPN in an endless bootstrap loop.
-                val totalWorkers = if (
-                    params.vkSource.equals(VKHashSource.WORKSPACE.storedValue, ignoreCase = true)
-                ) 1 else configuredWorkers
+                val totalWorkers = if (params.isWorkspace) 1 else configuredWorkers
                 
                 val hashMode = if (activeHashIndex == 0) "Основной" else "Запасной"
                 updateLog("config_info", "[$hashMode] Хешей=$hashCount, Потоков=$totalWorkers", 1)
@@ -568,7 +567,7 @@ object TunnelManager {
                 val normalizedMode = SettingsStore.normalizeConnectionMode(params.connectionMode)
                 if (serverVKMode && normalizedMode != SettingsStore.CONNECTION_MODE_VPN) {
                     updateLog("server_vk_mode", "VK сервера доступен только в режиме VPN", 99, true)
-                    abortStart(isSwitching, "Выберите режим VPN для VK сервера")
+                    abortStart("Выберите режим VPN для VK сервера")
                     return@launch
                 }
                 usingShadowCore = normalizedMode == SettingsStore.CONNECTION_MODE_VPN
@@ -578,7 +577,7 @@ object TunnelManager {
                 
                 if (!binaryFile.exists()) {
                     updateLog("binary_error", "Ошибка: Бинарный файл не найден", 99, true)
-                    abortStart(isSwitching, "Бинарный файл не найден")
+                    abortStart("Бинарный файл не найден")
                     return@launch
                 }
 
@@ -758,7 +757,7 @@ object TunnelManager {
                         50,
                         true
                     )
-                    abortStart(isSwitching, "DNS недоступен")
+                    abortStart("DNS недоступен")
                     return@launch
                 } else {
                     updateLog("go_dns_precheck_ok", "[СЕТЬ] DNS доступен: ${dnsProbe.statusText}", 1, false)
@@ -783,13 +782,13 @@ object TunnelManager {
                         val msg = e.message ?: e::class.java.simpleName
                         updateLog("vk_auth_fail", "Ошибка авторизации VK: $msg", 99, true)
                         failConnectionPipeline(ConnectionStep.VK)
-                        abortStart(isSwitching, msg)
+                        abortStart(msg)
                         return@launch
                     }
                 }
 
                 if (!isActive) {
-                    abortStart(isSwitching, "Подключение прервано")
+                    abortStart("Подключение прервано")
                     return@launch
                 }
 
@@ -808,7 +807,7 @@ object TunnelManager {
                             val message = VkSessionRenewal.userMessage(failure)
                             updateLog("vk_session_renewal_failed", message, 99, true)
                             failConnectionPipeline(ConnectionStep.VK)
-                            abortStart(isSwitching, message)
+                            abortStart(message)
                             return@launch
                         }
                     }
@@ -829,7 +828,7 @@ object TunnelManager {
                             } else "Сначала войдите в VK"
                             updateLog("vk_auth_missing", message, 99, true)
                             failConnectionPipeline(ConnectionStep.VK)
-                            abortStart(isSwitching, message)
+                            abortStart(message)
                             return@launch
                         }
                     }
@@ -888,14 +887,7 @@ object TunnelManager {
             }
         }
         }
-    }
-
-    private fun abortStart(isSwitching: Boolean, message: String) {
-        if (isSwitching) {
-            handleSwitchingStartFailed(message)
-        } else {
-            finishConnectingFailed(processGeneration)
-        }
+        return true
     }
 
     private fun finishConnectingFailed(expectedGeneration: Long? = null) {
@@ -1750,7 +1742,9 @@ object TunnelManager {
         currentHashErrorCount = 0
         forceRegenerateUA = true // Перегенерируем UA при следующих ошибках
 
-        if (params.secondaryVkHash.isNotEmpty() && activeHashIndex == 0) {
+        if (params.isWorkspace) {
+            handleCriticalError("Не удалось войти в звонок WorkSpace. Проверьте ссылку.")
+        } else if (params.secondaryVkHash.isNotEmpty() && activeHashIndex == 0) {
             updateLog("hash_switch", "Основной хеш мертв. Переключение на запасной...", 50, true)
             activeHashIndex = 1
             stopOnlyProcess()
@@ -2386,6 +2380,10 @@ object TunnelManager {
             return
         }
         val params = currentParams ?: return
+        if (params.isWorkspace) {
+            handleCriticalError("Не удалось войти в гостевой звонок WorkSpace")
+            return
+        }
         when (VKAuthorizationMode.fromStored(params.vkAuthMode)) {
             VKAuthorizationMode.ANONYMOUS -> {
                 val message = "VK больше не разрешает анонимный вход для этого звонка. Выберите «Автоматически» или «Через аккаунт VK»"
@@ -2574,7 +2572,7 @@ object TunnelManager {
     }
 
     private fun isAccountVkAuthActive(): Boolean =
-        currentParams?.let { VKAuthorizationMode.fromStored(it.vkAuthMode) == VKAuthorizationMode.AUTHORIZED } == true
+        currentParams?.let { !it.isWorkspace && VKAuthorizationMode.fromStored(it.vkAuthMode) == VKAuthorizationMode.AUTHORIZED } == true
 
     private fun pipelineTimeoutFor(step: ConnectionStep): Long = when (step) {
         ConnectionStep.VK -> PIPELINE_VK_STEP_TIMEOUT_MS
@@ -2813,7 +2811,7 @@ data class TunnelParams(
     val captchaMode: String = "auto", // "auto", "wv" или "rjs"
     val captchaSolveMethod: String = "auto", // "manual" или "auto"
     val vkAuthMode: String = "authorized", // automatic | anonymous (legacy) | authorized
-    val vkSource: String = "", // provided | server | personal; displayed, never sent to VK
+    val vkSource: String = "",
     val workspaceCallLink: String = "",
     val vkAnonPath: String = "vkcalls", // "vkcalls" или "legacy" (только anonymous)
     val goDnsArg: String = "yandex", // yandex/cloudflare/google, doh-*, custom:IP, doh:URL
@@ -2838,7 +2836,22 @@ data class TunnelParams(
     val deviceId: String = "",
     /** One-shot in-memory JSON for the Go core; never logged or persisted by TunnelManager. */
     val serverVkConfigJson: String = "",
+    /** Profile that supplied these credentials, independent of later UI selections. */
+    val profileId: String = "",
 ) {
+    internal val isWorkspace: Boolean get() = VKHashSource.fromStored(vkSource) == VKHashSource.WORKSPACE
+
+    // The core recognizes WorkSpace by its canonical URL. Only this guest path
+    // can start without credentials. Old VK profiles still require an account.
+    internal val coreAuthorization: VKAuthorizationMode
+        get() = if (isWorkspace) VKAuthorizationMode.AUTOMATIC else VKAuthorizationMode.AUTHORIZED
+
+    internal fun callInput(secondary: Boolean): String = when {
+        isWorkspace -> WorkspaceCallLink.validated(workspaceCallLink).orEmpty()
+        secondary -> secondaryVkHash
+        else -> vkHashes
+    }
+
     /** Go поднимает локальный SOCKS5 (userspace WG) вместо Android GoBackend — верно и для socks, и для rawtun. */
     val isSocksMode: Boolean
         get() = SettingsStore.normalizeConnectionMode(connectionMode) != SettingsStore.CONNECTION_MODE_VPN

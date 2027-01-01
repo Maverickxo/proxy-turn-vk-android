@@ -54,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.ProfilesStore
+import com.wdtt.client.LEGACY_PASSWORD_CHANGE
+import com.wdtt.client.SubscriptionAddressChange
 import com.wdtt.client.SettingsStore
 import kotlinx.coroutines.launch
 import java.net.URI
@@ -61,6 +63,47 @@ import com.wdtt.client.ProfileSubscription
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private data class MovePrompt(val id: String, val keepCopies: Boolean, val change: SubscriptionAddressChange)
+
+@Composable
+internal fun subscriptionRefreshAction(
+    store: ProfilesStore,
+    setBusy: (String?) -> Unit,
+    onSuccess: (Int) -> Unit = {},
+    onError: (String) -> Unit,
+): (ProfileSubscription) -> Unit {
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<MovePrompt?>(null) }
+    fun refresh(id: String, keep: Boolean, approval: SubscriptionAddressChange? = null) {
+        setBusy(id)
+        scope.launch {
+            try {
+                store.refreshSubscription(id, keep, approval).fold(onSuccess) { failure ->
+                    if (failure is SubscriptionAddressChange) pending = MovePrompt(id, keep, failure)
+                    else onError(failure.message ?: "Не удалось обновить")
+                }
+            } finally {
+                setBusy(null)
+            }
+        }
+    }
+    pending?.let { prompt ->
+        SLConfirmationDialog(
+            title = "Изменился адрес сервера",
+            message = prompt.change.details,
+            confirmTitle = "Обновить",
+            onDismiss = { pending = null },
+            onConfirm = {
+                if (pending == prompt) {
+                    pending = null
+                    refresh(prompt.id, prompt.keepCopies, prompt.change)
+                }
+            },
+        )
+    }
+    return { sub -> refresh(sub.id, sub.lastSyncError == LEGACY_PASSWORD_CHANGE) }
+}
 
 private fun formatTrafficMb(value: Double): String {
     return when {
@@ -170,7 +213,11 @@ fun SubscriptionInfoCard(
                     )
                 }
                 Row {
-                    IconButton(onClick = onRefresh, enabled = !isRefreshing, modifier = Modifier.size(36.dp)) {
+                    if (sub.lastSyncError == LEGACY_PASSWORD_CHANGE) {
+                        androidx.compose.material3.TextButton(onClick = onRefresh, enabled = !isRefreshing) {
+                            Text("Сохранить копии и обновить")
+                        }
+                    } else IconButton(onClick = onRefresh, enabled = !isRefreshing, modifier = Modifier.size(36.dp)) {
                         if (isRefreshing) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
@@ -262,9 +309,11 @@ fun ShadowSubscriptionsScreen(
     var adding by remember { mutableStateOf(false) }
     var refreshingId by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<ProfileSubscription?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(selectedId, showAddForm) { mutableStateOf<String?>(null) }
     var showRefreshChoices by remember { mutableStateOf(false) }
     val selected = subscriptions.firstOrNull { it.id == selectedId }
+    val refresh = subscriptionRefreshAction(profilesStore, { refreshingId = it },
+        onSuccess = { error = null }, onError = { error = it })
 
     LaunchedEffect(selectedId, subscriptions) {
         if (selectedId != null && subscriptions.none { it.id == selectedId }) selectedId = null
@@ -364,18 +413,13 @@ fun ShadowSubscriptionsScreen(
                     Text("Обновлено: ${formatSyncTime(selected.lastSyncAt)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     if (selected.lastSyncError.isNotBlank()) Text(selected.lastSyncError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+                val keepCopies = selected.lastSyncError == LEGACY_PASSWORD_CHANGE
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     androidx.compose.material3.OutlinedButton(
-                        onClick = {
-                            refreshingId = selected.id
-                            scope.launch {
-                                profilesStore.refreshSubscription(selected.id).onFailure { error = it.message ?: "Не удалось обновить" }
-                                refreshingId = null
-                            }
-                        },
+                        onClick = { refresh(selected) },
                         enabled = refreshingId == null,
                         modifier = Modifier.weight(1f),
-                    ) { Text(if (refreshingId == selected.id) "Обновляем…" else "Обновить") }
+                    ) { Text(if (refreshingId == selected.id) "Обновляем…" else if (keepCopies) "Сохранить копии и обновить" else "Обновить") }
                     androidx.compose.material3.OutlinedButton(
                         onClick = { pendingDelete = selected },
                         enabled = refreshingId == null,
@@ -389,7 +433,9 @@ fun ShadowSubscriptionsScreen(
                     ) { Text("Открыть полученные профили") }
                 }
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            error?.takeIf { selected != null && it != selected.lastSyncError }?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             Spacer(Modifier.height(24.dp))
         }
     }

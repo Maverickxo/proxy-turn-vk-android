@@ -21,8 +21,9 @@ internal data class ManagedVkSnapshot(
     val turns: Map<String, ServerVKTurn>,
     val roomPoolLimit: Int = 0,
 ) {
-    fun connection(password: String, deviceId: String): ServerVKConnection =
-        ServerVKConnection(endpoint, password, deviceId, hashes, turns)
+    fun turnsFor(settings: ServerVKSettings): Map<String, ServerVKTurn> =
+        if (source == VKHashSource.SERVER && endpoint == settings.endpoint && hashes == settings.hashList())
+            turns.filterKeys { it in hashes } else emptyMap()
 
     fun effectiveRoomPoolLimit(): Int = VkRoomPool.effectiveLimit(roomPoolLimit)
 

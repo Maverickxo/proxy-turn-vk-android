@@ -35,6 +35,8 @@ data class ServerVKSettings(
     val deniedAt: Long = 0L,
     /** Broker-advertised room-pool capability; 0 means an older/unknown broker. */
     val roomPoolLimit: Int = 0,
+    /** Inactive ready-made links, local to this profile. Never use as a personal fallback. */
+    val providedHashes: String = "",
 ) {
     fun hashList(): List<String> = hashes.split(Regex("[,\\s\\n]+"))
         .map { stripVkUrlStatic(it) }.map(String::trim).filter(String::isNotEmpty).distinct()
@@ -56,6 +58,9 @@ data class ServerVKSettings(
         put("catalogHashes", JSONArray(catalogHashList()))
         put("assignmentID", assignmentId)
         put("managedSource", managedSource)
+        if (managedSource == VKHashSource.PROVIDED.storedValue && providedHashes.isNotEmpty()) {
+            put("providedHashes", providedHashes)
+        }
         put("clientProtocol", clientProtocol)
         put("bootstrapVersion", bootstrapVersion)
         put("lastSyncAt", lastSyncAt)
@@ -88,6 +93,7 @@ data class ServerVKSettings(
                     catalogHashes = catalogHashes,
                     assignmentId = value.optString("assignmentID"),
                     managedSource = value.optString("managedSource"),
+                    providedHashes = validatedProvidedHashes(value.optString("providedHashes")),
                     clientProtocol = value.optInt("clientProtocol"),
                     bootstrapVersion = value.optInt("bootstrapVersion"),
                     lastSyncAt = value.optLong("lastSyncAt"),
@@ -104,6 +110,7 @@ data class ServerVKSettings(
 }
 
 data class ServerVKConnection(
+    val peer: String,
     val url: String,
     val password: String,
     val deviceId: String,
@@ -111,6 +118,7 @@ data class ServerVKConnection(
     val cachedTurns: Map<String, ServerVKTurn> = emptyMap(),
 ) {
     fun coreJson(): String = JSONObject().apply {
+        require(ServerVKClient.managedEndpoint(url, peer) != null) { "Адрес управления не соответствует серверу VPN." }
         put("url", url)
         put("password", password)
         put("deviceID", deviceId)
@@ -172,6 +180,15 @@ class ServerVKFailure(
     val retryable: Boolean = false,
     val httpStatus: Int? = null,
 ) : IllegalStateException(messageFor(code, stage, completed, retryable)) {
+    // The broker uses HTTP 409 for typed service errors too. An arbitrary
+    // HTTP error or a retryable mutation is not permission to use a local pool.
+    val temporaryManagementFailure: Boolean
+        get() = (httpStatus == null || httpStatus == 200 || httpStatus == 409 || httpStatus in 502..504) &&
+            when (code) {
+                "unavailable", "server_timeout", "provider_timeout", "provider_unavailable", "storage_unavailable" -> true
+                else -> false
+            }
+
     companion object {
         private fun messageFor(code: String, stage: String, completed: Int, retryable: Boolean): String {
             val progress = if (completed > 0) " Подтверждено хешей: ${completed.coerceIn(0, VkRoomPool.MAX)}." else ""
@@ -185,9 +202,10 @@ class ServerVKFailure(
             "enrollment_expired" -> "Одноразовый QR истёк. Создайте новый QR на первом устройстве."
             "enrollment_used" -> "Этот одноразовый QR уже использован другим устройством."
             "unsupported" -> "Сервер ещё не поддерживает добавление устройства. Обновите серверную часть."
-            "device_bound" -> "Этот доступ уже привязан к другому устройству."
-            "access_expired" -> "Срок действия подключения закончился."
-            "access_disabled" -> "Администратор отключил это подключение."
+            "device_bound" -> "Устройство не имеет доступа к этому подключению. Проверьте привязку у администратора."
+            "access_expired" -> "Срок подписки истёк."
+            "access_disabled" -> "Доступ приостановлен администратором."
+            "inactive" -> "Доступ отключён, истёк срок или исчерпан лимит трафика."
             "traffic_limit" -> "Лимит трафика исчерпан."
             "rate_limited" -> "Слишком частые запросы. Подождите и повторите действие."
             "creation_unconfirmed" -> "Результат создания не подтверждён. Старые хеши сохранены; проверьте предыдущую операцию."
@@ -226,11 +244,17 @@ object ServerVKClient {
         uri.toURL()
     }.getOrNull()
 
-    /** Enrollment links may only point back to the managed server in the profile. */
+    /** Compare host names, never their current DNS results or the VPN transport port. */
     fun managedEndpoint(raw: String, peer: String): URL? {
         val url = endpoint(raw) ?: return null
-        val peerHost = PeerAddress.host(peer).takeIf(String::isNotBlank) ?: return null
-        return url.takeIf { it.host.equals(peerHost, ignoreCase = true) && it.port == 8443 }
+        val peerHost = PeerAddress.host(peer).removeSurrounding("[", "]").takeIf(String::isNotBlank) ?: return null
+        return url.takeIf { it.host.removeSurrounding("[", "]").equals(peerHost, ignoreCase = true) && it.port == 8443 }
+    }
+
+    fun defaultEndpoint(peer: String): String? {
+        val host = PeerAddress.host(peer).takeIf(String::isNotBlank) ?: return null
+        return runCatching { URI("https", null, host, 8443, "/v1/vk", null, null).toString() }
+            .getOrNull()?.takeIf { managedEndpoint(it, peer) != null }
     }
 
     suspend fun request(
@@ -247,7 +271,7 @@ object ServerVKClient {
         syncPayload: String? = null,
         syncSchema: Int? = null,
     ): ServerVKReply = withContext(Dispatchers.IO) {
-        val url = endpoint(connection.url) ?: throw ServerVKFailure("invalid_endpoint")
+        val url = managedEndpoint(connection.url, connection.peer) ?: throw ServerVKFailure("invalid_endpoint")
         require(runCatching { UUID.fromString(connection.deviceId) }.isSuccess) { "Неверный идентификатор устройства" }
         require(runCatching { UUID.fromString(requestId) }.isSuccess) { "Неверный идентификатор запроса" }
         val body = JSONObject().apply {
@@ -310,25 +334,27 @@ object ServerVKClient {
             setRequestProperty("Cookie", "")
             setFixedLengthStreamingMode(body.size)
         }
+        var receivedStatus: Int? = null
         try {
             connectionUrl.outputStream.use { it.write(body) }
             val status = connectionUrl.responseCode
-            if (status in 300..399) throw ServerVKFailure("unavailable")
+            receivedStatus = status
+            if (status in 300..399) throw ServerVKFailure("invalid_reply", httpStatus = status)
             val stream = if (status in 200..299) connectionUrl.inputStream else connectionUrl.errorStream
             val data = stream?.use(::readBounded) ?: ByteArray(0)
-            val reply = parseReply(String(data, Charsets.UTF_8))
-            if (!reply.ok || status != 200) throw ServerVKFailure(
-                code = reply.code.ifBlank { "unavailable" },
-                stage = reply.stage,
-                completed = reply.completed,
-                retryable = reply.retryable,
-                httpStatus = status,
-            )
-            reply
+            checkedReply(status, String(data, Charsets.UTF_8))
         } catch (failure: ServerVKFailure) {
             throw failure
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            // A failed read of an HTTP denial is still a failed check.
+            if (receivedStatus != null && receivedStatus != 200 && receivedStatus !in 502..504) {
+                throw ServerVKFailure("invalid_reply", httpStatus = receivedStatus)
+            }
+            throw ServerVKFailure("unavailable", httpStatus = receivedStatus)
         } catch (_: Exception) {
-            throw ServerVKFailure("unavailable")
+            throw ServerVKFailure("invalid_reply", httpStatus = receivedStatus)
         } finally {
             connectionUrl.disconnect()
         }
@@ -340,8 +366,22 @@ object ServerVKClient {
             ?: throw ServerVKFailure("invalid_reply")
     }
 
+    internal fun checkedReply(status: Int, raw: String): ServerVKReply {
+        if (raw.isEmpty() && status in 502..504) throw ServerVKFailure("unavailable", httpStatus = status)
+        val reply = parseReply(raw)
+        if (!reply.ok || status != 200) throw ServerVKFailure(
+            code = reply.code.ifBlank { "invalid_reply" },
+            stage = reply.stage,
+            completed = reply.completed,
+            retryable = reply.retryable,
+            httpStatus = status,
+        )
+        return reply
+    }
+
     internal fun parseReply(raw: String): ServerVKReply {
         val value = runCatching { JSONObject(raw) }.getOrElse { throw ServerVKFailure("invalid_reply") }
+        if (value.opt("ok") !is Boolean) throw ServerVKFailure("invalid_reply")
         fun hashes(name: String): List<String> = try {
             VkRoomPool.parseJson(value.optJSONArray(name))
         } catch (_: IllegalArgumentException) {

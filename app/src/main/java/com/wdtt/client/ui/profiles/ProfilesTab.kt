@@ -850,14 +850,18 @@ fun ProfilesTab(
                     enrollmentImportError = null
                     scope.launch {
                         try {
-                            val existing = DeviceEnrollmentClient.findExisting(profiles, link)
+                            val existing = DeviceEnrollmentClient.findExisting(profilesStore.profiles.first(), link)
+                            if (existing != null && profilesStore.belongsToSubscription(existing)) {
+                                error("Этот профиль обновляется через подписку.")
+                            }
                             // Even a stale local profile must redeem: the server returns the
                             // credential and device binding for this exact phone.
                             val result = DeviceEnrollmentClient.redeem(context, link, existing)
                             DeviceEnrollmentClient.storeResult(context, profilesStore, result, existing)
                             profilesStore.applyProfile(context, result.profile.id)
                             onProfileApplied()
-                            Toast.makeText(context, "Устройство добавлено. VPN-профиль и вход VK перенесены безопасно.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, if (existing == null) "Устройство добавлено."
+                                else "Привязка обновлена. Настройки подключения сохранены.", Toast.LENGTH_LONG).show()
                             pendingEnrollment = null
                             onCreateFlowFinished()
                         } catch (failure: Exception) {

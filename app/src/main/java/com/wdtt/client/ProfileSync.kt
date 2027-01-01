@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -429,35 +431,118 @@ internal object ProfileSyncCoordinator {
         ProfileSyncVault.load(context, profile) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE)
     }
 
-    fun acceptEnrollment(context: Context, profile: ConnectionProfile, bundle: VKEnrollmentBundle) {
+    internal fun requireSameEnrollmentAccount(local: VKEnrollmentBundle?, incoming: VKEnrollmentBundle) {
+        if (local == null || (local.apiSession == null && local.cookie == null)) return
+        val oldID = local.apiSession?.userID ?: local.identity?.userID
+        val newID = incoming.apiSession?.userID ?: incoming.identity?.userID
+        val same = if (!oldID.isNullOrBlank() && !newID.isNullOrBlank()) oldID == newID
+            else local.cookie != null && local.cookie.header == incoming.cookie?.header
+        if (!same) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.ACCOUNT_CONFLICT)
+    }
+
+    internal fun checkedEnrollmentSnapshot(
+        record: ProfileSyncRecord, reply: ServerVKReply, invitation: String,
+    ): VKEnrollmentBundle {
+        val schema = maxOf(record.syncSchema ?: 1, reply.syncSchema ?: 1, record.baseline.version)
+        if (schema > 2 || schema > (reply.syncSupportedSchema ?: 1)) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.UPGRADE_REQUIRED)
+        }
+        if (reply.syncRevision < record.revision) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+        if (reply.syncRevision == 0L) return record.baseline
+        if (reply.syncID != record.syncID || reply.syncPayload.isBlank()) {
+            throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED)
+        }
+        val latest = ProfileSyncCodec.open(reply.syncPayload, decodeBase64Url(record.key), invitation,
+            record.syncID, reply.syncRevision)
+        requireSameEnrollmentAccount(record.baseline, latest)
+        return latest
+    }
+
+    suspend fun installEnrollment(
+        context: Context, profilesStore: ProfilesStore, result: DeviceEnrollmentResult, previous: ConnectionProfile?,
+    ) = mutex.withLock {
+        if (editingProfileID != null) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED)
+        var profile = result.profile
+        val bundle = result.bundle
+        val owner = ProfileSyncVault.sessionOwner(context)
+        val scope = ProfileSyncVault.account(profile)
+        val old = ProfileSyncVault.load(context, profile)
+        var baseline = bundle.withoutSyncFields().syncNormalized()
         if ((bundle.syncID == null) != (bundle.syncKey == null)) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
-        bundle.syncID?.let { id ->
+        var record = bundle.syncID?.let { id ->
             val key = bundle.syncKey ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
-            if (runCatching { UUID.fromString(id).toString().lowercase() }.getOrNull() != id || decodeBase64Url(key).size != 32) {
+            val prior = old?.takeIf { it.syncID == id }
+            if (runCatching { UUID.fromString(id).toString().lowercase() }.getOrNull() != id ||
+                decodeBase64Url(key).size != 32 || (prior != null && prior.key != key)) {
                 throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
             }
-            val baseline = bundle.withoutSyncFields().syncNormalized()
-            ProfileSyncVault.save(
-                context,
-                profile,
-                ProfileSyncRecord(
-                    syncID = id,
-                    key = key,
-                    revision = 0L,
-                    baseline = baseline,
-                    pendingSession = baseline.sessionOnly(),
-                    syncSchema = baseline.version,
-                    brokerSupportsV2 = baseline.version >= 2,
-                ),
+            ProfileSyncRecord(
+                syncID = id, key = key, revision = prior?.revision ?: 0L,
+                baseline = baseline, pendingSession = baseline.sessionOnly(),
+                syncSchema = maxOf(prior?.syncSchema ?: 1, baseline.version),
+                brokerSupportsV2 = prior?.brokerSupportsV2 == true || baseline.version >= 2,
+                personalRoomsPaused = previous != null || !ownsPersonalHashes(profile),
             )
         }
-        applyingSession = true
+        // Fetch before changing local storage. A QR may be older than the sender's login.
+        val firstPull = record?.let { request(context, profile, "sync_get") }
+        if (record != null && firstPull != null) {
+            baseline = checkedEnrollmentSnapshot(record, firstPull, profile.invitationId)
+            record = record.copy(baseline = baseline, pendingSession = baseline.sessionOnly())
+            if (previous?.personalRoomHashes.isNullOrBlank()) {
+                profile = applyingPersonalRooms(profile, baseline.personalHashes)
+            }
+        }
+        if (previous != null) {
+            val scoped = if (owner == scope || (owner == null && old == null && workingProfileId(context) == previous.id)) {
+                VKEnrollmentBundle.current(context, previous)
+            } else old?.pendingSession ?: old?.baseline
+            requireSameEnrollmentAccount(scoped, baseline)
+            if (previous.personalRoomHashes.isNotBlank() && scoped?.cookie == null && scoped?.apiSession == null &&
+                (baseline.cookie != null || baseline.apiSession != null)) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.ACCOUNT_CONFLICT)
+            }
+            val rooms = VKEnrollmentBundle.activePersonalHashes(previous)
+            if (record == null && (old != null || (rooms.isNotEmpty() &&
+                    baseline.personalHashes.isNotEmpty() && rooms != baseline.personalHashes))) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED)
+            }
+        }
+        if (owner != null && owner != scope) {
+            profilesStore.profiles.first().firstOrNull { ProfileSyncVault.account(it) == owner }
+                ?.let { captureWorkingCopyLocked(context, it) }
+        }
+        val saved = profilesStore.saveEnrollment(previous, profile)
+        val conflictsBefore = mutableConflicts.value
+        mutableConflicts.value = conflictsBefore - saved.id
         try {
-            applySession(context, profile, bundle.withoutSyncFields().syncNormalized())
-            ProfileSyncVault.setSessionOwner(context, ProfileSyncVault.account(profile))
+            if (record != null) {
+                ProfileSyncVault.save(context, saved, record)
+                // Use the scoped record for the initial pull. applyProfile activates
+                // the chosen session only after the import has been committed.
+                if (owner == scope) ProfileSyncVault.setSessionOwner(context, null)
+                performLocked(context, profilesStore, saved, null, enrollmentPull = firstPull)
+            } else {
+                applyingSession = true
+                applySession(context, saved, baseline)
+                ProfileSyncVault.setSessionOwner(context, scope)
+            }
+        } catch (failure: Exception) {
+            // A reviewed choice is part of successful pairing, not a failed import.
+            if (failure is ProfileSyncFailure && failure.reason == ProfileSyncFailureReason.CONFLICT &&
+                saved.id in mutableConflicts.value) return@withLock
+            withContext(NonCancellable) {
+                mutableConflicts.value = conflictsBefore
+                if (previous != null) profilesStore.saveIfUnchanged(saved, previous)
+                else profilesStore.deleteProfile(saved.id, expected = saved)
+                if (old == null) ProfileSyncVault.delete(context, saved) else ProfileSyncVault.save(context, saved, old)
+                ProfileSyncVault.setSessionOwner(context, owner)
+            }
+            throw failure
         } finally {
             applyingSession = false
         }
+        Unit
     }
 
     suspend fun <T> withSessionEditing(
@@ -525,6 +610,7 @@ internal object ProfileSyncCoordinator {
         profilesStore: ProfilesStore,
         initialProfile: ConnectionProfile,
         resolutionUseLocal: Boolean?,
+        enrollmentPull: ServerVKReply? = null,
     ): ConnectionProfile {
         var profile = profilesStore.getProfileOnce(initialProfile.id) ?: initialProfile
         var record = ProfileSyncVault.load(context, profile) ?: return profile
@@ -540,7 +626,7 @@ internal object ProfileSyncCoordinator {
         ProfileSyncVault.save(context, profile, record)
 
         repeat(3) { attempt ->
-            val remoteReply = request(context, profile, "sync_get")
+            val remoteReply = enrollmentPull?.takeIf { attempt == 0 } ?: request(context, profile, "sync_get")
             ProfileSyncCodec.requireExportCompatibility(local, remoteReply.syncSupportedSchema ?: 1)
             val schema = maxOf(record.syncSchema ?: 1, remoteReply.syncSchema ?: 1, local.version)
             if (schema > 2 || schema > (remoteReply.syncSupportedSchema ?: 1)) {
@@ -570,6 +656,9 @@ internal object ProfileSyncCoordinator {
             }
 
             val base = record.baseline.syncNormalized(now)
+            if (enrollmentPull != null && attempt > 0) {
+                requireSameEnrollmentAccount(base, remote)
+            }
             val merged = try {
                 ProfileSyncCodec.merge(
                     base, local, remote, record.reviewedChoice(local, remote, resolutionUseLocal),
@@ -632,7 +721,7 @@ internal object ProfileSyncCoordinator {
                 localSnapshot(context, current, record, now) != local) {
                 throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
             }
-            profile = applyMerged(context, profilesStore, current, merged)
+            profile = applyMerged(context, profilesStore, current, merged, activate = enrollmentPull == null)
             record = record.copy(
                 revision = committedRevision,
                 baseline = merged,
@@ -672,13 +761,14 @@ internal object ProfileSyncCoordinator {
         profilesStore: ProfilesStore,
         profile: ConnectionProfile,
         merged: VKEnrollmentBundle,
+        activate: Boolean = true,
     ): ConnectionProfile {
         val updated = applyingPersonalRooms(profile, merged.personalHashes)
         if (updated != profile && !profilesStore.saveIfUnchanged(profile, updated)) {
             error("Профиль изменился во время синхронизации. Повторите попытку.")
         }
         val activeID = workingProfileId(context)
-        if (activeID == profile.id && editingProfileID == null) {
+        if (activate && activeID == profile.id && editingProfileID == null) {
             applyingSession = true
             try {
                 applySession(context, updated, merged)

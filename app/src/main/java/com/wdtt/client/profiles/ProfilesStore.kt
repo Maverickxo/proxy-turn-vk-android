@@ -563,6 +563,26 @@ class ProfilesStore(context: Context) {
         LocalImport(existing?.id ?: profile.id, existing != null)
     }
 
+    /** Re-check the target after redeem, in the same edit that writes the new credentials. */
+    internal suspend fun saveEnrollment(previous: ConnectionProfile?, incoming: ConnectionProfile): ConnectionProfile {
+        var saved = incoming
+        dataStore.edit { prefs ->
+            val candidates = prefs[idsKey()].orEmpty().split(',').mapNotNull { id ->
+                if (id.isBlank() || isSubscriptionGroup(prefs, prefs[groupIdKey(id)].orEmpty())) null
+                else readProfile(prefs, id)
+            }
+            val current = DeviceEnrollmentClient.enrollmentTarget(candidates, incoming.invitationId, incoming.peer)
+            if (current?.copy(trafficMb = previous?.trafficMb ?: 0.0) != previous ||
+                (previous != null && previous.id != incoming.id)) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED)
+            }
+            saved = incoming.copy(trafficMb = current?.trafficMb ?: incoming.trafficMb)
+            requireLocalIdentityWrite(prefs, saved)
+            writeProfilePrefs(prefs, saved)
+        }
+        return saved
+    }
+
     suspend fun saveProfile(profile: ConnectionProfile, fromSubscriptionSync: Boolean = false) = withContext(Dispatchers.IO) {
         dataStore.edit { prefs ->
             if (!fromSubscriptionSync) requireLocalIdentityWrite(prefs, profile)
@@ -667,11 +687,12 @@ class ProfilesStore(context: Context) {
         }
     }
 
-    suspend fun deleteProfile(id: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteProfile(id: String, expected: ConnectionProfile? = null): Boolean = withContext(Dispatchers.IO) {
         var removed: ConnectionProfile? = null
         var deleted = false
         dataStore.edit { prefs ->
             val current = readProfile(prefs, id)
+            if (expected != null && current?.copy(trafficMb = expected.trafficMb) != expected) return@edit
             deleted = removeStandaloneProfile(prefs, id)
             if (deleted) removed = current
         }

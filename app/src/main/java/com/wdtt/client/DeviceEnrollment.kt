@@ -32,7 +32,7 @@ data class DeviceEnrollmentLink(
     val vkKey: ByteArray,
 ) {
     val confirmationMessage: String
-        get() = "Добавить это устройство к профилю «$name»? QR одноразовый, действует 10 минут и передаст этому устройству вход VK и личные хеши в сквозном шифровании. Будет занят один свободный слот существующего пользователя."
+        get() = "Добавить это устройство к профилю «$name»? QR одноразовый, действует 10 минут и передаст этому устройству вход VK и личные хеши в сквозном шифровании. При повторной привязке сохраним местный выбор источника и звонок WorkSpace. Для нового устройства нужно свободное место."
 
     companion object {
         private val tokenPattern = Regex("^[A-Za-z0-9_-]{32,128}$")
@@ -107,7 +107,7 @@ class DeviceEnrollmentFailure(
     val reason: Reason,
     cause: Throwable? = null,
 ) : IllegalStateException(messageFor(reason), cause) {
-    enum class Reason { UNAVAILABLE, INVALID_LINK, INVALID_REPLY, EXPIRED, USED, LIMIT, DENIED, UNSUPPORTED, UPGRADE_REQUIRED, VK_TRANSFER }
+    enum class Reason { UNAVAILABLE, INVALID_LINK, INVALID_REPLY, EXPIRED, USED, LIMIT, DENIED, UNSUPPORTED, UPGRADE_REQUIRED, VK_TRANSFER, PROFILE_CHANGED, ACCOUNT_CONFLICT }
 
     companion object {
         private fun messageFor(reason: Reason): String = when (reason) {
@@ -120,6 +120,8 @@ class DeviceEnrollmentFailure(
             Reason.DENIED -> "Сервер не разрешил добавление устройства. Проверьте доступ профиля у администратора."
             Reason.UNSUPPORTED -> "Сервер ещё не поддерживает добавление устройства. Обновите серверную часть."
             Reason.UPGRADE_REQUIRED -> "Для синхронизации QR-входа обновите приложение на связанном устройстве. Сохранённые аккаунты и хеши не изменены."
+            Reason.PROFILE_CHANGED -> "Подключение изменилось или найдено несколько подходящих профилей. Проверьте адрес и список подключений."
+            Reason.ACCOUNT_CONFLICT -> "Не удалось подтвердить совпадение VK-аккаунтов. Проверьте выбранный аккаунт на обоих устройствах. Личные хеши сохранены."
             Reason.VK_TRANSFER -> "Не удалось безопасно перенести вход VK и личные хеши. Создайте новый QR на исходном устройстве."
         }
 
@@ -541,7 +543,8 @@ internal object DeviceEnrollmentClient {
     }
 
     suspend fun redeem(context: Context, link: DeviceEnrollmentLink, existing: ConnectionProfile? = null): DeviceEnrollmentResult =
-        redeemWithDevice(link, DeviceIdentity.stableUuid(context), existing) { connection ->
+        redeemWithDevice(link, existing?.serverVK?.deviceId?.takeIf { runCatching { UUID.fromString(it) }.isSuccess }
+            ?: DeviceIdentity.stableUuid(context), existing) { connection ->
             ServerVKClient.request(connection, operation = "enroll_redeem", enrollmentToken = link.token)
         }
 
@@ -554,6 +557,9 @@ internal object DeviceEnrollmentClient {
         if (link.expiresAt <= System.currentTimeMillis() / 1_000L) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.EXPIRED)
         if (ServerVKClient.managedEndpoint(link.brokerUrl, link.peer) == null || runCatching { UUID.fromString(deviceId) }.isFailure) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_LINK)
+        }
+        if (existing != null && findExisting(listOf(existing), link) == null) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED)
         }
         val reply = try {
             requester(ServerVKConnection(link.peer, link.brokerUrl, "", deviceId, emptyList()))
@@ -611,7 +617,7 @@ internal object DeviceEnrollmentClient {
             WorkspaceCallLink.validated(link.workspaceCallLink)
                 ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
         } else ""
-        return ConnectionProfile(
+        val incoming = ConnectionProfile(
             id = existing?.id ?: UUID.randomUUID().toString(), name = link.name, peer = link.peer,
             vkHashes = hashes.joinToString(","), workersPerHash = link.workers,
             listenPort = existing?.listenPort ?: 9000, password = password,
@@ -631,45 +637,57 @@ internal object DeviceEnrollmentClient {
                 lastSyncAt = System.currentTimeMillis(),
             ),
         )
+        if (existing == null) return incoming
+        if (findExisting(listOf(existing), link) == null) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED)
+        }
+        val personal = existing.personalRoomHashes
+        val selected = when {
+            existing.vkHashSource == VKHashSource.WORKSPACE && !link.rawMode -> VKHashSource.WORKSPACE
+            existing.vkHashSource == VKHashSource.PERSONAL -> VKHashSource.PERSONAL
+            existing.vkHashSource == reply.source && reply.source in setOf(VKHashSource.SERVER, VKHashSource.CATALOG) ->
+                reply.source
+            else -> source
+        }
+        val localRoom = WorkspaceCallLink.validated(existing.workspaceCallLink)
+        val activeHashes = when (selected) {
+            VKHashSource.PERSONAL -> personal.ifBlank { bundle.personalHashes.joinToString(",") }
+            VKHashSource.WORKSPACE, VKHashSource.SERVER -> ""
+            VKHashSource.CATALOG -> reply.catalogHashes.joinToString(",")
+            else -> incoming.vkHashes
+        }
+        if (selected == VKHashSource.CATALOG && reply.catalogHashes.size !in 1..poolLimit) {
+            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)
+        }
+        return incoming.copy(
+            name = existing.name, technicalSettingsLocked = existing.technicalSettingsLocked,
+            managedSubId = existing.managedSubId, managedConfigRevision = existing.managedConfigRevision,
+            vkAuthorizationMode = existing.vkAuthorizationMode, diagKey = existing.diagKey,
+            vkHashSource = selected, vkHashes = activeHashes,
+            personalVkHashes = if (selected == VKHashSource.PERSONAL) activeHashes else personal,
+            workspaceCallLink = localRoom ?: incoming.workspaceCallLink,
+        )
     }
 
     suspend fun storeResult(context: Context, profilesStore: ProfilesStore, result: DeviceEnrollmentResult, previous: ConnectionProfile?) {
-        val session = VkSessionStore(context)
-        val oldCookie = session.cookieHeader()
-        val oldCookieExpiry = session.exportCookieExpirySeconds()
-        val oldToken = session.exportCallToken()
-        val oldLabel = session.accountLabel()
-        val oldAccountId = session.accountId()
-        val oldBrowser = VKTransferBrowserProfileStore.snapshot(context)
-        val oldOwner = ProfileSyncVault.sessionOwner(context)
-        profilesStore.saveProfile(result.profile)
-        val restored = runCatching {
-            ProfileSyncCoordinator.acceptEnrollment(context, result.profile, result.bundle)
-            // The one-time QR snapshot can already be stale. Pull the shared
-            // record before reporting a successful import.
-            ProfileSyncCoordinator.synchronize(context, profilesStore, result.profile)
-        }.isSuccess
-        if (!restored) {
-            if (previous != null) profilesStore.saveProfile(previous) else profilesStore.deleteProfile(result.profile.id)
-            ProfileSyncVault.delete(context, result.profile)
-            if (oldCookie.isNotBlank() && oldCookieExpiry != null) {
-                session.restoreTransferred(
-                    cookieHeader = oldCookie, cookieExpiresAtSeconds = oldCookieExpiry,
-                    callToken = oldToken?.token, callTokenExpiresAtSeconds = oldToken?.expiresAtSeconds,
-                    accountLabel = oldLabel, accountId = oldAccountId,
-                )
-            } else {
-                session.clear()
-            }
-            ProfileSyncVault.setSessionOwner(context, oldOwner)
-            VKTransferBrowserProfileStore.restore(context, oldBrowser)
-            throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
-        }
+        ProfileSyncCoordinator.installEnrollment(context, profilesStore, result, previous)
+        profilesStore.getProfileOnce(result.profile.id)?.let { VKLocalRoomArchive.record(context, it) }
     }
 
-    fun findExisting(profiles: List<ConnectionProfile>, link: DeviceEnrollmentLink): ConnectionProfile? = profiles.firstOrNull {
-        !it.isolatedSubscriptionSync && it.invitationId.equals(link.invitationId, ignoreCase = true) &&
-            PeerAddress.host(it.peer).equals(PeerAddress.host(link.peer), ignoreCase = true)
+    fun findExisting(profiles: List<ConnectionProfile>, link: DeviceEnrollmentLink): ConnectionProfile? =
+        enrollmentTarget(profiles, link.invitationId, link.peer)?.also {
+            if (it.vkHashSource == VKHashSource.WORKSPACE && link.rawMode) {
+                throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED)
+            }
+        }
+
+    internal fun enrollmentTarget(profiles: List<ConnectionProfile>, invitation: String, peer: String): ConnectionProfile? {
+        val matches = profiles.filter {
+            !it.isolatedSubscriptionSync && it.invitationId.equals(invitation, ignoreCase = true)
+        }
+        if (matches.isEmpty()) return null
+        return matches.singleOrNull()?.takeIf { it.peer.trim().equals(peer.trim(), ignoreCase = true) }
+            ?: throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED)
     }
 
     fun buildUri(link: DeviceEnrollmentLink): String {

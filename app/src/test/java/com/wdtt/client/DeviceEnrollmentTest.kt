@@ -166,6 +166,100 @@ class DeviceEnrollmentTest {
         }
     }
 
+    private fun localProfile() = ConnectionProfile(
+        id = "local-id", name = "Local", peer = sampleLink().peer, vkHashes = "",
+        workersPerHash = 9, listenPort = 9011, password = "old-password", invitationId = invitation,
+        groupId = "group", trafficMb = 15.0, vkHashSource = VKHashSource.WORKSPACE,
+        workspaceCallLink = "https://calls.myteam.mail.ru/join/workspace-test",
+        personalVkHashes = "synthetic_local_room", managedConfigRevision = 42,
+    )
+
+    @Test
+    fun repeatEnrollmentKeepsWorkspaceAndPreparedPoolAndRefreshesBinding() {
+        val old = localProfile()
+        val reply = ServerVKReply(true, "ok", VKHashSource.PERSONAL, emptyList(), null, enrollmentPassword = "new-password")
+        val device = "33333333-3333-4333-8333-333333333333"
+        val after = DeviceEnrollmentClient.profileFromReply(sampleLink(), device, reply, bundle, old)
+        assertEquals(old.id, after.id)
+        assertEquals(old.name, after.name)
+        assertEquals(old.groupId, after.groupId)
+        assertEquals(old.listenPort, after.listenPort)
+        assertEquals(old.trafficMb, after.trafficMb, 0.0)
+        assertEquals(42, after.managedConfigRevision)
+        assertEquals("new-password", after.password)
+        assertEquals(device, after.serverVK.deviceId)
+        assertEquals(old.workspaceCallLink, after.workspaceCallLink)
+        assertEquals(VKHashSource.WORKSPACE, after.vkHashSource)
+        assertEquals(old.personalVkHashes, after.personalVkHashes)
+        assertTrue(VKEnrollmentBundle.activePersonalHashes(after).isEmpty())
+        assertEquals(after, DeviceEnrollmentClient.profileFromReply(sampleLink(), device, reply, bundle, after)
+            .copy(serverVK = after.serverVK))
+    }
+
+    @Test
+    fun repeatEnrollmentDoesNotChooseBetweenDifferentPersonalPools() {
+        val old = localProfile().copy(vkHashSource = VKHashSource.PERSONAL)
+        val reply = ServerVKReply(true, "ok", VKHashSource.PERSONAL, emptyList(), null, enrollmentPassword = "new-password")
+        val after = DeviceEnrollmentClient.profileFromReply(sampleLink(), "device", reply, bundle, old)
+        assertEquals(old.workspaceCallLink, after.workspaceCallLink)
+        assertEquals(old.personalVkHashes, after.vkHashes)
+        val local = bundle.replacingHashes(VKEnrollmentBundle.activePersonalHashes(after))
+        val failed = runCatching { ProfileSyncCodec.merge(bundle, local, bundle, resumingPersonalRooms = true) }
+        assertEquals(ProfileSyncFailureReason.CONFLICT, (failed.exceptionOrNull() as ProfileSyncFailure).reason)
+        assertEquals(local, ProfileSyncCodec.merge(bundle, local, bundle, true, true))
+        assertEquals(bundle, ProfileSyncCodec.merge(bundle, local, bundle, false, true))
+    }
+
+    @Test
+    fun repeatEnrollmentRequiresExactPeerUniqueInvitationAndCompatibleMode() {
+        val old = localProfile()
+        val link = sampleLink()
+        assertEquals(old, DeviceEnrollmentClient.findExisting(listOf(old), link))
+        assertEquals(null, DeviceEnrollmentClient.findExisting(listOf(old.copy(invitationId = "other")), link))
+        assertEquals(null, DeviceEnrollmentClient.findExisting(listOf(old.copy(isolatedSubscriptionSync = true)), link))
+        for ((profiles, qr) in listOf(
+            listOf(old, old.copy(id = "duplicate")) to link,
+            listOf(old) to link.copy(peer = link.peer.substringBeforeLast(':') + ":56001"),
+            listOf(old) to link.copy(rawMode = true),
+        )) {
+            val failure = runCatching { DeviceEnrollmentClient.findExisting(profiles, qr) }.exceptionOrNull()
+            assertEquals(DeviceEnrollmentFailure.Reason.PROFILE_CHANGED, (failure as DeviceEnrollmentFailure).reason)
+        }
+    }
+
+    @Test
+    fun rebindUsesVerifiedAccountNotDisplayName() {
+        val refreshed = bundle.copy(cookie = bundle.cookie!!.copy(header = "synthetic-refreshed"))
+        ProfileSyncCoordinator.requireSameEnrollmentAccount(bundle, refreshed)
+        ProfileSyncCoordinator.requireSameEnrollmentAccount(bundle.copy(identity = null), bundle)
+        for (incoming in listOf(bundle.copy(identity = bundle.identity!!.copy(userID = "99999")),
+                refreshed.copy(identity = null))) {
+            val failure = runCatching { ProfileSyncCoordinator.requireSameEnrollmentAccount(bundle, incoming) }.exceptionOrNull()
+            assertEquals(DeviceEnrollmentFailure.Reason.ACCOUNT_CONFLICT, (failure as DeviceEnrollmentFailure).reason)
+        }
+    }
+
+    @Test
+    fun staleQrCannotRebindAfterAccountSwitchOrReplay() {
+        val sync = "44444444-4444-4444-8444-444444444444"
+        val record = ProfileSyncRecord(sync, encodeBase64Url(key), 3L, bundle)
+        fun reply(remote: VKEnrollmentBundle) = ServerVKReply(
+            true, "ok", VKHashSource.PERSONAL, emptyList(), null,
+            syncID = sync, syncRevision = 4L,
+            syncPayload = ProfileSyncCodec.seal(remote, key, invitation, sync, 4L),
+        )
+        val updated = bundle.replacingHashes(listOf("synthetic_new_room"))
+        assertEquals(updated, ProfileSyncCoordinator.checkedEnrollmentSnapshot(record, reply(updated), invitation))
+        val other = updated.copy(identity = updated.identity!!.copy(userID = "99999"))
+        val mismatch = runCatching { ProfileSyncCoordinator.checkedEnrollmentSnapshot(record, reply(other), invitation) }
+        assertEquals(DeviceEnrollmentFailure.Reason.ACCOUNT_CONFLICT,
+            (mismatch.exceptionOrNull() as DeviceEnrollmentFailure).reason)
+        val replay = runCatching {
+            ProfileSyncCoordinator.checkedEnrollmentSnapshot(record.copy(revision = 5), reply(updated), invitation)
+        }
+        assertEquals(ProfileSyncFailureReason.INVALID, (replay.exceptionOrNull() as ProfileSyncFailure).reason)
+    }
+
     private fun sampleLink() = DeviceEnrollmentLink(
         name = "Samsung", peer = "48.103.229.231:56000", workers = 30, rawMode = false,
         rawPort = 56003, vkSource = VKHashSource.PERSONAL, hashes = emptyList(),

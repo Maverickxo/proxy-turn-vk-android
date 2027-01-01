@@ -269,11 +269,11 @@ fun ShadowLinkHome(
     LaunchedEffect(running, sessionProfileId, connectedSince) {
         if (!running || sessionProfileId.isBlank()) return@LaunchedEffect
         val profile = profilesStore.getProfileOnce(sessionProfileId) ?: return@LaunchedEffect
+        if (profilesStore.belongsToSubscription(profile)) return@LaunchedEffect
         if (profile.serverRawPort > 0 || profile.diagKey.isNotBlank() || profile.invitationId.isNotBlank()) {
-            runCatching { GuestProfileClient.sync(context, profile) }.onSuccess { remote ->
-                val updated = GuestProfileClient.merge(profile, remote,
-                    subscription = profilesStore.belongsToSubscription(profile))
-                if (updated != profile && TunnelManager.activeProfileId.value == profile.id) {
+            runCatching { GuestProfileClient.sync(context, profile, subscription = false) }.onSuccess { updated ->
+                if (updated != profile && TunnelManager.activeProfileId.value == profile.id &&
+                    !profilesStore.belongsToSubscription(profile)) {
                     profilesStore.saveIfUnchanged(profile, updated)
                 }
             }

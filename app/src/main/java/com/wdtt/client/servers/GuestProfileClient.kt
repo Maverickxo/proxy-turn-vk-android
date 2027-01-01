@@ -71,19 +71,34 @@ object GuestProfileClient {
         )
     }
 
-    suspend fun sync(context: Context, profile: ConnectionProfile): ManagedProfileConfig {
+    internal suspend fun sync(
+        context: Context,
+        profile: ConnectionProfile,
+        subscription: Boolean,
+    ): ConnectionProfile {
         require(profile.password.isNotEmpty() && profile.password.length <= 128) { "Профиль не поддерживает синхронизацию" }
         require(runCatching { UUID.fromString(profile.invitationId) }.isSuccess) { "Приглашение повреждено" }
         val reply = exchange(context, profile, profile.password, "sync", JSONObject().apply {
             put("invitationID", profile.invitationId.lowercase())
         })
+        return applySyncReply(profile, reply, subscription)
+    }
+
+    internal fun applySyncReply(profile: ConnectionProfile, reply: JSONObject, subscription: Boolean): ConnectionProfile {
         if (!reply.optBoolean("ok")) {
             val code = reply.optString("error")
-            if (code in setOf("unauthorized", "inactive", "access_disabled", "access_expired", "traffic_limit", "device_bound")) {
+            if (code in setOf("unauthorized", "inactive", "access_disabled", "access_expired", "traffic_limit", "device_bound", "device_limit")) {
                 throw ServerVKFailure(code)
             }
             throw IllegalArgumentException(readable(code))
         }
+        // A subscription checks access, but its transport settings come
+        // exclusively from the feed. VK rooms have their own broker request.
+        if (subscription) return profile
+        return merge(profile, parseConfig(profile, reply))
+    }
+
+    private fun parseConfig(profile: ConnectionProfile, reply: JSONObject): ManagedProfileConfig {
         val host = reply.optString("endpointHost").trim().lowercase().trimEnd('.')
         require(isValidHost(host)) { "Сервер прислал неверный адрес" }
         val dtls = reply.optInt("dtlsPort")
@@ -123,7 +138,7 @@ object GuestProfileClient {
      * Applies a managed update without ever treating an empty personal pool as
      * permission to reuse the previously supplied server hashes.
      */
-    fun merge(profile: ConnectionProfile, remote: ManagedProfileConfig, subscription: Boolean = false): ConnectionProfile {
+    internal fun merge(profile: ConnectionProfile, remote: ManagedProfileConfig): ConnectionProfile {
         val personalHashes = profile.personalVkHashes.ifBlank {
             profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
         }
@@ -138,10 +153,6 @@ object GuestProfileClient {
         }
         val host = if (remote.endpointHost.contains(':')) "[${remote.endpointHost}]" else remote.endpointHost
         val peer = "$host:${remote.dtlsPort}"
-        // Guest sync runs before and after connecting. Only a subscription refresh
-        // can approve a different endpoint or replace its account identifiers.
-        if (subscription && (!profile.peer.trim().equals(peer, ignoreCase = true) ||
-            (profile.managedSubId.isNotBlank() && profile.managedSubId != remote.subId))) return profile
         val endpoint = remote.serverVkUrl.ifBlank {
             profile.serverVK.endpoint.takeIf { ServerVKClient.managedEndpoint(it, peer) != null }.orEmpty()
         }
@@ -154,7 +165,7 @@ object GuestProfileClient {
             } else false,
             workersPerHash = remote.workers,
             serverRawPort = remote.rawPort.takeIf { it > 0 } ?: profile.serverRawPort,
-            managedSubId = if (subscription) profile.managedSubId else remote.subId,
+            managedSubId = remote.subId,
             managedConfigRevision = remote.configRevision,
             vkHashSource = effectiveSource,
             vkAuthorizationMode = if (effectiveSource == VKHashSource.CATALOG) {

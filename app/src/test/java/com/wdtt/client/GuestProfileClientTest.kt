@@ -2,6 +2,9 @@ package com.wdtt.client
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.json.JSONObject
 import org.junit.Test
 
 class GuestProfileClientTest {
@@ -33,16 +36,75 @@ class GuestProfileClientTest {
         vkHashSource = source,
     )
 
+    private fun guestReply(host: String = "old.example") = JSONObject()
+        .put("ok", true).put("endpointHost", host).put("dtlsPort", 56000)
+        .put("rawPort", 56003).put("workers", 30).put("configRevision", 42)
+        .put("subID", "subscriber1").put("vkSource", "server")
+        .put("serverVKURL", "https://old.example:8443/v1/vk")
+
     @Test
-    fun subscriptionGuestSyncCannotBypassMoveApprovalOrRewriteItsIdentity() {
-        val saved = profile("mine", VKHashSource.PERSONAL, "mine").copy(groupId = "group")
-        val incoming = remote("shared-room-0001", VKHashSource.PROVIDED)
-        assertEquals(saved, GuestProfileClient.merge(saved, incoming, subscription = true))
-        val same = incoming.copy(endpointHost = "old.example")
-        val updated = GuestProfileClient.merge(saved, same, subscription = true)
-        assertEquals(saved.managedSubId, updated.managedSubId)
-        assertEquals(same.workers, updated.workersPerHash)
-        assertEquals("vpn.example:56000", GuestProfileClient.merge(saved, incoming).peer)
+    fun guestReplyCannotOverrideSubscriptionEvenOnTheSameServer() {
+        for (source in VKHashSource.entries) {
+            val saved = profile("mine", source, "mine").copy(
+                groupId = "group", serverRawPort = 59003, managedConfigRevision = 8,
+                workspaceCallLink = "https://calls.myteam.mail.ru/join/local-room",
+            )
+            for (host in listOf("old.example", "other.example")) {
+                assertSame(saved, GuestProfileClient.applySyncReply(saved, guestReply(host), subscription = true))
+            }
+        }
+        val standalone = profile("mine", VKHashSource.PERSONAL, "mine")
+        val updated = GuestProfileClient.merge(standalone, remote("shared-room-0001", VKHashSource.PROVIDED))
+        assertEquals("vpn.example:56000", updated.peer)
+        assertEquals(30, updated.workersPerHash)
+        assertEquals("subscriber1", updated.managedSubId)
+    }
+
+    @Test
+    fun onlyAFeedRefreshChangesWorkerCountAndPreservesLocalState() {
+        val input = profile("", VKHashSource.PERSONAL)
+        val saved = subscriptionReplacements("group", emptyList(), listOf(input)).single()
+            .copy(personalVkHashes = "my-saved-room", trafficMb = 15.0)
+        val connected = GuestProfileClient.applySyncReply(saved, guestReply(), subscription = true)
+        val next = subscriptionReplacements("group", listOf(connected), listOf(input)).single()
+        assertEquals(listOf(9, 9, 9), listOf(saved, connected, next).map { it.workersPerHash })
+        val changed = subscriptionReplacements("group", listOf(next),
+            listOf(input.copy(workersPerHash = 17, serverRawPort = 58003))).single()
+        assertEquals(17, changed.workersPerHash)
+        assertEquals(58003, changed.serverRawPort)
+        assertEquals(saved.id, changed.id)
+        assertEquals("", changed.managedSubId)
+        assertEquals(saved.personalVkHashes, changed.personalVkHashes)
+        assertEquals(saved.trafficMb, changed.trafficMb, 0.0)
+    }
+
+    @Test
+    fun subscriptionStillHonoursExplicitDenialsBeforeUsingSavedRooms() {
+        val saved = profile("", VKHashSource.SERVER).copy(groupId = "feed",
+            serverVK = ServerVKSettings(hashes = "synthetic-room-0001"))
+        for (code in listOf("unauthorized", "inactive", "access_disabled", "access_expired",
+                "traffic_limit", "device_bound", "device_limit")) {
+            val reply = JSONObject().put("ok", false).put("error", code)
+            val denial = assertThrows(ServerVKFailure::class.java) {
+                GuestProfileClient.applySyncReply(saved, reply, subscription = true)
+            }
+            assertEquals(code, denial.code)
+            val denied = ManagedVkPolicyResolver.withDenial(saved, denial)
+            assertFalse(ManagedVkPolicyResolver.canUseOfflinePool(denied.serverVK, VKHashSource.SERVER, null))
+        }
+    }
+
+    @Test
+    fun successfulAccessCheckPreservesBrokerEndpointAndDeviceRooms() {
+        for (source in listOf(VKHashSource.SERVER, VKHashSource.CATALOG)) {
+            val saved = profile("", source).copy(groupId = "feed", serverVK = ServerVKSettings(
+                endpoint = "https://old.example:8443/v1/vk", hashes = "server-room-0001",
+                catalogHashes = "catalog-room-0001"))
+            val result = GuestProfileClient.applySyncReply(saved, guestReply(), subscription = true)
+            assertEquals(saved.serverVK, result.serverVK)
+            assertEquals(saved.effectiveVkHashes(""), result.effectiveVkHashes(""))
+            assertEquals(true, result.vkHashSource.requiresManagedServerStep())
+        }
     }
 
     @Test

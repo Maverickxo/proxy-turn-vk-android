@@ -398,7 +398,7 @@ class ProfilesStore(context: Context) {
 
     internal suspend fun belongsToSubscription(profile: ConnectionProfile): Boolean {
         if (profile.groupId.isBlank()) return false
-        if (profile.isolatedSubscriptionSync) return true
+        // Detached copies retain their isolated sync key, even in a local folder.
         return isSubscriptionGroup(dataStore.data.first(), profile.groupId)
     }
 

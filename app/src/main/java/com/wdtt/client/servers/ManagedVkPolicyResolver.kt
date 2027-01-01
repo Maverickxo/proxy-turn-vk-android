@@ -76,8 +76,7 @@ object ManagedVkPolicyResolver {
 
         if (profile.invitationId.isNotBlank()) {
             runCatching {
-                GuestProfileClient.merge(profile, GuestProfileClient.sync(context, profile),
-                    subscription = profilesStore.belongsToSubscription(profile))
+                GuestProfileClient.sync(context, profile, subscription = profilesStore.belongsToSubscription(profile))
             }
                 .onSuccess { profile = it }
                 .onFailure {

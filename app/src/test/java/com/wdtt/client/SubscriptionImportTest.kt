@@ -183,6 +183,46 @@ class SubscriptionImportTest {
     }
 
     @Test
+    fun workspaceRoomSurvivesSubscriptionRefreshAndCannotMoveToAnotherRecipient() {
+        val input = SubscriptionImport.parsePayload(
+            "qwdtt://config?name=Guest&peer=example.test:56000&hashes=&workers=30&port=9000&pass=fixture" +
+                "&vkSource=workspace&invitationID=11111111-2222-4333-8444-555555555555&statsToken=${"A".repeat(40)}"
+        )!!.profiles.single()
+        val before = subscriptionReplacements("group", emptyList(), listOf(input)).single()
+        val created = "https://calls.myteam.mail.ru/join/synthetic_room"
+        val pasted = "https://calls.myteam.mail.ru/join/replacement"
+        val ready = requireNotNull(before.selectWorkspace(created))
+        assertEquals(false, ready.needsWorkspaceRoom)
+        assertNull(ready.connectionValidationIssue(""))
+        assertNull(ready.selectWorkspace("$created?bad"))
+        val changed = requireNotNull(ready.selectWorkspace("  $pasted  "))
+        val refresh = subscriptionReplacements("group", listOf(changed),
+            listOf(input.copy(workspaceCallLink = created))).single()
+        assertEquals(before.id, refresh.id)
+        assertEquals(pasted, refresh.workspaceCallLink)
+        assertEquals(VKHashSource.WORKSPACE, refresh.vkHashSource)
+        assertEquals(false, refresh.canEditTechnicalSettings())
+        assertEquals(before.peer, refresh.peer)
+        assertEquals(before.password, refresh.password)
+        assertEquals(before.listenPort, refresh.listenPort)
+        assertEquals(before.workersPerHash, refresh.workersPerHash)
+        val other = input.copy(invitationId = "22222222-2222-4333-8444-555555555555")
+        val unrelated = subscriptionReplacements("group", listOf(refresh), listOf(other)).single()
+        assertEquals(true, unrelated.needsWorkspaceRoom)
+        assertEquals(false, unrelated.id == refresh.id)
+    }
+
+    @Test
+    fun switchingToWorkspacePreservesLegacyPersonalRoomsWithoutUsingThem() {
+        val profile = SubscriptionImport.parsePayload(
+            "qwdtt://config?name=Guest&peer=example.test:56000&pass=fixture&hashes=legacy-personal-room"
+        )!!.profiles.single().copy(vkHashSource = VKHashSource.PERSONAL, personalVkHashes = "")
+        val selected = requireNotNull(profile.selectWorkspace("https://calls.myteam.mail.ru/join/test"))
+        assertEquals("legacy-personal-room", selected.personalVkHashes)
+        assertEquals("", selected.effectiveVkHashes("other"))
+    }
+
+    @Test
     fun rejectsWorkspacePayloadWithLegacyVkCallHost() {
         assertNull(SubscriptionImport.parsePayload(
             "qwdtt://config?name=Workspace&peer=vpn.example:56000&pass=secret" +

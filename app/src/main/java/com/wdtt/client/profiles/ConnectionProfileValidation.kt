@@ -54,6 +54,18 @@ internal fun ConnectionProfile.selectProvidedLinks(): ConnectionProfile? {
     )
 }
 
+/** Build from the profile that the user opened, never a later subscription snapshot. */
+internal fun ConnectionProfile.selectWorkspace(raw: String): ConnectionProfile? {
+    val room = WorkspaceCallLink.validated(raw) ?: return null
+    return copy(
+        workspaceCallLink = room,
+        vkHashSource = VKHashSource.WORKSPACE,
+        useGlobalHashes = false,
+        personalVkHashes = personalVkHashes.ifBlank { if (vkHashSource == VKHashSource.PERSONAL) vkHashes else "" },
+        serverVK = assignmentForLocalChoice(),
+    )
+}
+
 internal val ConnectionProfile.needsWorkspaceRoom: Boolean
     get() = vkHashSource == VKHashSource.WORKSPACE && WorkspaceCallLink.validated(workspaceCallLink) == null
 

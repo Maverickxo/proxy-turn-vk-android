@@ -134,7 +134,7 @@ import com.wdtt.client.VKLocalRoomArchive
 import com.wdtt.client.VkRoomPool
 import com.wdtt.client.PeerAddress
 import com.wdtt.client.ProfileSyncCoordinator
-import com.wdtt.client.WorkspaceCallLink
+import com.wdtt.client.selectWorkspace
 import com.wdtt.client.WorkspaceCallCreator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -1212,15 +1212,16 @@ private fun ShadowWorkspaceScreen(
     profile: ConnectionProfile,
     profilesStore: ProfilesStore,
     onBack: () -> Unit,
-) {
+) = androidx.compose.runtime.key(profile.id) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var link by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.workspaceCallLink) }
+    val original = remember { profile }
+    var link by remember { androidx.compose.runtime.mutableStateOf(original.workspaceCallLink) }
     var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
     var creating by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
-    val normalizedLink = WorkspaceCallLink.validated(link)
+    val updated = original.selectWorkspace(link)
 
     ShadowLinkDetailFrame("VK WorkSpace", onBack) {
         Column(
@@ -1250,9 +1251,17 @@ private fun ShadowWorkspaceScreen(
                 onClick = {
                     creating = true
                     message = "Создаём звонок WorkSpace…"
+                    val previousLink = link
                     scope.launch {
                         WorkspaceCallCreator.create()
-                            .onSuccess { link = it; message = "Ссылка звонка создана. Нажмите сохранение." }
+                            .onSuccess {
+                                if (link == previousLink) {
+                                    link = it
+                                    message = "Звонок создан. Нажмите «Сохранить и выбрать WorkSpace»."
+                                } else {
+                                    message = "Вы изменили ссылку. Проверьте её перед сохранением."
+                                }
+                            }
                             .onFailure { message = it.message ?: "Не удалось создать звонок WorkSpace" }
                         creating = false
                     }
@@ -1260,19 +1269,13 @@ private fun ShadowWorkspaceScreen(
             )
             SLPrimaryButton(
                 title = if (saving) "Сохраняем…" else "Сохранить и выбрать WorkSpace",
-                enabled = normalizedLink != null && !saving && !creating,
+                enabled = updated != null && !saving && !creating,
                 onClick = {
                     scope.launch {
-                        if (normalizedLink == null) return@launch
+                        if (updated == null) return@launch
                         saving = true
-                        val updated = profile.copy(
-                            workspaceCallLink = normalizedLink,
-                            vkHashSource = VKHashSource.WORKSPACE,
-                            useGlobalHashes = false,
-                            serverVK = profile.assignmentForLocalChoice(),
-                        )
                         runCatching {
-                            check(profilesStore.saveIfUnchanged(profile, updated)) { "Профиль изменился. Откройте его заново." }
+                            check(profilesStore.saveIfUnchanged(original, updated)) { "Профиль изменился. Откройте его заново." }
                         }
                             .onSuccess {
                                 profilesStore.applyProfile(context, updated.id)

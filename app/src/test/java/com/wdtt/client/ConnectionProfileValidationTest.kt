@@ -22,6 +22,46 @@ class ConnectionProfileValidationTest {
         useGlobalHashes = useGlobal,
     )
 
+    @Test fun workspaceActivationRequiresExplicitPersonalRoomsAndCurrentLogin() {
+        val link = "https://calls.myteam.mail.ru/join/saved_workspace"
+        val guest = profile().copy(
+            groupId = "sub", technicalSettingsLocked = true, isolatedSubscriptionSync = true,
+            vkHashSource = VKHashSource.WORKSPACE, workspaceCallLink = link,
+            serverVK = ServerVKSettings(hashes = "server-synthetic-room"),
+        )
+        assertNull(guest.selectPreparedPersonalVK(true))
+        assertNull(guest.copy(personalVkHashes = "invalid!").selectPreparedPersonalVK(true))
+        val ready = guest.withPreparedPersonalRooms("prepared-personal-room")
+        assertEquals(guest.copy(personalVkHashes = "prepared-personal-room"), ready)
+        assertEquals("", ready.effectiveVkHashes("unrelated-global"))
+        assertNull(ready.selectPreparedPersonalVK(false))
+        val repaired = ready.withPreparedPersonalRooms("repaired-personal-room")
+        assertEquals(VKHashSource.WORKSPACE, repaired.vkHashSource)
+        val active = requireNotNull(repaired.selectPreparedPersonalVK(true))
+        assertEquals(VKHashSource.PERSONAL, active.vkHashSource)
+        assertEquals("repaired-personal-room", active.effectiveVkHashes(""))
+        assertEquals(link, active.workspaceCallLink)
+        assertEquals(guest.password, active.password)
+        assertEquals(guest.peer, active.peer)
+        assertEquals(guest.serverVK.hashes, active.serverVK.hashes)
+        assertEquals(false, active.canEditTechnicalSettings())
+        assertNull(active.selectPreparedPersonalVK(true))
+        val refreshed = subscriptionReplacements("sub", listOf(active), listOf(guest)).single()
+        assertEquals(VKHashSource.PERSONAL, refreshed.vkHashSource)
+        assertEquals(link, refreshed.workspaceCallLink)
+        assertEquals(active.personalVkHashes, refreshed.personalVkHashes)
+    }
+
+    @Test fun activationNeverCopiesServerOrGlobalRoomsIntoAPersonalPool() {
+        for (source in listOf(VKHashSource.SERVER, VKHashSource.CATALOG, VKHashSource.PROVIDED)) {
+            val item = profile().copy(vkHashSource = source, serverVK = ServerVKSettings(hashes = "server-room"))
+            assertNull(item.selectPreparedPersonalVK(true))
+            val prepared = item.withPreparedPersonalRooms("only-private-room")
+            assertEquals(source, prepared.vkHashSource)
+            assertEquals("only-private-room", prepared.selectPreparedPersonalVK(true)?.effectiveVkHashes("global"))
+        }
+    }
+
     @Test fun validLocalProfileCanStart() {
         assertNull(profile().connectionValidationIssue(""))
     }

@@ -66,6 +66,30 @@ internal fun ConnectionProfile.selectWorkspace(raw: String): ConnectionProfile? 
     )
 }
 
+internal val ConnectionProfile.personalRoomHashes: String
+    get() = personalVkHashes.ifBlank { if (vkHashSource == VKHashSource.PERSONAL) vkHashes else "" }
+
+/** Creating or repairing rooms must not select a different source. */
+internal fun ConnectionProfile.withPreparedPersonalRooms(hashes: String): ConnectionProfile {
+    require(VkRoomPool.isValid(VkRoomPool.parse(hashes), allowEmpty = false)) { "Некорректные личные ссылки VK" }
+    return if (vkHashSource == VKHashSource.PERSONAL) {
+        copy(vkHashes = hashes, personalVkHashes = hashes, useGlobalHashes = false)
+    } else copy(personalVkHashes = hashes)
+}
+
+/** Called only by the explicit choice, after activating this profile's session. */
+internal fun ConnectionProfile.selectPreparedPersonalVK(authorized: Boolean): ConnectionProfile? {
+    if (!authorized || vkHashSource == VKHashSource.PERSONAL) return null
+    val hashes = VkRoomPool.parse(personalVkHashes)
+    if (!VkRoomPool.isValid(hashes, allowEmpty = false)) return null
+    return copy(
+        vkHashes = personalVkHashes,
+        useGlobalHashes = false,
+        vkHashSource = VKHashSource.PERSONAL,
+        serverVK = assignmentForLocalChoice(),
+    ).takeIf { it.connectionValidationIssue("") == null }
+}
+
 internal val ConnectionProfile.needsWorkspaceRoom: Boolean
     get() = vkHashSource == VKHashSource.WORKSPACE && WorkspaceCallLink.validated(workspaceCallLink) == null
 

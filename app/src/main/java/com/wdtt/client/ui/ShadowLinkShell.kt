@@ -112,7 +112,10 @@ import com.wdtt.client.VKHashSource
 import com.wdtt.client.VKAuthorizationMode
 import com.wdtt.client.connectionValidationIssue
 import com.wdtt.client.effectiveVkHashes
-import com.wdtt.client.assignmentForLocalChoice
+import com.wdtt.client.personalRoomHashes
+import com.wdtt.client.withPreparedPersonalRooms
+import com.wdtt.client.selectPreparedPersonalVK
+import kotlinx.coroutines.flow.first
 import com.wdtt.client.selectProvidedLinks
 import com.wdtt.client.needsPersonalRooms
 import com.wdtt.client.ProfileGroup
@@ -1521,14 +1524,9 @@ private fun ShadowPersonalVkScreen(
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val vkPath by settingsStore.vkAnonPath.collectAsStateWithLifecycle(initialValue = "vkcalls")
-    var effectiveSource by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile.vkHashSource) }
-    var personalHashes by remember(profile.id) {
-        androidx.compose.runtime.mutableStateOf(
-            profile.personalVkHashes.ifBlank {
-                profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
-            },
-        )
-    }
+    var snapshot by remember(profile.id) { androidx.compose.runtime.mutableStateOf(profile) }
+    val effectiveSource = snapshot.vkHashSource
+    val personalHashes = snapshot.personalRoomHashes
     var policyLoading by remember(profile.id) { androidx.compose.runtime.mutableStateOf(false) }
     val personalHashList = VkRoomPool.parse(personalHashes)
     var personalResults by remember(profile.id) { androidx.compose.runtime.mutableStateOf<Map<Int, HashCheckResult>>(emptyMap()) }
@@ -1546,10 +1544,7 @@ private fun ShadowPersonalVkScreen(
         runCatching {
             ManagedVkPolicyResolver.refresh(context, profilesStore, profile)
         }.onSuccess { updated ->
-            effectiveSource = updated.vkHashSource
-            personalHashes = updated.personalVkHashes.ifBlank {
-                updated.vkHashes.takeIf { updated.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
-            }
+            snapshot = updated
         }.onFailure { error ->
             messageIsError = true
             message = error.message ?: "Не удалось обновить выбор VK с сервера"
@@ -1649,6 +1644,7 @@ private fun ShadowPersonalVkScreen(
                         messageIsError = false
                         runCatching {
                             ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
+                            val expected = snapshot
                             val hadVkSession = VkAuthWebViewManager.hasVkAuthorization()
                             if (!hadVkSession) {
                                 VkAuthWebViewManager.loginOnly(context).getOrThrow()
@@ -1667,25 +1663,14 @@ private fun ShadowPersonalVkScreen(
                             }
                             check(updated.size == VkRoomPool.MAX) { "VK создал не все личные ссылки" }
                             val newPersonalHashes = updated.joinToString(",")
-                            val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено.")
-                            val keepManagedSource = latest.vkHashSource != VKHashSource.PERSONAL
-                            val savedProfile = if (keepManagedSource) {
-                                latest.copy(personalVkHashes = newPersonalHashes)
-                            } else {
-                                latest.copy(
-                                    vkHashes = newPersonalHashes,
-                                    useGlobalHashes = false,
-                                    vkHashSource = VKHashSource.PERSONAL,
-                                    personalVkHashes = newPersonalHashes,
-                                )
-                            }
-                            check(profilesStore.saveIfUnchanged(latest, savedProfile)) { "Подключение изменилось. Повторите попытку." }
+                            val keepManagedSource = expected.vkHashSource != VKHashSource.PERSONAL
+                            val savedProfile = expected.withPreparedPersonalRooms(newPersonalHashes)
+                            check(profilesStore.saveIfUnchanged(expected, savedProfile)) { "Подключение изменилось. Повторите попытку." }
                             created.forEach { hash ->
                                 VKLocalRoomArchive.record(context, listOf(hash), "android-created:${profile.id}")
                             }
                             VKCreatedRoomSync.capture(context, savedProfile, created)
-                            effectiveSource = savedProfile.vkHashSource
-                            personalHashes = newPersonalHashes
+                            snapshot = savedProfile
                             val successMessage = when {
                                 keepManagedSource && replaceAll && personalHashList.isEmpty() ->
                                     "Личные VK-хеши созданы и сохранены отдельно"
@@ -1707,24 +1692,29 @@ private fun ShadowPersonalVkScreen(
                 },
             )
             if (personalHashList.isNotEmpty() && effectiveSource != VKHashSource.PERSONAL) {
-                SLSecondaryButton("Использовать личный VK", onClick = {
+                SLSecondaryButton("Использовать личный VK", enabled = !busy && !policyLoading, onClick = {
+                    val expected = snapshot
                     scope.launch {
-                        val latest = profilesStore.getProfileOnce(profile.id) ?: return@launch
-                        val updated = latest.copy(
-                            vkHashes = personalHashes,
-                            personalVkHashes = personalHashes,
-                            useGlobalHashes = false,
-                            vkHashSource = VKHashSource.PERSONAL,
-                            serverVK = latest.assignmentForLocalChoice(),
-                        )
-                        if (!profilesStore.saveIfUnchanged(latest, updated)) {
+                        busy = true
+                        messageIsError = false
+                        runCatching {
+                            ProfileSyncCoordinator.withSessionEditing(context, expected.id) {
+                                val updated = expected.selectPreparedPersonalVK(VkAuthWebViewManager.hasVkAuthorization())
+                                    ?: error("Проверьте вход в VK и личные ссылки. Источник не изменён.")
+                                check(profilesStore.saveIfUnchanged(expected, updated)) {
+                                    "Подключение изменилось. Откройте его заново."
+                                }
+                                snapshot = updated
+                            }
+                            if (settingsStore.currentProfileId.first() == expected.id) {
+                                profilesStore.applyProfile(context, expected.id)
+                            }
+                            message = "Личный VK выбран для следующего запуска"
+                        }.onFailure {
                             messageIsError = true
-                            message = "Подключение изменилось. Откройте его заново."
-                            return@launch
+                            message = it.message ?: "Не удалось выбрать личный VK"
                         }
-                        profilesStore.applyProfile(context, updated.id)
-                        effectiveSource = VKHashSource.PERSONAL
-                        message = "Личный VK выбран для следующего запуска"
+                        busy = false
                     }
                 })
             }
@@ -1784,6 +1774,7 @@ private fun ShadowPersonalVkScreen(
                     messageIsError = false
                     runCatching {
                         ProfileSyncCoordinator.withSessionEditing(context, profile.id) {
+                        val expected = snapshot
                         if (!VkAuthWebViewManager.hasVkAuthorization()) {
                             VkAuthWebViewManager.loginOnly(context).getOrThrow()
                         }
@@ -1802,21 +1793,11 @@ private fun ShadowPersonalVkScreen(
                             this[slot - 1] = replacement
                         }
                         val newPersonalHashes = updated.joinToString(",")
-                        val latest = profilesStore.getProfileOnce(profile.id) ?: error("Подключение удалено.")
-                        val savedProfile = if (latest.vkHashSource == VKHashSource.PERSONAL) {
-                            latest.copy(
-                                vkHashes = newPersonalHashes,
-                                useGlobalHashes = false,
-                                personalVkHashes = newPersonalHashes,
-                            )
-                        } else {
-                            latest.copy(personalVkHashes = newPersonalHashes)
-                        }
-                        check(profilesStore.saveIfUnchanged(latest, savedProfile)) { "Подключение изменилось. Повторите попытку." }
+                        val savedProfile = expected.withPreparedPersonalRooms(newPersonalHashes)
+                        check(profilesStore.saveIfUnchanged(expected, savedProfile)) { "Подключение изменилось. Повторите попытку." }
                         VKLocalRoomArchive.record(context, listOf(replacement), "android-created:${profile.id}")
                         VKCreatedRoomSync.capture(context, savedProfile, listOf(replacement))
-                        effectiveSource = savedProfile.vkHashSource
-                        personalHashes = newPersonalHashes
+                        snapshot = savedProfile
                         val successMessage = "Личная ссылка $slot пересоздана"
                         personalResults = personalResults + (
                             slot to HashCheckResult(replacement, "ok", successMessage)

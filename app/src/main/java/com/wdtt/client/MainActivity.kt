@@ -67,7 +67,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -881,15 +884,45 @@ private fun ProxyNavigationBar(
                 )
             )
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .padding(horizontal = 18.dp, vertical = 4.dp)
+            .padding(vertical = 4.dp)
     ) {
-        val dockWidth = maxWidth
-        val slotWidth = dockWidth / navItems.size.coerceAtLeast(1)
-        Box(modifier = Modifier.fillMaxWidth().height(68.dp)) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val baseStyle = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp, letterSpacing = 0.1.sp, lineHeight = 1.33.em,
+        )
+        val (labelStyle, minimums) = remember(navItems, maxWidth, density, measurer, baseStyle) {
+            // Reserve both weights so selection and swiping never move the tabs.
+            fun widthsFor(style: TextStyle) = navItems.map { item ->
+                val px = listOf(FontWeight.Normal, FontWeight.SemiBold).maxOf { weight ->
+                    measurer.measure(item.label, style.copy(fontWeight = weight), softWrap = false).size.width
+                }
+                maxOf(48.dp, with(density) { px.toDp() } + 8.dp)
+            }
+            var style = baseStyle
+            var widths = widthsFor(style)
+            // Use the entire row before reducing the common label size.
+            while (widths.sumOf { it.value.toDouble() } > maxWidth.value && style.fontSize > 4.sp) {
+                val ratio = maxWidth.value / widths.sumOf { it.value.toDouble() }.toFloat()
+                style = style.copy(fontSize = style.fontSize * ratio.coerceIn(.75f, .98f))
+                widths = widthsFor(style)
+            }
+            style to widths
+        }
+        val spare = (maxWidth - minimums.reduce { a, b -> a + b }).coerceAtLeast(0.dp)
+        val inset = minOf(18.dp, spare / 2)
+        val equal = (maxWidth - inset * 2) / navItems.size
+        val extra = (spare - inset * 2) / navItems.size
+        val widths = if (minimums.all { it <= equal }) List(navItems.size) { equal }
+            else minimums.map { it + extra }
+        val centers = widths.runningFold(0.dp) { x, width -> x + width }
+            .zip(widths) { x, width -> x + width / 2 }
+        val selectedCenter = centers[selectedVisualIndex]
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = inset)) {
             Box(
                 modifier = Modifier
-                    .width((dockWidth - slotWidth).coerceAtLeast(0.dp))
-                    .offset(x = slotWidth / 2, y = 5.dp)
+                    .width(centers.last() - centers.first())
+                    .offset(x = centers.first(), y = 5.dp)
                     .height(.65.dp)
                     .background(
                         Brush.horizontalGradient(
@@ -900,7 +933,7 @@ private fun ProxyNavigationBar(
             Box(
                 modifier = Modifier
                     .width(54.dp)
-                    .offset(x = slotWidth * (selectedVisualIndex + .5f) - 27.dp, y = 4.5.dp)
+                    .offset(x = selectedCenter - 27.dp, y = 4.5.dp)
                     .height(1.5.dp)
                     .background(
                         Brush.horizontalGradient(listOf(Color.Transparent, selectedColor, Color.Transparent)),
@@ -910,52 +943,45 @@ private fun ProxyNavigationBar(
             Box(
                 modifier = Modifier
                     .size(5.dp)
-                    .offset(x = slotWidth * (selectedVisualIndex + .5f) - 2.5.dp, y = 3.dp)
+                    .offset(x = selectedCenter - 2.5.dp, y = 3.dp)
                     .background(Color(0xFFE1F3FF), androidx.compose.foundation.shape.CircleShape)
             )
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
+                    .padding(top = 21.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 21.dp)
-                ) {
-                    navItems.forEachIndexed { index, item ->
-                        val emphasis = (1f - abs(index - dragVisualIndex)).coerceIn(0f, 1f)
-                        val iconColor = lerp(unselectedColor, selectedColor, emphasis)
+                navItems.forEachIndexed { index, item ->
+                    val emphasis = (1f - abs(index - dragVisualIndex)).coerceIn(0f, 1f)
+                    val iconColor = lerp(unselectedColor, selectedColor, emphasis)
 
-                        Column(
+                    Column(
+                        modifier = Modifier
+                            .weight(widths[index].value)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onTabSelected(index) }
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = item.unselectedIcon,
+                            contentDescription = item.label,
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(22.dp))
-                                .clickable { onTabSelected(index) },
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = item.unselectedIcon,
-                                contentDescription = item.label,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .then(if (item.id == 1) Modifier.rotate(-45f) else Modifier),
-                                tint = iconColor
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = item.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    letterSpacing = 0.1.sp
-                                ),
-                                fontWeight = if (emphasis > 0.55f) FontWeight.SemiBold else FontWeight.Normal,
-                                color = iconColor,
-                                maxLines = 1
-                            )
-                        }
+                                .size(24.dp)
+                                .then(if (item.id == 1) Modifier.rotate(-45f) else Modifier),
+                            tint = iconColor
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = item.label,
+                            style = labelStyle,
+                            softWrap = false,
+                            fontWeight = if (emphasis > 0.55f) FontWeight.SemiBold else FontWeight.Normal,
+                            color = iconColor,
+                            maxLines = 1
+                        )
                     }
                 }
             }

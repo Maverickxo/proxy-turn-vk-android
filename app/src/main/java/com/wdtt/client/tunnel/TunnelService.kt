@@ -28,7 +28,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,12 +45,11 @@ class TunnelService : Service() {
     private var updateJob: Job? = null
     private var preparationJob: Job? = null
     private var accessHeartbeatJob: Job? = null
-    private var cardObserverJob: Job? = null
     /** Rebuild only when visible content/state/counters change; chronometer runs in SystemUI. */
     private var lastNotificationKey: String? = null
     /** Changes for every manual/restore session so delayed old actions cannot stop a new one. */
     @Volatile private var notificationSessionToken = 0L
-    @Volatile private var cardRuntime = VpnCardRuntime()
+    @Volatile private var sessionProfileName = ""
     
     // Network Monitoring
     private var connectivityManager: ConnectivityManager? = null
@@ -107,35 +105,14 @@ class TunnelService : Service() {
         acquireWakeLock()
         setupNetworkCallback()
         setupScreenStateReceiver()
-        observeCardAppearance()
-    }
-
-    private fun observeCardAppearance() {
-        val store = SettingsStore(applicationContext)
-        cardObserverJob?.cancel()
-        cardObserverJob = TunnelManager.scope.launch {
-            combine(
-                store.vpnCardAppearance,
-                store.darkMatterColor,
-                store.currentProfileName,
-                store.connectionMode,
-            ) { appearance, darkMatterPalette, profileName, connectionMode ->
-                VpnCardRuntime(appearance, darkMatterPalette, profileName, connectionMode)
-            }.collectLatest { next ->
-                cardRuntime = next
-                lastNotificationKey = null
-                if (TunnelManager.running.value || TunnelManager.isConnecting.value) {
-                    updateNotification(buildTunnelNotificationText())
-                }
-            }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
-            ensureNotificationSession()
-            restoreTunnel()
-            return START_STICKY
+            return onStartCommand(Intent(this, TunnelService::class.java).apply {
+                action = "RESTORE_SESSION"
+                putExtra(TunnelControl.EXTRA_PROFILE_ID, SessionRecovery.read(applicationContext))
+            }, flags, startId)
         }
 
         // A notification action from an earlier foreground session must not
@@ -152,12 +129,16 @@ class TunnelService : Service() {
         }
 
         when (intent.action) {
-            "START", "START_FORCED", "START_SAVED" -> {
-                if (TunnelManager.running.value) return START_STICKY
+            "START", "START_FORCED", "START_SAVED", "RESTORE_SESSION" -> {
+                if (TunnelManager.running.value || TunnelManager.isReconnecting.value) return START_STICKY
+                val restoring = intent.action == "RESTORE_SESSION"
+                if (!restoring) SessionRecovery.clear(applicationContext)
+                if (!TunnelManager.isConnecting.value) TunnelManager.beginConnecting()
+                sessionProfileName = ""
                 ensureNotificationSession()
                 val notification = createNotification(
                     "Запуск...",
-                    phaseOverride = VpnNotificationPhase.PREPARING,
+                    phaseOverride = if (restoring) VpnNotificationPhase.RESTORING else VpnNotificationPhase.PREPARING,
                 )
                 startPersistentForeground(notification)
 
@@ -175,13 +156,16 @@ class TunnelService : Service() {
                         val profilesStore = ProfilesStore(appContext)
                         val manualPeer = intent.getStringExtra("peer")?.takeIf { it.isNotBlank() }
                         val manualPassword = intent.getStringExtra("connection_password")?.takeIf { it.isNotEmpty() }
-                        var activeProfile = store.currentProfileId.first()
-                            .takeIf { it.isNotBlank() }
-                            ?.let { profilesStore.getProfileOnce(it) }
+                        val selectedId = store.currentProfileId.first()
+                        val requestedId = intent.getStringExtra(TunnelControl.EXTRA_PROFILE_ID)
+                        val target = if (restoring) SessionTarget.restore(requestedId, selectedId)
+                            else SessionTarget.start(selectedId, requestedId)
+                        var activeProfile = target.load(profilesStore::getProfileOnce)
                             ?.takeIf { profile ->
                                 (manualPeer == null || PeerAddress.host(manualPeer).equals(PeerAddress.host(profile.peer), true)) &&
                                     (manualPassword == null || manualPassword == profile.password)
                             }
+                        TunnelManager.preparingProfile(activeProfile?.id.orEmpty())
                         activeProfile = activeProfile?.let { profile ->
                             if (profile.vkHashSource.requiresManagedServerStep()) {
                                 ManagedVkPolicyResolver.refresh(appContext, profilesStore, profile)
@@ -190,6 +174,7 @@ class TunnelService : Service() {
                         activeProfile = activeProfile?.let { profile ->
                             ProfileSyncCoordinator.beforeConnect(appContext, profilesStore, profile)
                         }
+                        target.checkSelection(store.currentProfileId.first())
                         val globalHashes = store.globalVkHashes.first()
                         activeProfile?.connectionValidationIssue(
                             globalHashes,
@@ -278,6 +263,8 @@ class TunnelService : Service() {
                         
                         val params = TunnelParams(
                             profileId = owner?.id.orEmpty(),
+                            profileName = owner?.name.orEmpty(),
+                            launchTarget = target,
                             peer = peerWithPort,
                             vkHashes = intent.getStringExtra("vk_hashes")?.takeIf { it.isNotEmpty() }
                                 ?: profileHashes
@@ -314,8 +301,7 @@ class TunnelService : Service() {
                             turnTransport = store.turnTransport.first(),
                             turnHosts = store.turnHosts.first(),
                             detailedLogs = store.detailedLogs.first(),
-                            diagKey = activeProfile?.diagKey?.takeIf { it.isNotBlank() }
-                                ?: store.diagKey.first(),
+                            diagKey = owner?.diagKey ?: if (manualPeer == null) store.diagKey.first() else "",
                             deviceId = serverVK?.deviceId.orEmpty(),
                             serverVkConfigJson = serverVK?.let {
                                 val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turnsFor(it).orEmpty()
@@ -323,6 +309,10 @@ class TunnelService : Service() {
                             }.orEmpty(),
                             diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort)
                         )
+                        target.checkSelection(store.currentProfileId.first())
+                        if (owner != null && !owner.matchesConnectionRequest(profilesStore.getProfileOnce(owner.id))) {
+                            error(PROFILE_CHANGED)
+                        }
                         launch(Dispatchers.Main) {
                             startTunnel(
                                 params,
@@ -369,131 +359,6 @@ class TunnelService : Service() {
         return START_STICKY
     }
 
-    private fun restoreTunnel() {
-        ensureNotificationSession()
-        val notification = createNotification(
-            "Восстановление соединения...",
-            phaseOverride = VpnNotificationPhase.RESTORING,
-        )
-        startPersistentForeground(notification)
-        
-        val appContext = applicationContext
-        preparationJob?.cancel()
-        preparationJob = TunnelManager.scope.launch {
-            try {
-                val store = SettingsStore(appContext)
-                SettingsStore.awaitMigrations(appContext)
-                val profilesStore = ProfilesStore(appContext)
-                var activeProfile = store.currentProfileId.first().takeIf { it.isNotBlank() }
-                    ?.let { profilesStore.getProfileOnce(it) }
-                activeProfile = activeProfile?.let {
-                    if (it.vkHashSource.requiresManagedServerStep()) {
-                        ManagedVkPolicyResolver.refresh(appContext, profilesStore, it)
-                    } else it
-                }
-                activeProfile = activeProfile?.let {
-                    ProfileSyncCoordinator.beforeConnect(appContext, profilesStore, it)
-                }
-                val globalHashes = store.globalVkHashes.first()
-                activeProfile?.connectionValidationIssue(
-                    globalHashes,
-                    managedPolicyAlreadySynced = true,
-                )?.let { throw IllegalStateException(it) }
-                val serverVK = activeProfile?.serverVK?.takeIf {
-                    activeProfile?.vkHashSource == VKHashSource.SERVER &&
-                        it.hashList().isNotEmpty() && it.hashList().size <= it.effectiveRoomPoolLimit() &&
-                            ServerVKClient.managedEndpoint(it.endpoint, activeProfile.peer) != null &&
-                        runCatching { java.util.UUID.fromString(it.deviceId) }.isSuccess
-                }
-                val accessHeartbeat = activeProfile?.let {
-                    AccessHeartbeatConfig.fromProfile(appContext, it)
-                }
-                val basePeer = activeProfile?.peer ?: store.peer.first()
-                val hasManagedProfilePorts = activeProfile?.let {
-                    it.serverWgPort > 0 || it.serverRawPort > 0 || it.serverDirectPort > 0
-                } == true
-                val manualPortsEnabled = hasManagedProfilePorts || store.manualPortsEnabled.first()
-                val connectionModeRestore = SettingsStore.normalizeConnectionMode(store.connectionMode.first())
-                val isRawTunRestore = connectionModeRestore == SettingsStore.CONNECTION_MODE_RAWTUN
-                val serverDtlsPort = when {
-                    hasManagedProfilePorts -> PeerAddress.port(activeProfile!!.peer) ?: 56000
-                    manualPortsEnabled -> store.serverDtlsPort.first()
-                    else -> 56000
-                }
-                val noDtlsEnabled = !isRawTunRestore && store.noDtlsEnabled.first()
-                val serverDirectPort = when {
-                    activeProfile?.serverDirectPort?.let { it > 0 } == true -> activeProfile.serverDirectPort
-                    manualPortsEnabled -> store.serverDirectPort.first()
-                    else -> 56002
-                }
-                val serverRawPort = when {
-                    activeProfile?.serverRawPort?.let { it > 0 } == true -> activeProfile.serverRawPort
-                    manualPortsEnabled -> store.serverRawPort.first()
-                    else -> 56003
-                }
-                val effectiveServerPort = when {
-                    isRawTunRestore -> serverRawPort
-                    noDtlsEnabled -> serverDirectPort
-                    else -> serverDtlsPort
-                }
-                val peerWithPort = if (basePeer.isBlank()) basePeer
-                    else if (isRawTunRestore || noDtlsEnabled) PeerAddress.withPort(basePeer, effectiveServerPort)
-                    else PeerAddress.ensurePort(basePeer, effectiveServerPort)
-                val params = TunnelParams(
-                    profileId = activeProfile?.id.orEmpty(),
-                    peer = peerWithPort,
-                    vkHashes = activeProfile?.effectiveVkHashes(globalHashes) ?: store.vkHashes.first(),
-                    secondaryVkHash = store.secondaryVkHash.first(),
-                    workersPerHash = activeProfile?.workersPerHash ?: store.workersPerHash.first(),
-                    port = activeProfile?.listenPort ?: store.listenPort.first(),
-                    sni = store.sni.first(),
-                    connectionPassword = activeProfile?.password ?: store.connectionPassword.first(),
-                    captchaMode = sanitizeCaptchaMode(store.captchaMode.first()),
-                    captchaSolveMethod = store.captchaSolveMethod.first(),
-                    vkAuthMode = if (VkSelectedCredential.hasStored(this@TunnelService)) {
-                        VKAuthorizationMode.AUTHORIZED.storedValue
-                    } else {
-                        VKAuthorizationMode.AUTOMATIC.storedValue
-                    },
-                    vkSource = activeProfile?.vkHashSource?.storedValue.orEmpty(),
-                    workspaceCallLink = activeProfile?.workspaceCallLink.orEmpty(),
-                    vkAnonPath = SettingsStore.normalizeVkAnonPath(store.vkAnonPath.first()),
-                    goDnsArg = store.resolveGoDnsArg(),
-                    obfsMode = SettingsStore.normalizeObfsMode(store.obfsMode.first()),
-                    connectionMode = SettingsStore.normalizeConnectionMode(store.connectionMode.first()),
-                    socksPort = SettingsStore.normalizeSocksPort(store.socksPort.first()),
-                    socksAuthEnabled = store.socksAuthEnabled.first(),
-                    socksUsername = store.socksUsername.first(),
-                    socksPassword = store.socksPassword.first(),
-                    noDtls = noDtlsEnabled,
-                    turnTransport = store.turnTransport.first(),
-                    turnHosts = store.turnHosts.first(),
-                    detailedLogs = store.detailedLogs.first(),
-                    diagKey = activeProfile?.diagKey?.takeIf { it.isNotBlank() } ?: store.diagKey.first(),
-                    diagPorts = diagPortsArg(basePeer, serverDtlsPort, serverDirectPort, serverRawPort),
-                    deviceId = serverVK?.deviceId.orEmpty(),
-                    serverVkConfigJson = serverVK?.let {
-                        val cached = ManagedVkSnapshotStore.recent(appContext, activeProfile!!.id)?.turnsFor(it).orEmpty()
-                        ServerVKConnection(basePeer, it.endpoint, activeProfile.password, it.deviceId, it.hashList(), cached).coreJson()
-                    }.orEmpty(),
-                )
-                if (params.peer.isNotEmpty() && params.vkHashes.isNotEmpty()) {
-                    launch(Dispatchers.Main) {
-                        startTunnel(params, accessHeartbeat = accessHeartbeat)
-                    }
-                } else {
-                    launch(Dispatchers.Main) { failStartup("В подключении отсутствуют адрес сервера или VK-хеши.") }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val message = e.message?.takeIf { it.isNotBlank() }
-                    ?: "Не удалось восстановить подключение."
-                launch(Dispatchers.Main) { failStartup(message) }
-            }
-        }
-    }
-
     private fun startTunnel(
         params: TunnelParams,
         accessHeartbeat: AccessHeartbeatConfig? = null,
@@ -503,7 +368,6 @@ class TunnelService : Service() {
         // выглядит как «переход на Wi‑Fi» и стоп по опции убивает ручной старт.
         wasOnWifi = isUnderlyingWifiActive() || isUnderlyingWifiPresent()
         ensureNotificationSession()
-        updateNotification("Подключение...", phaseOverride = VpnNotificationPhase.CONNECTING)
         acquireWakeLock()
         acquireWifiLock()
 
@@ -520,6 +384,8 @@ class TunnelService : Service() {
         CaptchaWebViewManager.onTunnelStart(applicationContext)
 
         if (!TunnelManager.start(this, params, isSwitching = false, forceStart = forceStart)) return
+        sessionProfileName = VpnNotificationContent.cleanProfileName(params.profileName)
+        updateNotification("Подключение...", phaseOverride = VpnNotificationPhase.CONNECTING)
         startAccessHeartbeat(accessHeartbeat)
         startStatsUpdater()
     }
@@ -604,9 +470,12 @@ class TunnelService : Service() {
         if (current == null || current == SettingsStore.CONNECTION_MODE_SOCKS) return
         if (current == mode) return
         val appContext = applicationContext
+        val ownerId = TunnelManager.activeProfileId.value
+        val session = notificationSessionToken
         TunnelManager.scope.launch {
             SettingsStore(appContext).saveConnectionMode(mode)
             launch(Dispatchers.Main) {
+                if (session != notificationSessionToken || ownerId != TunnelManager.activeProfileId.value) return@launch
                 val title = if (mode == SettingsStore.CONNECTION_MODE_RAWTUN) "Raw" else "WG"
                 updateJob?.cancel()
                 stopAccessHeartbeat()
@@ -617,7 +486,10 @@ class TunnelService : Service() {
                     "Переключаемся на $title…",
                     phaseOverride = VpnNotificationPhase.CONNECTING,
                 )
-                onStartCommand(Intent(appContext, TunnelService::class.java).apply { action = "START_SAVED" }, 0, 0)
+                onStartCommand(Intent(appContext, TunnelService::class.java).apply {
+                    action = "RESTORE_SESSION"
+                    putExtra(TunnelControl.EXTRA_PROFILE_ID, ownerId)
+                }, 0, 0)
             }
         }
     }
@@ -1152,6 +1024,8 @@ class TunnelService : Service() {
     }
 
     private fun clearNotificationSession() {
+        SessionRecovery.clear(applicationContext)
+        sessionProfileName = ""
         notificationSessionToken = 0L
         lastNotificationKey = null
     }
@@ -1187,7 +1061,7 @@ class TunnelService : Service() {
         val profileName = if (isDeployment) {
             ""
         } else {
-            VpnNotificationContent.cleanProfileName(cardRuntime.profileName)
+            sessionProfileName
         }
         val contentText = when {
             isDeployment -> ""
@@ -1299,7 +1173,7 @@ class TunnelService : Service() {
             connecting = TunnelManager.isConnecting.value,
             reconnecting = TunnelManager.isReconnecting.value,
         )
-        val profile = VpnNotificationContent.cleanProfileName(cardRuntime.profileName)
+        val profile = sessionProfileName
         val live = TunnelManager.liveStats.value
         return listOf(
             text,
@@ -1350,7 +1224,6 @@ class TunnelService : Service() {
     override fun onDestroy() {
         networkRecoveryJob?.cancel()
         wakeRecoveryJob?.cancel()
-        cardObserverJob?.cancel()
         screenStateReceiver?.let { unregisterReceiver(it) }
         networkCallback?.let {
             connectivityManager?.unregisterNetworkCallback(it)

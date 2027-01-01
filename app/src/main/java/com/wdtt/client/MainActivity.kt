@@ -155,6 +155,15 @@ class MainActivity : ComponentActivity() {
         fun changed() = Toast.makeText(this, "Подключение изменилось. Повторите попытку.", Toast.LENGTH_LONG).show()
         preparingProfile = lifecycleScope.launch {
             if (!stillSelected()) return@launch changed()
+            try {
+                ProfileSyncCoordinator.activateSelected(applicationContext, profiles, request)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(this@MainActivity, "Не удалось подготовить профиль. Повторите попытку.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (!stillSelected()) return@launch changed()
             if (request.needsFirstVKLogin(VkSelectedCredential.hasStored(applicationContext))) {
                 try {
                     ProfileSyncCoordinator.withSessionEditing(this@MainActivity, request.id) {
@@ -177,7 +186,7 @@ class MainActivity : ComponentActivity() {
             }
             prepareVpnThen {
                 lifecycleScope.launch {
-                    if (stillSelected()) TunnelControl.startFromSavedSettings(applicationContext) else changed()
+                    if (stillSelected()) TunnelControl.startFromSavedSettings(applicationContext, request.id) else changed()
                 }
             }
         }

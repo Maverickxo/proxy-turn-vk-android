@@ -300,12 +300,18 @@ internal object ProfileSyncCoordinator {
         profile.serverVK.deniedCode.isBlank() && profile.hasUsableVkBootstrap() &&
             (profile.vkHashSource == VKHashSource.SERVER || profile.vkHashSource == VKHashSource.CATALOG)
 
-    suspend fun synchronizeActive(context: Context) {
-        if (editingProfileID != null) return
+    private suspend fun workingProfileId(context: Context): String =
+        TunnelManager.syncOwner(SettingsStore(context).currentProfileId.first())
+
+    suspend fun synchronizeActive(context: Context) = mutex.withLock {
+        if (editingProfileID != null) return@withLock
         val store = ProfilesStore(context)
-        val id = SettingsStore(context).currentProfileId.first().takeIf(String::isNotBlank) ?: return
-        val profile = store.getProfileOnce(id) ?: return
-        synchronize(context, store, profile)
+        val id = workingProfileId(context).takeIf(String::isNotBlank) ?: return@withLock
+        val profile = store.getProfileOnce(id) ?: return@withLock
+        if (id != workingProfileId(context)) return@withLock
+        activateWorkingCopyLocked(context, store, profile)
+        performLocked(context, store, profile, null)
+        Unit
     }
 
     suspend fun synchronize(
@@ -323,6 +329,9 @@ internal object ProfileSyncCoordinator {
         profilesStore: ProfilesStore,
         profile: ConnectionProfile,
     ): ConnectionProfile = try {
+        if (!profile.vkHashSource.requiresManagedServerStep()) {
+            mutex.withLock { activateWorkingCopyLocked(context, profilesStore, profile) }
+        }
         prepareManagedConnection(profile) { synchronize(context, profilesStore, profile) }
     } catch (failure: ServerVKFailure) {
         val denied = ManagedVkPolicyResolver.withDenial(profile, failure)
@@ -348,7 +357,7 @@ internal object ProfileSyncCoordinator {
         profilesStore: ProfilesStore,
         profile: ConnectionProfile,
     ) = mutex.withLock {
-        activateWorkingCopyLocked(context, profilesStore, profile)
+        if (workingProfileId(context) == profile.id) activateWorkingCopyLocked(context, profilesStore, profile)
     }
 
     suspend fun prepareEnrollment(
@@ -362,7 +371,7 @@ internal object ProfileSyncCoordinator {
             if (remote.syncRevision != 0L || remote.syncPayload.isNotBlank()) {
                 throw ProfileSyncFailure(ProfileSyncFailureReason.KEY_REQUIRED)
             }
-            val currentID = SettingsStore(context).currentProfileId.first()
+            val currentID = workingProfileId(context)
             val currentOwner = ProfileSyncVault.sessionOwner(context)
             val targetOwner = ProfileSyncVault.account(profile)
             val safeBundle = if (currentID == profile.id && (currentOwner == null || currentOwner == targetOwner)) {
@@ -452,7 +461,7 @@ internal object ProfileSyncCoordinator {
         val profilesStore = ProfilesStore(context)
         profilesStore.getProfileOnce(profileID)?.let { captureWorkingCopyLocked(context, it) }
         if (editingProfileID == profileID) editingProfileID = null
-        val activeID = SettingsStore(context).currentProfileId.first()
+        val activeID = workingProfileId(context)
         profilesStore.getProfileOnce(activeID)?.let { activateWorkingCopyLocked(context, profilesStore, it) }
     }
 
@@ -461,7 +470,7 @@ internal object ProfileSyncCoordinator {
         appScope.launch {
             mutex.withLock {
                 val store = ProfilesStore(context)
-                val id = profileID ?: SettingsStore(context).currentProfileId.first()
+                val id = profileID ?: workingProfileId(context)
                 store.getProfileOnce(id)?.let { captureWorkingCopyLocked(context, it) }
             }
         }
@@ -623,7 +632,7 @@ internal object ProfileSyncCoordinator {
         if (updated != profile && !profilesStore.saveIfUnchanged(profile, updated)) {
             error("Профиль изменился во время синхронизации. Повторите попытку.")
         }
-        val activeID = SettingsStore(context).currentProfileId.first()
+        val activeID = workingProfileId(context)
         if (activeID == profile.id && editingProfileID == null) {
             applyingSession = true
             try {

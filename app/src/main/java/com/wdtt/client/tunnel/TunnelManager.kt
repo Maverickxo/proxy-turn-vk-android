@@ -149,6 +149,15 @@ object TunnelManager {
     private val _activeProfileId = MutableStateFlow("")
     /** Profile captured when the current tunnel start began; selection may change later. */
     val activeProfileId = _activeProfileId.asStateFlow()
+
+    internal fun preparingProfile(id: String) {
+        if (!running.value && !isReconnecting.value) _activeProfileId.value = id
+    }
+
+    internal fun syncOwner(selectedId: String): String = SessionTarget.syncOwner(
+        selectedId, activeProfileId.value,
+        running.value || isConnecting.value || isReconnecting.value || transportRestartInProgress,
+    )
     private var lastSavedTrafficMb = 0.0
     private var lastSessionTrafficMb = 0.0
 
@@ -228,6 +237,7 @@ object TunnelManager {
         activeVkSource.value = currentParams?.vkSource.orEmpty()
         markRunning(true)
         sessionEverReady = true
+        lastContext?.get()?.let { SessionRecovery.remember(it, activeProfileId.value) }
         restartAttempts = 0
     }
     
@@ -279,6 +289,7 @@ object TunnelManager {
     fun failStartup(message: String) {
         val safeMessage = message.trim().ifEmpty { "Не удалось подготовить подключение." }
         lastFatalError.value = safeMessage
+        _activeProfileId.value = ""
         stats.value = safeMessage
         activeVkSource.value = ""
         isConnecting.value = false
@@ -845,6 +856,15 @@ object TunnelManager {
                     env.remove("SHADOW_SERVER_VK_CONFIG")
                 }
 
+                // After a live session is established, transport restarts reuse its params.
+                if (!isSwitching && params.launchTarget != null) {
+                    val selected = SettingsStore(appContext).currentProfileId.first()
+                    if (!params.launchTarget.acceptsSelection(selected)) {
+                        abortStart(PROFILE_CHANGED)
+                        return@launch
+                    }
+                }
+                if (!isActive || generation != activeGeneration) return@launch
                 process = pb.start()
                 processGeneration = generation
                 sendTelemetryPolicy()
@@ -2838,6 +2858,8 @@ data class TunnelParams(
     val serverVkConfigJson: String = "",
     /** Profile that supplied these credentials, independent of later UI selections. */
     val profileId: String = "",
+    val profileName: String = "",
+    val launchTarget: SessionTarget? = null,
 ) {
     internal val isWorkspace: Boolean get() = VKHashSource.fromStored(vkSource) == VKHashSource.WORKSPACE
 

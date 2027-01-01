@@ -235,7 +235,7 @@ internal data class VKEnrollmentBundle(
         requireFreshSession: Boolean = true,
     ): VKEnrollmentBundle {
         val hashPattern = Regex("^[A-Za-z0-9_-]{8,512}$")
-        if (version != (if (apiSession == null) 1 else 2) || personalHashes.size > 4 || personalHashes.distinct().size != personalHashes.size ||
+        if (version != (if (apiSession == null) 1 else 2) || personalHashes.size > VkRoomPool.MAX || personalHashes.distinct().size != personalHashes.size ||
             personalHashes.any { !hashPattern.matches(it) }
         ) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
         apiSession?.let { api ->
@@ -283,12 +283,15 @@ internal data class VKEnrollmentBundle(
     }
 
     companion object {
+        internal fun activePersonalHashes(profile: ConnectionProfile): List<String> {
+            if (profile.vkHashSource != VKHashSource.PERSONAL) return emptyList()
+            val hashes = VkRoomPool.parse(profile.personalRoomHashes)
+            if (!VkRoomPool.isValid(hashes)) throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.VK_TRANSFER)
+            return hashes
+        }
+
         fun current(context: Context, profile: ConnectionProfile): VKEnrollmentBundle {
-            val hashes = profile.personalVkHashes.ifBlank {
-                profile.vkHashes.takeIf { profile.vkHashSource == VKHashSource.PERSONAL }.orEmpty()
-            }.split(Regex("[,\\s]+"))
-                .map(String::trim).filter(String::isNotBlank).distinct()
-                .filter { it.matches(Regex("^[A-Za-z0-9_-]{8,512}$")) }.take(4)
+            val hashes = activePersonalHashes(profile)
             VkApiSessionStore(context).load()?.let { api ->
                 return VKEnrollmentBundle(
                     version = 2,
@@ -589,10 +592,8 @@ internal object DeviceEnrollmentClient {
             VKHashSource.WORKSPACE -> emptyList()
             else -> emptyList()
         }
-        // The enrollment QR/bundle payload remains legacy-limited to four
-        // personal/provided rooms. A broker that explicitly advertises the
-        // room-pool capability may return up to ten catalog/assigned rooms.
-        // Never infer the larger contract from a legacy reply.
+        // Personal rooms use the encrypted bundle limit. Provided links retain
+        // their QR limit. Only broker-assigned pools use the advertised limit.
         val poolLimit = VkRoomPool.effectiveLimit(reply.roomPoolLimit ?: 0)
         if (source == VKHashSource.CATALOG && hashes.size !in 1..poolLimit) {
             throw DeviceEnrollmentFailure(DeviceEnrollmentFailure.Reason.INVALID_REPLY)

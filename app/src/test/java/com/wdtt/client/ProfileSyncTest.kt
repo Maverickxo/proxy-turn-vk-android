@@ -11,6 +11,71 @@ class ProfileSyncTest {
     private val syncID = "22222222-2222-4222-8222-222222222222"
 
     @Test
+    fun workspaceKeepsPreparedRoomsPrivateEvenWithEmptyOrChangedRemotePool() {
+        val link = "https://calls.myteam.mail.ru/join/test"
+        val guest = ConnectionProfile("test", "guest", "vpn.invalid:443", "", 9, 9000, "fixture",
+            vkHashSource = VKHashSource.WORKSPACE, workspaceCallLink = link)
+            .withPreparedPersonalRooms("prepared_personal_room")
+        for (incoming in listOf(emptyList(), listOf("other_personal_room"))) {
+            assertEquals(guest, ProfileSyncCoordinator.applyingPersonalRooms(guest, incoming))
+        }
+        assertTrue(VKEnrollmentBundle.activePersonalHashes(guest).isEmpty())
+        val active = requireNotNull(guest.selectPreparedPersonalVK(true))
+        assertEquals(listOf("prepared_personal_room"), VKEnrollmentBundle.activePersonalHashes(active))
+        val remote = ProfileSyncCoordinator.applyingPersonalRooms(active, listOf("other_personal_room"))
+        assertEquals("other_personal_room", remote.personalVkHashes)
+        assertEquals(remote.personalVkHashes, remote.vkHashes)
+        assertEquals(link, remote.workspaceCallLink)
+    }
+
+    @Test
+    fun resumeAsksEvenIfAnotherDeviceAlreadyAdvancedTheBaseline() {
+        val local = emptyBundle(listOf("prepared_room_a"))
+        val remote = emptyBundle(listOf("shared_room_b"))
+        for (base in listOf(local, remote, emptyBundle())) {
+            val error = runCatching {
+                ProfileSyncCodec.merge(base, local, remote, resumingPersonalRooms = true)
+            }.exceptionOrNull()
+            assertEquals(ProfileSyncFailureReason.CONFLICT, (error as? ProfileSyncFailure)?.reason)
+            assertEquals(local, ProfileSyncCodec.merge(base, local, remote, true, true))
+            assertEquals(remote, ProfileSyncCodec.merge(base, local, remote, false, true))
+        }
+        assertEquals(local, ProfileSyncCodec.merge(remote, local, emptyBundle(), resumingPersonalRooms = true))
+        assertEquals(remote, ProfileSyncCodec.merge(local, emptyBundle(), remote, resumingPersonalRooms = true))
+        assertEquals(local, ProfileSyncCodec.merge(remote, local, local, resumingPersonalRooms = true))
+        assertEquals(remote, ProfileSyncCodec.merge(local, local, remote))
+    }
+
+    @Test
+    fun staleRoomDecisionsAreDiscardedAndKeepingRoomsDoesNotUndoLogout() {
+        val base = typedBundle()
+        val local = base.replacingHashes(listOf("synthetic_local"))
+        val remote = emptyBundle(listOf("synthetic_remote"))
+        val record = ProfileSyncRecord(syncID, "fixture", 2, base,
+            conflictLocal = local, conflictRemote = remote, personalRoomsPaused = true)
+        assertNull(record.reviewedChoice(base, remote, true))
+        assertNull(record.reviewedChoice(local, emptyBundle(), false))
+        val selected = ProfileSyncCodec.merge(base, local, remote,
+            record.reviewedChoice(local, remote, true), resumingPersonalRooms = true)
+        assertEquals(local.personalHashes, selected.personalHashes)
+        assertNull(selected.apiSession)
+        assertNull(selected.cookie)
+    }
+
+    @Test
+    fun syncPreservesAllTenRoomsButRejectsEleven() {
+        val rooms = (1..10).map { "synthetic_room_$it" }
+        val active = ConnectionProfile("test", "guest", "vpn.invalid:443", "", 9, 9000, "fixture",
+            vkHashSource = VKHashSource.PERSONAL, personalVkHashes = rooms.joinToString(","))
+        assertEquals(rooms, VKEnrollmentBundle.activePersonalHashes(active))
+        val bundle = emptyBundle(rooms)
+        val key = ByteArray(32) { 7 }
+        val cipher = ProfileSyncCodec.seal(bundle, key, invitation, syncID, 2)
+        assertEquals(bundle, ProfileSyncCodec.open(cipher, key, invitation, syncID, 2))
+        assertEnrollmentFailure { emptyBundle(rooms + "synthetic_room_11").validated() }
+    }
+
+    @Test
     fun androidCodecMatchesCryptoKitDeterministicVector() {
         val bundle = emptyBundle(hashes = listOf("synthetic_room_a"))
         val payload = ProfileSyncCodec.seal(

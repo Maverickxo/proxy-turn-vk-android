@@ -100,6 +100,7 @@ internal object ProfileSyncCodec {
         local: VKEnrollmentBundle,
         remote: VKEnrollmentBundle,
         chooseLocalOnConflict: Boolean? = null,
+        resumingPersonalRooms: Boolean = false,
     ): VKEnrollmentBundle {
         fun <T> choose(b: T, l: T, r: T): T = when {
             l == b -> r
@@ -108,7 +109,16 @@ internal object ProfileSyncCodec {
             chooseLocalOnConflict == false -> r
             else -> throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
         }
-        val hashes = choose(base.personalHashes, local.personalHashes, remote.personalHashes)
+        // While paused, the shared baseline can advance independently of the
+        // locally prepared pool. It is not a common ancestor on first resume.
+        val hashes = when {
+            !resumingPersonalRooms -> choose(base.personalHashes, local.personalHashes, remote.personalHashes)
+            local.personalHashes.isEmpty() -> remote.personalHashes
+            remote.personalHashes.isEmpty() || local.personalHashes == remote.personalHashes -> local.personalHashes
+            chooseLocalOnConflict == true -> local.personalHashes
+            chooseLocalOnConflict == false -> remote.personalHashes
+            else -> throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
+        }
         return choose(base.sessionOnly(), local.sessionOnly(), remote.sessionOnly()).replacingHashes(hashes)
     }
 
@@ -196,7 +206,11 @@ internal data class ProfileSyncRecord(
     val conflictRemote: VKEnrollmentBundle? = null,
     val syncSchema: Int? = null,
     val brokerSupportsV2: Boolean? = null,
-)
+    val personalRoomsPaused: Boolean = false,
+) {
+    fun reviewedChoice(local: VKEnrollmentBundle, remote: VKEnrollmentBundle, choice: Boolean?): Boolean? =
+        choice?.takeIf { conflictLocal == local && conflictRemote == remote }
+}
 
 internal object ProfileSyncVault {
     private const val PREFS = "profile_sync_secure_v1"
@@ -231,6 +245,7 @@ internal object ProfileSyncVault {
                 revision = revision,
                 baseline = bundle("baseline") ?: throw ProfileSyncFailure(ProfileSyncFailureReason.STORAGE),
                 pendingSession = bundle("pendingSession"),
+                personalRoomsPaused = value.optBoolean("personalRoomsPaused", false),
                 conflictLocal = bundle("conflictLocal"),
                 conflictRemote = bundle("conflictRemote"),
                 syncSchema = storedSchema,
@@ -252,6 +267,7 @@ internal object ProfileSyncVault {
             put("syncID", record.syncID)
             put("key", record.key)
             put("revision", record.revision)
+            put("personalRoomsPaused", record.personalRoomsPaused)
             put("baseline", JSONObject(record.baseline.withoutSyncFields().toJson(false).toString(Charsets.UTF_8)))
             record.pendingSession?.let { put("pendingSession", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
             record.conflictLocal?.let { put("conflictLocal", JSONObject(it.withoutSyncFields().toJson(false).toString(Charsets.UTF_8))) }
@@ -284,7 +300,12 @@ internal object ProfileSyncVault {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
 
-internal data class ProfileSyncConflict(val profileID: String, val profileName: String)
+internal data class ProfileSyncConflict(
+    val profileID: String,
+    val profileName: String,
+    val localRoomCount: Int?,
+    val remoteRoomCount: Int?,
+)
 
 internal object ProfileSyncCoordinator {
     private val mutex = Mutex()
@@ -476,6 +497,15 @@ internal object ProfileSyncCoordinator {
         }
     }
 
+    // Also cover a switch made entirely offline, before any WorkSpace sync.
+    suspend fun markPersonalRoomSelection(context: Context, profile: ConnectionProfile) = mutex.withLock {
+        val record = ProfileSyncVault.load(context, profile) ?: return@withLock
+        ProfileSyncVault.save(context, profile, record.copy(
+            personalRoomsPaused = true, conflictLocal = null, conflictRemote = null,
+        ))
+        mutableConflicts.value = mutableConflicts.value - profile.id
+    }
+
     fun resolveConflict(context: Context, profileID: String, useLocal: Boolean) {
         appScope.launch {
             runCatching {
@@ -501,8 +531,12 @@ internal object ProfileSyncCoordinator {
         val key = decodeBase64Url(record.key)
         if (key.size != 32 || profile.invitationId.isBlank()) throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
         val now = System.currentTimeMillis() / 1_000L
-        var local = localSnapshot(context, profile, record, now)
-        record = record.copy(pendingSession = local.sessionOnly())
+        val local = localSnapshot(context, profile, record, now)
+        val personalActive = ownsPersonalHashes(profile)
+        record = record.copy(
+            pendingSession = local.sessionOnly(),
+            personalRoomsPaused = record.personalRoomsPaused || !personalActive,
+        )
         ProfileSyncVault.save(context, profile, record)
 
         repeat(3) { attempt ->
@@ -529,9 +563,18 @@ internal object ProfileSyncCoordinator {
                     now,
                 )
             }
+            val latest = profilesStore.getProfileOnce(profile.id) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            val latestLocal = localSnapshot(context, latest, record, now)
+            if (latest.copy(trafficMb = profile.trafficMb) != profile || latestLocal != local) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
+            }
+
             val base = record.baseline.syncNormalized(now)
             val merged = try {
-                ProfileSyncCodec.merge(base, local, remote, resolutionUseLocal)
+                ProfileSyncCodec.merge(
+                    base, local, remote, record.reviewedChoice(local, remote, resolutionUseLocal),
+                    resumingPersonalRooms = personalActive && record.personalRoomsPaused,
+                )
             } catch (failure: ProfileSyncFailure) {
                 if (failure.reason == ProfileSyncFailureReason.CONFLICT) {
                     ProfileSyncVault.save(
@@ -539,15 +582,16 @@ internal object ProfileSyncCoordinator {
                         profile,
                         record.copy(conflictLocal = local, conflictRemote = remote),
                     )
-                    mutableConflicts.value = mutableConflicts.value +
-                        (profile.id to ProfileSyncConflict(profile.id, profile.name))
+                    val roomsOnly = personalActive && local.personalHashes != remote.personalHashes &&
+                        (local.sessionOnly() == base.sessionOnly() || remote.sessionOnly() == base.sessionOnly() ||
+                            local.sessionOnly() == remote.sessionOnly())
+                    mutableConflicts.value = mutableConflicts.value + (profile.id to ProfileSyncConflict(
+                        profile.id, profile.name, local.personalHashes.size.takeIf { roomsOnly },
+                        remote.personalHashes.size.takeIf { roomsOnly },
+                    ))
                 }
                 throw failure
             }
-
-            val latest = profilesStore.getProfileOnce(profile.id) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
-            val latestLocal = localSnapshot(context, latest, record, now)
-            if (latestLocal != local) throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
 
             var committedRevision = revision
             if (revision == 0L || merged != remote) {
@@ -583,10 +627,16 @@ internal object ProfileSyncCoordinator {
                 }
             }
 
-            profile = applyMerged(context, profilesStore, latest, merged)
+            val current = profilesStore.getProfileOnce(profile.id) ?: throw ProfileSyncFailure(ProfileSyncFailureReason.INVALID)
+            if (current.copy(trafficMb = latest.trafficMb) != latest ||
+                localSnapshot(context, current, record, now) != local) {
+                throw ProfileSyncFailure(ProfileSyncFailureReason.CONFLICT)
+            }
+            profile = applyMerged(context, profilesStore, current, merged)
             record = record.copy(
                 revision = committedRevision,
                 baseline = merged,
+                personalRoomsPaused = !personalActive,
                 pendingSession = null,
                 conflictLocal = null,
                 conflictRemote = null,
@@ -623,12 +673,7 @@ internal object ProfileSyncCoordinator {
         profile: ConnectionProfile,
         merged: VKEnrollmentBundle,
     ): ConnectionProfile {
-        val hashText = merged.personalHashes.joinToString(",")
-        val personalActive = profile.vkHashSource == VKHashSource.PERSONAL
-        val updated = profile.copy(
-            personalVkHashes = hashText,
-            vkHashes = if (personalActive) hashText else profile.vkHashes,
-        )
+        val updated = applyingPersonalRooms(profile, merged.personalHashes)
         if (updated != profile && !profilesStore.saveIfUnchanged(profile, updated)) {
             error("Профиль изменился во время синхронизации. Повторите попытку.")
         }
@@ -793,6 +838,12 @@ internal object ProfileSyncCoordinator {
     }
 
     /** A live managed policy overrides legacy/local flags left on the profile. */
+    internal fun applyingPersonalRooms(profile: ConnectionProfile, hashes: List<String>): ConnectionProfile {
+        if (!ownsPersonalHashes(profile)) return profile
+        val hashText = hashes.joinToString(",")
+        return profile.copy(personalVkHashes = hashText, vkHashes = hashText)
+    }
+
     private fun ownsPersonalHashes(profile: ConnectionProfile): Boolean {
         return profile.vkHashSource == VKHashSource.PERSONAL
     }

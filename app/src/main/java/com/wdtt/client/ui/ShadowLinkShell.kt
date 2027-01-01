@@ -1701,6 +1701,7 @@ private fun ShadowPersonalVkScreen(
                             ProfileSyncCoordinator.withSessionEditing(context, expected.id) {
                                 val updated = expected.selectPreparedPersonalVK(VkAuthWebViewManager.hasVkAuthorization())
                                     ?: error("Проверьте вход в VK и личные ссылки. Источник не изменён.")
+                                ProfileSyncCoordinator.markPersonalRoomSelection(context, expected)
                                 check(profilesStore.saveIfUnchanged(expected, updated)) {
                                     "Подключение изменилось. Откройте его заново."
                                 }

@@ -408,21 +408,24 @@ private fun ProfileSyncConflictDialog() {
     val context = LocalContext.current
     val conflicts by ProfileSyncCoordinator.conflicts.collectAsStateWithLifecycle()
     val conflict = conflicts.values.firstOrNull() ?: return
+    val roomsOnly = conflict.localRoomCount != null
     AlertDialog(
         onDismissRequest = {},
-        title = { Text("Изменения на двух устройствах") },
+        title = { Text(if (roomsOnly) "Выберите личные хеши" else "Изменения на двух устройствах") },
         text = {
-            Text("Профиль «${conflict.profileName}» изменён на двух устройствах. Выберите данные, которые нужно сохранить для связанных устройств.")
+            if (roomsOnly) {
+                Text("«${conflict.profileName}». На этом устройстве хешей — ${conflict.localRoomCount}, на связанном — ${conflict.remoteRoomCount}. Выбранный набор станет общим. Звонок WorkSpace сохранится.")
+            } else Text("Профиль «${conflict.profileName}» изменён на двух устройствах. Выберите данные, которые нужно сохранить для связанных устройств.")
         },
         confirmButton = {
             TextButton(onClick = {
                 ProfileSyncCoordinator.resolveConflict(context, conflict.profileID, useLocal = true)
-            }) { Text("Использовать данные этого устройства") }
+            }) { Text(if (roomsOnly) "Хеши этого устройства" else "Использовать данные этого устройства") }
         },
         dismissButton = {
             TextButton(onClick = {
                 ProfileSyncCoordinator.resolveConflict(context, conflict.profileID, useLocal = false)
-            }) { Text("Получить с другого устройства") }
+            }) { Text(if (roomsOnly) "Хеши другого устройства" else "Получить с другого устройства") }
         },
     )
 }

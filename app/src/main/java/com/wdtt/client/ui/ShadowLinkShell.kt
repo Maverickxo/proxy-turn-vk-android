@@ -757,7 +757,8 @@ private fun ShadowLinkConnectionDetail(
     val diagnosticState = com.wdtt.client.ProfileDiagnostics.states[profile.id]
     val checking = diagnosticState?.let { it.running || it.requested } == true
     val diagnosticRtt = diagnosticState?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
-    val diagnosticFailed = diagnosticState?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR
+    val diagnosticVerdict = diagnosticState?.verdict
+    val workspaceCheck = profile.vkHashSource == VKHashSource.WORKSPACE
 
     fun checkProfile() {
         if (checking || running || connecting) return
@@ -843,10 +844,10 @@ private fun ShadowLinkConnectionDetail(
                     color = if (active) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                when {
+                if (!workspaceCheck) when {
                     checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                     diagnosticRtt != null -> Text("Установление соединения: $diagnosticRtt мс", color = latencyColor(diagnosticRtt), style = MaterialTheme.typography.bodySmall)
-                    diagnosticFailed -> Text(diagnosticState?.verdict?.title ?: "Не удалось проверить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    diagnosticVerdict != null -> Text(diagnosticVerdict.title, color = diagnosticStatusColor(diagnosticVerdict.severity), style = MaterialTheme.typography.bodySmall)
                 }
             }
 
@@ -879,12 +880,16 @@ private fun ShadowLinkConnectionDetail(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SLMenuRow(
-                    "Проверить доступность",
+                    if (checking) "Проверяем доступность…" else "Проверить доступность",
                     when {
                         profile.vkHashSource == VKHashSource.SERVER -> "Используйте проверку в разделе VK сервера"
                         checking -> "Проверяется TURN и рукопожатие…"
+                        workspaceCheck && diagnosticVerdict != null -> {
+                            val time = android.text.format.DateFormat.format("HH:mm:ss", diagnosticState.finishedAtMs)
+                            "$time · ${diagnosticVerdict.title}"
+                        }
                         diagnosticRtt != null -> "Установление соединения: $diagnosticRtt мс"
-                        diagnosticFailed -> diagnosticState?.verdict?.title ?: "Последняя проверка неуспешна"
+                        diagnosticVerdict != null -> diagnosticVerdict.title
                         running || connecting -> "Доступно после остановки VPN"
                         else -> "Не меняет выбор и не запускает VPN"
                     },
@@ -892,6 +897,9 @@ private fun ShadowLinkConnectionDetail(
                     showChevron = profile.vkHashSource == VKHashSource.SERVER,
                     onClick = if (checking || running || connecting) null else if (profile.vkHashSource == VKHashSource.SERVER) ({ configureServerVk = true }) else ::checkProfile,
                 )
+                if (workspaceCheck && !checking && diagnosticVerdict != null && diagnosticVerdict.text.isNotBlank()) {
+                    Text(diagnosticVerdict.text, color = diagnosticStatusColor(diagnosticVerdict.severity), style = MaterialTheme.typography.bodySmall)
+                }
             }
 
             SLSectionTitle("Источник доступа", modifier = Modifier.padding(start = 0.dp))
@@ -1211,12 +1219,13 @@ private fun ShadowTechnicalProfileScreen(
     var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
     var message by remember { androidx.compose.runtime.mutableStateOf("") }
 
+    val workspace = profile.vkHashSource == VKHashSource.WORKSPACE
     val parsedWorkers = workers.toIntOrNull()
     val parsedListenPort = listenPort.toIntOrNull()
     val valid = peer.trim().isNotEmpty() && password.isNotEmpty() &&
-        parsedWorkers != null && parsedWorkers in 1..SettingsStore.MAX_TOTAL_WORKERS &&
+        (workspace || (parsedWorkers != null && parsedWorkers in 1..SettingsStore.MAX_TOTAL_WORKERS)) &&
         parsedListenPort != null && parsedListenPort in 1..65535 &&
-        (useGlobalHashes || hashes.trim().isNotEmpty())
+        (workspace || useGlobalHashes || hashes.trim().isNotEmpty())
 
     ShadowLinkDetailFrame("Технические параметры", onBack) {
         Column(
@@ -1242,24 +1251,28 @@ private fun ShadowTechnicalProfileScreen(
                 )
             }
 
-            SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
-            SLCard {
-                SLMenuRow(
-                    if (useGlobalHashes) "Используется общий список" else "Используется список подключения",
-                    if (useGlobalHashes) "Настраивается в расширенном режиме" else "До четырёх ссылок или хешей",
-                    Icons.Outlined.VpnKey,
-                    showChevron = false,
-                ) { useGlobalHashes = !useGlobalHashes }
-                if (!useGlobalHashes) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ShadowLabeledFormField("VK-хеши через запятую", hashes, { hashes = it }, singleLine = false)
+            if (!workspace) {
+                SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
+                SLCard {
+                    SLMenuRow(
+                        if (useGlobalHashes) "Используется общий список" else "Используется список подключения",
+                        if (useGlobalHashes) "Настраивается в расширенном режиме" else "До четырёх ссылок или хешей",
+                        Icons.Outlined.VpnKey,
+                        showChevron = false,
+                    ) { useGlobalHashes = !useGlobalHashes }
+                    if (!useGlobalHashes) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        ShadowLabeledFormField("VK-хеши через запятую", hashes, { hashes = it }, singleLine = false)
+                    }
                 }
             }
 
             SLSectionTitle("Локальный туннель", modifier = Modifier.padding(start = 0.dp))
             SLCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
-                ShadowLabeledFormField("Потоков на хеш", workers, { workers = it.filter(Char::isDigit) })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (!workspace) {
+                    ShadowLabeledFormField("Потоков на хеш", workers, { workers = it.filter(Char::isDigit) })
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
                 ShadowLabeledFormField("Локальный порт", listenPort, { listenPort = it.filter(Char::isDigit) })
             }
 
@@ -1287,7 +1300,7 @@ private fun ShadowTechnicalProfileScreen(
                             .map(String::trim).filter(String::isNotEmpty).joinToString(",")
                         val updated = profile.copy(
                             peer = peer.trim(),
-                            vkHashes = normalizedHashes,
+                            vkHashes = if (workspace) profile.vkHashes else normalizedHashes,
                             workersPerHash = parsedWorkers ?: profile.workersPerHash,
                             listenPort = parsedListenPort ?: profile.listenPort,
                             password = password,

@@ -20,6 +20,9 @@ object PingHelper {
      * Returns the latency in milliseconds, or -1 if it fails or times out.
      */
     suspend fun measurePing(context: android.content.Context, profile: ConnectionProfile): Long = withContext(Dispatchers.IO) {
+        if (profile.vkHashSource == VKHashSource.WORKSPACE) {
+            return@withContext ProfileDiagnostics.run(context, profile, "")
+        }
         android.util.Log.d("PingHelper", "=== Starting ping for profile: ${profile.id} peer=${profile.peer} ===")
         var process: Process? = null
         try {

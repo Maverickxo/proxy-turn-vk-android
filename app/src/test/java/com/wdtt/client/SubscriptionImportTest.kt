@@ -99,6 +99,8 @@ class SubscriptionImportTest {
         )!!.profiles.single()
         assertEquals(VKHashSource.WORKSPACE, profile.vkHashSource)
         assertEquals("https://calls.myteam.mail.ru/join/workspace-room", profile.workspaceCallLink)
+        assertEquals(false, profile.useGlobalHashes)
+        assertNull(profile.connectionValidationIssue(""))
         assertEquals("", profile.vkHashes)
     }
 

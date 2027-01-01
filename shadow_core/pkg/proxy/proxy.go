@@ -295,6 +295,7 @@ type Proxy struct {
 	// (bridge → Swift) by closing wrapAProvCh. wrapAProvCh is nil unless
 	// UseWrapA.
 	wrapAKey      []byte
+	handshakeOnly bool // one-shot WorkSpace check: stop before GETCONF
 	wrapAProvOnce sync.Once
 	wrapAProv     atomic.Pointer[WrapAProvision]
 	wrapAProvCh   chan struct{}
@@ -3316,6 +3317,11 @@ func (p *Proxy) runWrapASession(sessCtx context.Context, linkID string, readyCh 
 	}
 	defer dtlsConn.Close()
 	context.AfterFunc(connCtx, func() { dtlsConn.Close() })
+
+	if p.handshakeOnly {
+		p.dtlsHSns.Store(int64(time.Since(dtlsStart)))
+		return nil
+	}
 
 	// GETCONF — MANDATORY first message on every conn (the server sniffs the
 	// first datagram). Idempotent per deviceID; the first to finish provisions

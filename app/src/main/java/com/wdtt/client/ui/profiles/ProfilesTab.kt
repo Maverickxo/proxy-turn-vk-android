@@ -53,6 +53,7 @@ import com.wdtt.client.DeviceEnrollmentLink
 import com.wdtt.client.ServerVKClient
 import com.wdtt.client.ServerVKSettings
 import com.wdtt.client.VKHashSource
+import com.wdtt.client.WorkspaceCallLink
 import com.wdtt.client.effectiveVkHashes
 import com.wdtt.client.ProfilesStore
 import android.widget.Toast
@@ -527,6 +528,8 @@ fun ProfilesTab(
         editorVisible = true
     }
 
+    val editingWorkspace = profiles.firstOrNull { it.id == editingProfileId }?.vkHashSource == VKHashSource.WORKSPACE
+
     fun saveEditor() {
         if (!editorVisible) return
         editorVisible = false
@@ -538,7 +541,7 @@ fun ProfilesTab(
         val port = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9000
         val password = passwordInput
         
-        if (name.isBlank() || peer.isBlank() || (!useGlobalHashesInput && hashes.isBlank()) || password.isBlank()) {
+        if (name.isBlank() || peer.isBlank() || (!editingWorkspace && !useGlobalHashesInput && hashes.isBlank()) || password.isBlank()) {
             editorVisible = true // Revert if validation fails
             return
         }
@@ -550,28 +553,24 @@ fun ProfilesTab(
                 val p = profilesStore.createProfile(name, peer, hashes, workers, port, password, "")
                 profilesStore.saveProfile(p.copy(useGlobalHashes = useGlobal))
             } else {
-                val existingProfile = profiles.firstOrNull { it.id == currentEditId }
-                val existingTraffic = existingProfile?.trafficMb ?: 0.0
-                val existingGroupId = existingProfile?.groupId ?: ""
-                profilesStore.saveProfile(
-                    ConnectionProfile(
-                        id = currentEditId,
-                        name = name,
-                        peer = peer,
-                        vkHashes = hashes,
-                        workersPerHash = workers,
-                        listenPort = port,
-                        password = password,
-                        trafficMb = existingTraffic,
-                        groupId = existingGroupId,
-                        useGlobalHashes = useGlobal,
-                        // Ключ диагностики привязан к серверу: сменили сервер —
-                        // старый ключ больше не подходит.
-                        diagKey = existingProfile?.diagKey?.takeIf {
-                            PeerAddress.host(existingProfile.peer).equals(PeerAddress.host(peer), ignoreCase = true)
-                        } ?: ""
+                val existingProfile = profiles.firstOrNull { it.id == currentEditId } ?: return@launch
+                val diagKey = existingProfile.diagKey.takeIf {
+                    PeerAddress.host(existingProfile.peer).equals(PeerAddress.host(peer), ignoreCase = true)
+                }.orEmpty()
+                val updated = if (existingProfile.vkHashSource == VKHashSource.WORKSPACE) {
+                    existingProfile.copy(
+                        name = name, peer = peer, listenPort = port, password = password,
+                        diagKey = diagKey, useGlobalHashes = false,
                     )
-                )
+                } else {
+                    ConnectionProfile(
+                        id = currentEditId, name = name, peer = peer, vkHashes = hashes,
+                        workersPerHash = workers, listenPort = port, password = password,
+                        trafficMb = existingProfile.trafficMb, groupId = existingProfile.groupId,
+                        useGlobalHashes = useGlobal, diagKey = diagKey,
+                    )
+                }
+                profilesStore.saveProfile(updated)
             }
             onCreateFlowFinished()
         }
@@ -605,33 +604,37 @@ fun ProfilesTab(
                                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                             )
                         }
-                        SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
-                        SLCard {
-                            SLMenuRow(
-                                if (useGlobalHashesInput) "Используется общий список" else "Используется список подключения",
-                                if (useGlobalHashesInput) "Настраивается в расширенном режиме" else "До четырёх ссылок или хешей",
-                                Icons.Filled.RssFeed,
-                                showChevron = false,
-                            ) { useGlobalHashesInput = !useGlobalHashesInput }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            ProfileLabeledField(
-                                "VK-хеши",
-                                if (useGlobalHashesInput) globalHashes else hashesInput,
-                                { hashesInput = it },
-                                emptyHint = if (useGlobalHashesInput) "Общий список не задан" else "Через запятую",
-                                enabled = !useGlobalHashesInput,
-                                singleLine = false,
-                            )
+                        if (!editingWorkspace) {
+                            SLSectionTitle("VK Call Link", modifier = Modifier.padding(start = 0.dp))
+                            SLCard {
+                                SLMenuRow(
+                                    if (useGlobalHashesInput) "Используется общий список" else "Используется список подключения",
+                                    if (useGlobalHashesInput) "Настраивается в расширенном режиме" else "До четырёх ссылок или хешей",
+                                    Icons.Filled.RssFeed,
+                                    showChevron = false,
+                                ) { useGlobalHashesInput = !useGlobalHashesInput }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                ProfileLabeledField(
+                                    "VK-хеши",
+                                    if (useGlobalHashesInput) globalHashes else hashesInput,
+                                    { hashesInput = it },
+                                    emptyHint = if (useGlobalHashesInput) "Общий список не задан" else "Через запятую",
+                                    enabled = !useGlobalHashesInput,
+                                    singleLine = false,
+                                )
+                            }
                         }
                         SLSectionTitle("Локальный туннель", modifier = Modifier.padding(start = 0.dp))
                         SLCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)) {
-                            ProfileLabeledField("Потоки", workersInput, { workersInput = it.filter(Char::isDigit) })
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (!editingWorkspace) {
+                                ProfileLabeledField("Потоки", workersInput, { workersInput = it.filter(Char::isDigit) })
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
                             ProfileLabeledField("Локальный порт", portInput, { portInput = it.filter(Char::isDigit) })
                         }
                         SLPrimaryButton(
                             "Сохранить",
-                            enabled = nameInput.trim().isNotEmpty() && peerInput.trim().isNotEmpty() && passwordInput.isNotEmpty() && (useGlobalHashesInput || hashesInput.trim().isNotEmpty()),
+                            enabled = nameInput.trim().isNotEmpty() && peerInput.trim().isNotEmpty() && passwordInput.isNotEmpty() && (editingWorkspace || useGlobalHashesInput || hashesInput.trim().isNotEmpty()),
                             onClick = ::saveEditor,
                         )
                         Text("Ручной ввод доступен в расширенном режиме. Для готового сервера удобнее использовать ссылку, QR-код или файл .qwdtt.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
@@ -777,12 +780,16 @@ fun ProfilesTab(
             SLCard {
                 SLMenuRow(profile.name, profile.peer, Icons.Filled.Download, tint = MaterialTheme.colorScheme.primary)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SLValueRow("Потоков", profile.workersPerHash.toString())
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                val hashCount = if (profile.vkHashes.isBlank()) 0 else profile.vkHashes.trim().split(",").count { it.isNotBlank() }
-                SLValueRow("VK-хешей", hashCount.toString())
+                if (profile.vkHashSource == VKHashSource.WORKSPACE) {
+                    SLValueRow("Источник доступа", "VK WorkSpace")
+                    SLValueRow("Потоков", "1")
+                } else {
+                    SLValueRow("Потоков", profile.workersPerHash.toString())
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SLValueRow("VK-хешей", profile.vkHashes.split(",").count { it.isNotBlank() }.toString())
+                }
             }
-            if (profile.vkHashes.isBlank()) {
+            if (profile.vkHashSource != VKHashSource.WORKSPACE && profile.vkHashes.isBlank()) {
                 Text("VK-хеш не указан. После сохранения добавьте его в настройках профиля.", color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
             }
             SLPrimaryButton("Сохранить подключение", onClick = {
@@ -1269,7 +1276,10 @@ fun ProfilesTab(
                 androidx.compose.runtime.key(profile.id) {
                     val isActive = profile.id == currentProfileId
                     val effectiveHashes = profile.effectiveVkHashes(globalHashes)
-                    val hasIssue = effectiveHashes.isBlank() || profile.password.isBlank()
+                    val missingSource = if (profile.vkHashSource == VKHashSource.WORKSPACE) {
+                        WorkspaceCallLink.validated(profile.workspaceCallLink) == null
+                    } else effectiveHashes.isBlank()
+                    val hasIssue = missingSource || profile.password.isBlank()
 
                     val dismissState = rememberDismissState(
                         confirmStateChange = { value ->
@@ -1616,7 +1626,7 @@ fun ProfilesTab(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 val warnings = mutableListOf<String>()
-                                if (effectiveHashes.isBlank()) warnings.add("хеш не указан")
+                                if (missingSource) warnings.add(if (profile.vkHashSource == VKHashSource.WORKSPACE) "проверьте ссылку WorkSpace" else "хеш не указан")
                                 if (profile.password.isBlank()) warnings.add("пароль не указан")
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
@@ -1993,6 +2003,8 @@ private data class ParsedSubscription(
 private fun parseMultipleConfigs(rawText: String): ParsedSubscription? {
     val parsed = com.wdtt.client.SubscriptionImport.parsePayload(rawText) ?: run {
         val single = parseQrConfig(rawText) ?: return null
+        // The legacy fallback must not bypass WorkSpace validation in SubscriptionImport.
+        if (single.vkHashSource == VKHashSource.WORKSPACE) return null
         return ParsedSubscription(profiles = listOf(single), suggestedName = single.name)
     }
     return ParsedSubscription(

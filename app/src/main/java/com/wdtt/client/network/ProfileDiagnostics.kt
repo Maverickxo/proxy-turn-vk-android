@@ -13,7 +13,7 @@ import java.io.File
 /**
  * Проверка соединения для отдельного профиля (вкладка «Профили»).
  *
- * Запускает Go-клиент в режиме -diag отдельным процессом — туннель не
+ * Запускает Go-клиент (-diag или -check-workspace) отдельным процессом — туннель не
  * трогается, можно проверить любой профиль, даже когда подключён другой.
  * Параметры те же, с которыми профиль подключался бы сейчас: режим, порты,
  * транспорт и свои адреса TURN, маскировка, DNS (с запасным DNS сети),
@@ -55,38 +55,38 @@ object ProfileDiagnostics {
      */
     suspend fun run(context: Context, profile: ConnectionProfile, hashes: String): Long {
         val id = profile.id
-        withContext(Dispatchers.Main) { states[id] = DiagnosticsState(requested = true) }
-        if (profile.vkHashSource == VKHashSource.WORKSPACE) {
-            val link = WorkspaceCallLink.validated(profile.workspaceCallLink)
-            val now = System.currentTimeMillis()
-            withContext(Dispatchers.Main) {
-                states[id] = DiagnosticsState(
-                    runId = now,
-                    trigger = "manual",
-                    startedAtMs = now,
-                    finishedAtMs = now,
-                    verdict = if (link != null) {
-                        DiagVerdict(
-                            code = "workspace_link_valid",
-                            severity = DiagSeverity.OK,
-                            title = "Ссылка VK WorkSpace валидна",
-                            text = "Проверен источник VK WorkSpace и canonical call link. Серверная health-проверка для этого источника не требуется.",
-                            actions = emptyList(),
-                            facts = mapOf("source" to "workspace", "call_link" to link),
-                        )
-                    } else {
-                        DiagVerdict(
-                            code = "workspace_link_invalid",
-                            severity = DiagSeverity.ERROR,
-                            title = "Ссылка VK WorkSpace недействительна",
-                            text = "Укажите ссылку вида https://${WorkspaceCallLink.HOST}/join/<код>.",
-                            actions = emptyList(),
-                            facts = mapOf("source" to "workspace"),
-                        )
-                    },
-                )
+        val started = withContext(Dispatchers.Main) {
+            if (isRunning(id)) false else {
+                states[id] = DiagnosticsState(requested = true)
+                true
             }
-            return -1L
+        }
+        if (!started) return -1L
+        return try {
+            runCheck(context, profile, hashes)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                if (isRunning(id)) states.remove(id)
+            }
+            throw e
+        } catch (_: Exception) {
+            finishWithError(id, "Проверка прервана", "Повторите проверку подключения.")
+            -1L
+        }
+    }
+
+    private suspend fun runCheck(context: Context, profile: ConnectionProfile, hashes: String): Long {
+        val id = profile.id
+        val workspace = profile.vkHashSource == VKHashSource.WORKSPACE
+        if (workspace) {
+            profile.connectionValidationIssue("")?.let {
+                finishWithError(id, "Проверьте параметры WorkSpace", it)
+                return -1L
+            }
+            if (context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null) {
+                finishWithError(id, "Нет подключения к сети", "Включите Wi-Fi или мобильный интернет и повторите проверку.")
+                return -1L
+            }
         }
         if (profile.vkHashSource == VKHashSource.SERVER) {
             finishWithError(
@@ -96,7 +96,30 @@ object ProfileDiagnostics {
             )
             return -1
         }
-        val cmd = buildCommand(context, profile, hashes)
+        val workspaceInput = if (workspace) {
+            val store = SettingsStore(context)
+            if (SettingsStore.normalizeConnectionMode(store.connectionMode.first()) != SettingsStore.CONNECTION_MODE_VPN) {
+                finishWithError(id, "Для проверки WorkSpace выберите режим VPN", "Откройте настройки параметров VPN.")
+                return -1L
+            }
+            val managedPorts = profile.serverWgPort > 0 || profile.serverRawPort > 0 || profile.serverDirectPort > 0
+            val manual = managedPorts || store.manualPortsEnabled.first()
+            val peer = if (store.noDtlsEnabled.first()) {
+                val port = profile.serverDirectPort.takeIf { it > 0 } ?: if (manual) store.serverDirectPort.first() else 56002
+                PeerAddress.withPort(profile.peer, port)
+            } else {
+                PeerAddress.ensurePort(profile.peer, if (manual && !managedPorts) store.serverDtlsPort.first() else 56000)
+            }
+            workspaceRequest(profile, peer, store.turnHosts.first(), SettingsStore.normalizeTurnTransport(store.turnTransport.first()))
+        } else null
+        val cmd = if (workspace) {
+            val core = File(context.applicationInfo.nativeLibraryDir, "libshadowcore.so")
+            if (!core.isFile || workspaceInput == null) {
+                finishWithError(id, "Проверка WorkSpace недоступна", "Проверьте ссылку и версию приложения.")
+                return -1L
+            }
+            listOf(core.absolutePath, "-check-workspace")
+        } else buildCommand(context, profile, hashes)
         if (cmd == null) {
             finishWithError(id, "Нет данных для проверки", "Укажите сервер, пароль и VK-хеш профиля.")
             return -1
@@ -110,7 +133,7 @@ object ProfileDiagnostics {
                     .apply { environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir }
                     .start()
             }.getOrElse {
-                finishWithError(id, "Проверка не запустилась", it.message ?: "ошибка запуска")
+                finishWithError(id, "Проверка не запустилась", "Не удалось запустить модуль проверки.")
                 return@withContext -1L
             }
             try {
@@ -124,11 +147,15 @@ object ProfileDiagnostics {
                         killedByTimeout = true
                         process.destroyForcibly()
                     }
+                    // Send the private link and password only over the child process pipe.
+                    if (workspaceInput != null) {
+                        process.outputStream.bufferedWriter().use { it.write(workspaceInput) }
+                    }
                     process.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
                             val trimmed = line.trim()
                             if (!trimmed.startsWith(ConnectionDiagnostics.LINE_PREFIX)) {
-                                if (trimmed.isNotBlank()) {
+                                if (!workspace && trimmed.isNotBlank()) {
                                     nativeOutput += trimmed.takeLast(240)
                                     if (nativeOutput.size > 8) nativeOutput.removeAt(0)
                                 }
@@ -169,7 +196,7 @@ object ProfileDiagnostics {
                 }
             }
             val verdict = states[id]?.verdict
-            val rtt = verdict?.facts?.get("rtt_ms")?.toLongOrNull()
+            val rtt = verdict?.facts?.get(if (workspace) "handshake_ms" else "rtt_ms")?.toLongOrNull()
             if (rtt != null && verdict.severity != DiagSeverity.ERROR) rtt else -1L
         }
     }
@@ -187,18 +214,22 @@ object ProfileDiagnostics {
         }
     }
 
+    internal fun workspaceRequest(profile: ConnectionProfile, peer: String, turn: String, transport: String): String? {
+        if (profile.vkHashSource != VKHashSource.WORKSPACE || peer.isBlank() || profile.password.isBlank()) return null
+        val link = WorkspaceCallLink.validated(profile.workspaceCallLink) ?: return null
+        return org.json.JSONObject()
+            .put("peer", peer)
+            .put("password", profile.password)
+            .put("link", link)
+            .put("turn", turn.trim())
+            .put("transport", transport)
+            .toString()
+    }
+
     private suspend fun buildCommand(context: Context, profile: ConnectionProfile, hashes: String): List<String>? {
         val binary = File(context.applicationInfo.nativeLibraryDir, "libclient.so")
         if (!binary.exists()) return null
-        // WorkSpace carries a VK call URL in its own field instead of the
-        // personal/server hash pool. Diagnostics must use that source too;
-        // otherwise the UI reports a false "no data" failure before Go runs.
-        val diagnosticInput = if (profile.vkHashSource == VKHashSource.WORKSPACE) {
-            profile.workspaceCallLink
-        } else {
-            hashes
-        }
-        val hashList = VkRoomPool.parse(diagnosticInput)
+        val hashList = VkRoomPool.parse(hashes)
         if (profile.peer.isBlank() || profile.password.isBlank() || hashList.isEmpty()) return null
         if (hashList.size > SettingsStore.MAX_VK_HASHES) return null
 

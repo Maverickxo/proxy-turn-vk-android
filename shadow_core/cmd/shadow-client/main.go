@@ -55,10 +55,16 @@ func main() {
 	_ = flag.Bool("notls", false, "compatibility")
 	showVersion := flag.Bool("version", false, "print core version")
 	checkHashes := flag.Bool("check-hashes", false, "check VK hashes through the authorized VK session")
+	checkWorkspace := flag.Bool("check-workspace", false, "test the WorkSpace connection from stdin")
 	speedtestRun := flag.String("speedtest-run", "", "run the shared iOS/Android speed test from JSON config")
 	speedtestServers := flag.Bool("speedtest-servers", false, "list nearby speed-test servers")
 	speedtestFind := flag.String("speedtest-find", "", "find speed-test servers by id or keyword")
 	flag.Parse()
+	if *checkWorkspace {
+		log.SetOutput(io.Discard)
+		runWorkspaceCheck(os.Stdin, os.Stdout)
+		return
+	}
 
 	if *showVersion {
 		fmt.Println(version)

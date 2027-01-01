@@ -293,18 +293,19 @@ fun SubscriptionInfoCard(
 
 @Composable
 fun ShadowSubscriptionsScreen(
+    subscriptions: List<ProfileSubscription>,
+    initialSubscriptionId: String?,
     settingsStore: SettingsStore,
     profilesStore: ProfilesStore,
     onBack: () -> Unit,
     onOpenProfiles: (String) -> Unit = {},
 ) {
-    val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
     val autoRefresh by settingsStore.subscriptionAutoRefreshHours.collectAsStateWithLifecycle(
         initialValue = SettingsStore.DEFAULT_SUB_AUTO_REFRESH_HOURS,
     )
     val scope = rememberCoroutineScope()
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable(initialSubscriptionId) { mutableStateOf(initialSubscriptionId) }
     var showAddForm by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var refreshingId by remember { mutableStateOf<String?>(null) }
@@ -320,7 +321,7 @@ fun ShadowSubscriptionsScreen(
     }
 
     fun navigateBack() {
-        if (selectedId != null) selectedId = null else onBack()
+        if (selectedId != null && initialSubscriptionId == null) selectedId = null else onBack()
     }
     BackHandler(enabled = !showAddForm && pendingDelete == null, onBack = ::navigateBack)
 

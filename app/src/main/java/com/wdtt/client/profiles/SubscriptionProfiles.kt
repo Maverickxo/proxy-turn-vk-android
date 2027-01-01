@@ -2,6 +2,20 @@ package com.wdtt.client
 
 import java.util.UUID
 
+// Only the folder identifies a live subscription. Standalone invitations may
+// have a managedSubId, and detached copies keep their technical restrictions.
+internal fun ConnectionProfile.subscriptionIn(subscriptions: List<ProfileSubscription>): ProfileSubscription? =
+    if (groupId.isBlank()) null else subscriptions.firstOrNull { it.groupId == groupId }
+
+internal inline fun requireLocalIdentityChange(
+    currentGroup: String,
+    targetGroup: String,
+    isSubscription: (String) -> Boolean,
+) {
+    require(!isSubscription(currentGroup)) { "Название и группу задаёт подписка" }
+    require(!isSubscription(targetGroup)) { "В папку подписки нельзя добавлять профили вручную" }
+}
+
 internal const val LEGACY_PASSWORD_CHANGE =
     "В подписке изменился пароль без ID пользователя. Чтобы сохранить личные ссылки, оставьте старые подключения отдельными копиями. Новые подключения их не получат."
 

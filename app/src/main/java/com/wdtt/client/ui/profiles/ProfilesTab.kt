@@ -150,7 +150,7 @@ fun ProfilesTab(
 
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
     val groups by profilesStore.groups.collectAsStateWithLifecycle(initialValue = emptyList())
-    val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
+    val subscriptions = profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = null).value ?: return
 
     var showMoreMenu by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -350,7 +350,7 @@ fun ProfilesTab(
     )
     var deleteSubTarget by remember { mutableStateOf<ProfileSubscription?>(null) }
     var selectedFilterGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    var moveToGroupTarget by rememberSaveable { mutableStateOf<ConnectionProfile?>(null) }
+    var moveToGroupTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTarget by rememberSaveable { mutableStateOf<ConnectionProfile?>(null) }
     var pendingDeletes by remember { mutableStateOf(setOf<String>()) }
     var scannedProfile by remember { mutableStateOf<ConnectionProfile?>(null) }
@@ -687,17 +687,17 @@ fun ProfilesTab(
         )
     }
 
-    if (moveToGroupTarget != null) {
+    val moveTarget = profiles.firstOrNull { it.id == moveToGroupTarget }
+    if (moveTarget != null && moveTarget.groupId !in subscriptionGroupIds) {
         MoveToGroupDialog(
-            profile = moveToGroupTarget!!,
+            profile = moveTarget,
             groups = groups,
             excludedGroupIds = subscriptionGroupIds,
             onDismissRequest = { moveToGroupTarget = null },
             onGroupSelected = { groupId ->
-                val target = moveToGroupTarget!!
                 scope.launch {
                     try {
-                        profilesStore.updateLocalIdentity(target.id, groupId)
+                        profilesStore.updateLocalIdentity(moveTarget.id, groupId)
                     } catch (e: Exception) {
                         Toast.makeText(context, e.message ?: "Ошибка", Toast.LENGTH_LONG).show()
                     }
@@ -1573,22 +1573,24 @@ fun ProfilesTab(
 
                                 Spacer(Modifier.width(8.dp))
 
-                                androidx.compose.material3.FilledIconButton(
-                                    onClick = { moveToGroupTarget = profile },
-                                    modifier = Modifier.size(28.dp),
-                                    colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Folder,
-                                        contentDescription = "В папку...",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                if (profile.groupId !in subscriptionGroupIds) {
+                                    androidx.compose.material3.FilledIconButton(
+                                        onClick = { moveToGroupTarget = profile.id },
+                                        modifier = Modifier.size(28.dp),
+                                        colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Folder,
+                                            contentDescription = "В папку...",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
 
-                                Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                }
 
                                 androidx.compose.material3.FilledIconButton(
                                     onClick = { showExportSheet = profile },

@@ -116,6 +116,8 @@ import com.wdtt.client.assignmentForLocalChoice
 import com.wdtt.client.selectProvidedLinks
 import com.wdtt.client.needsPersonalRooms
 import com.wdtt.client.ProfileGroup
+import com.wdtt.client.ProfileSubscription
+import com.wdtt.client.subscriptionIn
 import com.wdtt.client.ServersStore
 import com.wdtt.client.ManagedVpsAccess
 import com.wdtt.client.ManagedVkPolicyResolver
@@ -476,9 +478,9 @@ fun ShadowLinkConnections(
     val context = LocalContext.current
     val profilesStore = remember { ProfilesStore(context) }
     val serversStore = remember { ServersStore(context) }
-    val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
+    val profiles = profilesStore.profiles.collectAsStateWithLifecycle(initialValue = null).value ?: return
     val groups by profilesStore.groups.collectAsStateWithLifecycle(initialValue = emptyList())
-    val subscriptions by profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = emptyList())
+    val subscriptions = profilesStore.subscriptions.collectAsStateWithLifecycle(initialValue = null).value ?: return
     val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
     val running by TunnelManager.running.collectAsStateWithLifecycle()
     val connecting by TunnelManager.isConnecting.collectAsStateWithLifecycle()
@@ -504,20 +506,24 @@ fun ShadowLinkConnections(
 
     BackHandler(enabled = inspectingProfileId != null || showSubscriptions || showLatency || focusedGroupId != null) {
         when {
-            inspectingProfileId != null -> inspectingProfileId = null
             showSubscriptions -> showSubscriptions = false
+            inspectingProfileId != null -> inspectingProfileId = null
             showLatency -> showLatency = false
             focusedGroupId != null -> focusedGroupId = null
         }
     }
 
+    val profileSubscription = inspectingProfile?.subscriptionIn(subscriptions)
     if (showSubscriptions) {
         ShadowSubscriptionsScreen(
+            subscriptions = subscriptions,
+            initialSubscriptionId = profileSubscription?.id,
             settingsStore = settingsStore,
             profilesStore = profilesStore,
             onBack = { showSubscriptions = false },
             onOpenProfiles = { groupId ->
                 showSubscriptions = false
+                inspectingProfileId = null
                 focusedGroupId = groupId
             },
         )
@@ -527,6 +533,8 @@ fun ShadowLinkConnections(
     if (inspectingProfile != null) {
         ShadowLinkConnectionDetail(
             profile = inspectingProfile,
+            subscription = profileSubscription,
+            onOpenSubscription = { showSubscriptions = true },
             selected = inspectingProfile.id == currentProfileId,
             active = (running || connecting) && inspectingProfile.id == activeProfileId,
             settingsStore = settingsStore,
@@ -745,6 +753,8 @@ fun ShadowLinkConnections(
 @Composable
 private fun ShadowLinkConnectionDetail(
     profile: ConnectionProfile,
+    subscription: ProfileSubscription?,
+    onOpenSubscription: () -> Unit,
     selected: Boolean,
     active: Boolean,
     settingsStore: SettingsStore,
@@ -764,7 +774,7 @@ private fun ShadowLinkConnectionDetail(
     var shareProfile by remember { androidx.compose.runtime.mutableStateOf<ConnectionProfile?>(null) }
     var confirmDelete by remember { androidx.compose.runtime.mutableStateOf(false) }
     var copyInProgress by remember { androidx.compose.runtime.mutableStateOf(false) }
-    var editIdentity by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var editIdentity by rememberSaveable(profile.id, subscription?.id) { androidx.compose.runtime.mutableStateOf(false) }
     var showAccessSource by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureWorkspace by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     var configureVk by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -788,8 +798,8 @@ private fun ShadowLinkConnectionDetail(
     val isGuestAccess = connectionRole == ConnectionRole.GUEST
     val sourceLabel = when {
         isManagedByThisApp -> "Ваш VPS · установлен из приложения"
-        isGuestAccess -> "Гостевой доступ"
-        profile.managedSubId.isNotBlank() -> "Из подписки"
+        subscription != null -> "Из подписки"
+        isGuestAccess || profile.managedSubId.isNotBlank() -> "Гостевой доступ"
         else -> "Локальное подключение"
     }
     val diagnosticState = com.wdtt.client.ProfileDiagnostics.states[profile.id]
@@ -804,7 +814,7 @@ private fun ShadowLinkConnectionDetail(
         TunnelManager.scope.launch { com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes) }
     }
 
-    if (editIdentity) {
+    if (editIdentity && subscription == null) {
         ShadowLinkIdentityEditor(
             profile = profile,
             profilesStore = profilesStore,
@@ -971,7 +981,12 @@ private fun ShadowLinkConnectionDetail(
 
             SLSectionTitle("Профиль", modifier = Modifier.padding(start = 0.dp))
             SLCard {
-                SLMenuRow("Название и группа", "Изменить локальные метаданные", Icons.Outlined.Edit, showChevron = true) { editIdentity = true }
+                if (subscription != null) {
+                    SLMenuRow("Перейти к подписке", "Название и группу задаёт подписка «${subscription.name}»",
+                        Icons.Outlined.Refresh, showChevron = true, onClick = onOpenSubscription)
+                } else {
+                    SLMenuRow("Название и группа", "Изменить локальные метаданные", Icons.Outlined.Edit, showChevron = true) { editIdentity = true }
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (advancedMode && !canEditTechnical) {
                     SLMenuRow("Параметры задаёт администратор", profile.peer, Icons.Outlined.Tune, showChevron = false)

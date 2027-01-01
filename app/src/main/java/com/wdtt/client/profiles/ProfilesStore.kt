@@ -505,7 +505,7 @@ class ProfilesStore(context: Context) {
                         prefs[groupNameKey(it)] = name
                     }
             }
-            require(!isSubscriptionGroup(prefs, group)) { "В папку подписки нельзя добавлять профили вручную" }
+            requireLocalIdentityChange(prefs[groupIdKey(profile.id)].orEmpty(), group) { isSubscriptionGroup(prefs, it) }
             writeProfilePrefs(prefs, profile.copy(groupId = group))
         }
         if (existing == null) VKLocalRoomArchive.record(appContext, profile)
@@ -513,13 +513,8 @@ class ProfilesStore(context: Context) {
     }
 
     suspend fun saveProfile(profile: ConnectionProfile, fromSubscriptionSync: Boolean = false) = withContext(Dispatchers.IO) {
-        if (!fromSubscriptionSync && profile.groupId.isNotBlank() && isSubscriptionGroup(profile.groupId)) {
-            val existing = getProfileOnce(profile.id)
-            if (existing == null || existing.groupId != profile.groupId) {
-                throw IllegalArgumentException("В папку подписки нельзя добавлять профили вручную")
-            }
-        }
         dataStore.edit { prefs ->
+            if (!fromSubscriptionSync) requireLocalIdentityWrite(prefs, profile)
             writeProfilePrefs(prefs, profile)
         }
         VKLocalRoomArchive.record(appContext, profile)
@@ -828,15 +823,17 @@ class ProfilesStore(context: Context) {
         }
     }
 
-    /** A response may arrive after an edit, sync or deletion. Never recreate
-     * the record or roll back the user's newer source, credentials or rooms. */
+    private fun requireLocalIdentityWrite(prefs: Preferences, profile: ConnectionProfile) {
+        val group = prefs[groupIdKey(profile.id)].orEmpty()
+        if (group == profile.groupId && prefs[nameKey(profile.id)] == profile.name) return
+        requireLocalIdentityChange(group, profile.groupId) { isSubscriptionGroup(prefs, it) }
+    }
+
     // A rename or group change must never replay old credentials from a retained screen.
     internal suspend fun updateLocalIdentity(id: String, groupId: String, name: String? = null) {
         dataStore.edit { prefs ->
             val current = readProfile(prefs, id) ?: error("Подключение удалено")
-            require(current.groupId == groupId || !isSubscriptionGroup(prefs, groupId)) {
-                "В папку подписки нельзя добавлять профили вручную"
-            }
+            requireLocalIdentityChange(current.groupId, groupId) { isSubscriptionGroup(prefs, it) }
             if (current.technicalSettingsLocked) prefs[technicalLockKey(id)] = true
             if (name != null) prefs[nameKey(id)] = name
             prefs[groupIdKey(id)] = groupId
@@ -853,12 +850,15 @@ class ProfilesStore(context: Context) {
         check(saveIfUnchanged(before, after)) { "Подключение изменилось. Откройте его заново" }
     }
 
+    /** A response may arrive after an edit, sync or deletion. Never recreate
+     * the record or roll back the user's newer source, credentials or rooms. */
     internal suspend fun saveIfUnchanged(before: ConnectionProfile, after: ConnectionProfile): Boolean {
         require(before.id == after.id)
         var saved: ConnectionProfile? = null
         dataStore.edit { prefs ->
             val current = readProfile(prefs, before.id) ?: return@edit
             if (current.copy(trafficMb = before.trafficMb) != before) return@edit
+            requireLocalIdentityWrite(prefs, after)
             saved = after.copy(trafficMb = current.trafficMb).also { writeProfilePrefs(prefs, it) }
         }
         saved?.let { VKLocalRoomArchive.record(appContext, it) }

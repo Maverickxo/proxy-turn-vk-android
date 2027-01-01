@@ -16,7 +16,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -29,7 +28,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -72,7 +70,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.platform.LocalContext
@@ -272,7 +269,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableShadowLinkEdgeToEdge()
 
         // Do not ask for notifications or battery exemptions on first launch.
         // Android permissions are requested from the connection/settings flow,
@@ -283,30 +280,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settingsStore = remember { SettingsStore(this) }
-            val themeMode by settingsStore.themeMode.collectAsStateWithLifecycle(initialValue = "system")
-            val isDynamicColor by settingsStore.isDynamicColor.collectAsStateWithLifecycle(initialValue = false)
-            val themePalette by settingsStore.themePalette.collectAsStateWithLifecycle(initialValue = "indigo")
-            val scope = rememberCoroutineScope()
-
-            WDTTTheme(themeMode = themeMode, dynamicColor = isDynamicColor, themePalette = themePalette) {
+            WDTTTheme {
                 CompositionLocalProvider(LocalUiVisibility provides uiVisible) {
-                    MainScreen(
-                        settingsStore = settingsStore,
-                        themeMode = themeMode,
-                        onThemeChange = { mode ->
-                            scope.launch {
-                                settingsStore.saveThemeMode(mode)
-                            }
-                        },
-                        isDynamicColor = isDynamicColor,
-                        onDynamicColorChange = { enabled ->
-                            scope.launch { settingsStore.saveDynamicColor(enabled) }
-                        },
-                        currentPalette = themePalette,
-                        onPaletteChange = { palette ->
-                            scope.launch { settingsStore.saveThemePalette(palette) }
-                        }
-                    )
+                    MainScreen(settingsStore)
                     ProfileSyncConflictDialog()
                 }
             }
@@ -416,22 +392,13 @@ private val navItems = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(
-    settingsStore: SettingsStore,
-    themeMode: String = "system",
-    onThemeChange: (String) -> Unit = {},
-    isDynamicColor: Boolean = false,
-    onDynamicColorChange: (Boolean) -> Unit = {},
-    currentPalette: String = "indigo",
-    onPaletteChange: (String) -> Unit = {}
-) {
+fun MainScreen(settingsStore: SettingsStore) {
     val unreadErrors by TunnelManager.unreadErrorCount.collectAsStateWithLifecycle()
     val tunnelRunning by TunnelManager.running.collectAsStateWithLifecycle()
     val openAppSettingsRequest by TunnelManager.openAppSettingsRequest.collectAsStateWithLifecycle()
     val openCurrentConnectionRequest = MainActivity.openCurrentConnectionRequest.value
     val view = LocalView.current
     val context = LocalContext.current
-    val systemDark = isSystemInDarkTheme()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -478,16 +445,6 @@ fun MainScreen(
     val currentVersion = remember { "v${BuildConfig.VERSION_NAME.removePrefix("v")}" }
     val safeBottomInset = with(density) { WindowInsets.safeDrawing.getBottom(density).toDp() }
     val navOverlayReserve = safeBottomInset + 96.dp
-
-    val darkSystemBars = selectedTab == 0 || themeMode == "dark" ||
-        (themeMode == "system" && systemDark)
-    SideEffect {
-        val activity = context as? android.app.Activity ?: return@SideEffect
-        WindowCompat.getInsetsController(activity.window, view).apply {
-            isAppearanceLightStatusBars = !darkSystemBars
-            isAppearanceLightNavigationBars = !darkSystemBars
-        }
-    }
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == 3 && settingsPage == 4) TunnelManager.clearUnreadErrors()

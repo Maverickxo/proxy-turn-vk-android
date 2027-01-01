@@ -25,7 +25,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize"
+            android:configChanges="orientation|screenSize|uiMode"
             android:screenOrientation="portrait"
             android:launchMode="singleTask"
             android:exported="true">
@@ -108,6 +108,7 @@
 
         <activity
             android:name=".ManlCaptchaActivity"
+            android:configChanges="uiMode"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
@@ -115,6 +116,7 @@
 
         <activity
             android:name=".VkAuthActivity"
+            android:configChanges="uiMode"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"

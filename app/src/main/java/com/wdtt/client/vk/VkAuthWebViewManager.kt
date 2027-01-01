@@ -28,8 +28,6 @@ import android.os.Message
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,8 +44,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1402,7 +1398,7 @@ class VkAuthActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableShadowLinkEdgeToEdge()
         VkAuthWebViewManager.activeActivity = this
 
         screenMode = when (intent.getStringExtra(VkAuthWebViewManager.EXTRA_MODE)) {
@@ -1453,7 +1449,7 @@ class VkAuthActivity : ComponentActivity() {
         )
 
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            WDTTTheme {
                 var isLoading by rememberSaveable { mutableStateOf(true) }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -1493,7 +1489,7 @@ class VkAuthActivity : ComponentActivity() {
                                 factory = { ctx ->
                                     WebView(ctx).apply {
                                         webViewRef = this
-                                        setBackgroundColor(android.graphics.Color.WHITE)
+                                        setBackgroundColor(ctx.getColor(R.color.shadow_link_background))
                                         layoutParams = ViewGroup.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT

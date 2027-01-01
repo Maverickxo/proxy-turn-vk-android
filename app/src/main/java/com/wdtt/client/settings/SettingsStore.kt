@@ -128,10 +128,6 @@ class SettingsStore(context: Context) {
         /** Популярные российские сайты и сервисы идут напрямую, как в iOS-клиенте. */
         private val RUSSIAN_SITES_DIRECT = booleanPreferencesKey("russian_sites_direct")
 
-        // ═══ Theme Mode ═══
-        private val THEME_MODE = stringPreferencesKey("theme_mode") // "system", "light", "dark"
-        private val IS_DYNAMIC_COLOR = booleanPreferencesKey("is_dynamic_color")
-        private val THEME_PALETTE = stringPreferencesKey("theme_palette")
         private val DARK_MATTER_STYLE = stringPreferencesKey("dark_matter_style")
         private val DARK_MATTER_COLOR = stringPreferencesKey("dark_matter_color")
         private val DARK_MATTER_MOTION = booleanPreferencesKey("dark_matter_motion")
@@ -473,7 +469,6 @@ class SettingsStore(context: Context) {
     val bypassRoutes: Flow<String> = dataStore.data.map { it[BYPASS_ROUTES] ?: "" }
     val russianSitesDirect: Flow<Boolean> = dataStore.data.map { it[RUSSIAN_SITES_DIRECT] ?: false }
 
-    // ═══ Theme Mode ═══
     val hasSeenWelcomeDialog: Flow<Boolean> = dataStore.data
         .map { preferences ->
             preferences[HAS_SEEN_WELCOME_DIALOG] ?: false
@@ -485,9 +480,6 @@ class SettingsStore(context: Context) {
         }
     }
 
-    val themeMode: Flow<String> = dataStore.data.map { it[THEME_MODE] ?: "system" }
-    val isDynamicColor: Flow<Boolean> = dataStore.data.map { it[IS_DYNAMIC_COLOR] ?: false }
-    val themePalette: Flow<String> = dataStore.data.map { it[THEME_PALETTE] ?: "indigo" }
     val darkMatterStyle: Flow<String> = dataStore.data.map {
         when (it[DARK_MATTER_STYLE]) {
             "cloud", "silentTransition" -> "silentTransition"
@@ -623,24 +615,6 @@ class SettingsStore(context: Context) {
 
     suspend fun saveSortProfilesByPing(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[SORT_PROFILES_BY_PING] = enabled }
-    }
-
-    suspend fun saveThemeMode(mode: String) {
-        dataStore.edit { prefs ->
-            prefs[THEME_MODE] = mode
-        }
-    }
-
-    suspend fun saveDynamicColor(enabled: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[IS_DYNAMIC_COLOR] = enabled
-        }
-    }
-
-    suspend fun saveThemePalette(palette: String) {
-        dataStore.edit { prefs ->
-            prefs[THEME_PALETTE] = palette
-        }
     }
 
     suspend fun saveDarkMatterStyle(style: String) {

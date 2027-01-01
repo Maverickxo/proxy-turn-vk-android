@@ -100,12 +100,6 @@ private const val WORKERS_PER_GROUP = 9
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTab(
-    themeMode: String,
-    onThemeChange: (String) -> Unit,
-    isDynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
-    currentPalette: String,
-    onPaletteChange: (String) -> Unit,
     onConnectRequested: () -> Unit = {},
     onOpenProfiles: () -> Unit = {},
 ) {
@@ -121,12 +115,6 @@ fun SettingsTab(
             context = context,
             scope = scope,
             settingsStore = settingsStore,
-            themeMode = themeMode,
-            onThemeChange = onThemeChange,
-            isDynamicColor = isDynamicColor,
-            onDynamicColorChange = onDynamicColorChange,
-            currentPalette = currentPalette,
-            onPaletteChange = onPaletteChange,
             onConnectRequested = onConnectRequested,
             onOpenProfiles = onOpenProfiles,
         )
@@ -139,12 +127,6 @@ fun SettingsTabContent(
     context: Context,
     scope: kotlinx.coroutines.CoroutineScope,
     settingsStore: SettingsStore,
-    themeMode: String,
-    onThemeChange: (String) -> Unit,
-    isDynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
-    currentPalette: String,
-    onPaletteChange: (String) -> Unit,
     onConnectRequested: () -> Unit = {},
     onOpenProfiles: () -> Unit = {},
 ) {
@@ -758,113 +740,6 @@ fun SettingsTabContent(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                    // ═══ Раздел: Оформление ═══
-                    Text(
-                        "Оформление",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        // Тема оформления
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Тема оформления",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ProtocolChip(
-                                    label = "Сист.",
-                                    selected = themeMode == "system",
-                                    enabled = true,
-                                    isError = false,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    onThemeChange("system")
-                                }
-                                ProtocolChip(
-                                    label = "Свет.",
-                                    selected = themeMode == "light",
-                                    enabled = true,
-                                    isError = false,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    onThemeChange("light")
-                                }
-                                ProtocolChip(
-                                    label = "Темн.",
-                                    selected = themeMode == "dark",
-                                    enabled = true,
-                                    isError = false,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    onThemeChange("dark")
-                                }
-                            }
-                        }
-
-                        val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                        if (supportsDynamicColor) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                                    Text(
-                                        "Динамические цвета",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        "Material You",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = isDynamicColor,
-                                    onCheckedChange = { onDynamicColorChange(it) },
-                                    modifier = Modifier.scale(0.8f)
-                                )
-                            }
-                        }
-
-                        // Выбор палитры, если динамические цвета выключены
-                        if (!isDynamicColor || !supportsDynamicColor) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    "Цветовая палитра",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    PaletteCircleOption("indigo", 0xFF5B588D, currentPalette, onPaletteChange)
-                                    PaletteCircleOption("forest", 0xFF5F5D68, currentPalette, onPaletteChange)
-                                    PaletteCircleOption("espresso", 0xFF6D4C41, currentPalette, onPaletteChange)
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
                     // ═══ Раздел: Поведение ═══
                     Text(
                         "Поведение",
@@ -3055,31 +2930,6 @@ fun SecretsDialog(
             }
         }
     }
-}
-
-@Composable
-private fun PaletteCircleOption(
-    paletteId: String,
-    colorHex: Long,
-    selectedId: String,
-    onClick: (String) -> Unit
-) {
-    val isSelected = paletteId == selectedId
-    val baseModifier = Modifier
-        .size(36.dp)
-        .clip(androidx.compose.foundation.shape.CircleShape)
-        .background(Color(colorHex))
-        .clickable { onClick(paletteId) }
-
-    val finalModifier = if (isSelected) {
-        baseModifier.border(3.dp, MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape)
-    } else {
-        baseModifier
-    }
-
-    Box(
-        modifier = finalModifier
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

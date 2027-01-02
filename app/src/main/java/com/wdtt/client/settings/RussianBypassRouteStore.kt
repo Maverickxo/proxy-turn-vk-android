@@ -182,8 +182,63 @@ internal object RussianBypassRouteStore {
 
     private fun load(raw: String?): Snapshot? = decodeCache(raw)
 
-    private fun download(): String {
-        val connection = (URL(ROUTE_URL).openConnection() as HttpURLConnection).apply {
+    // Same versioned domains and seed hosts as iOS. Never wait for GitHub
+    // during bootstrap or change the suffix policy of an existing session.
+    internal data class Preset(val version: Long, val domains: List<String>, val seeds: List<String>)
+
+    private const val PRESET_URL =
+        "https://raw.githubusercontent.com/Maverickxo/shadow-link-updates/main/ru-bypass.json"
+    private const val PRESET_BYTES = 32 * 1024
+    private val domainLabel = Regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+    internal fun decodePreset(raw: String?): Preset? = runCatching {
+        require(!raw.isNullOrBlank() && raw.toByteArray().size <= PRESET_BYTES)
+        val root = JSONObject(raw)
+        require(root.get("schema") == 1)
+        val version = root.get("version")
+        require(version is Int || version is Long)
+        require((version as Number).toLong() > 0)
+        fun domains(key: String, limit: Int, allowZones: Boolean): List<String> {
+            val values = root.getJSONArray(key)
+            require(values.length() in 1..limit)
+            return List(values.length()) { i ->
+                val host = (values.get(i) as String).trim().trim('.').lowercase(java.util.Locale.ROOT)
+                require(host.length in 1..253 && host.split('.').all(domainLabel::matches))
+                require(host.substringAfterLast('.').any { it in 'a'..'z' })
+                // A preset update cannot add an unrelated entire top-level zone.
+                require('.' in host || (allowZones && host in BypassRoutes.RUSSIAN_PRESET_DOMAINS))
+                host
+            }.distinct()
+        }
+        Preset(version.toLong(), domains("domains", 128, true), domains("seed_hosts", 64, false))
+    }.getOrNull()
+
+    fun preset(context: Context): Preset? = decodePreset(
+        context.getSharedPreferences(PREFS + "_domains", Context.MODE_PRIVATE).getString("preset", null)
+    )
+
+    suspend fun refreshPreset(context: Context) = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS + "_domains", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            if (now - prefs.getLong("checked", 0L) in 0 until SUCCESS_REFRESH_INTERVAL_MS ||
+                now - prefs.getLong("attempt", 0L) in 0 until FAILURE_RETRY_INTERVAL_MS
+            ) return@withContext
+            prefs.edit().putLong("attempt", now).apply()
+        }
+        try {
+            val raw = download(PRESET_URL, PRESET_BYTES)
+            val next = decodePreset(raw) ?: return@withContext
+            if (next.version >= (preset(context)?.version ?: 1L)) {
+                prefs.edit().putString("preset", raw).putLong("checked", now).apply()
+            }
+        } catch (_: java.io.IOException) {
+            Log.w(TAG, "RU domains unavailable, keeping previous preset")
+        }
+    }
+
+    private fun download(source: String = ROUTE_URL, limit: Int = MAXIMUM_RESPONSE_BYTES): String {
+        val connection = (URL(source).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false
             connectTimeout = 8_000
             readTimeout = 8_000
@@ -193,16 +248,16 @@ internal object RussianBypassRouteStore {
         }
         return try {
             connection.connect()
-            if (connection.responseCode != HttpURLConnection.HTTP_OK || connection.url.toString() != ROUTE_URL) {
+            if (connection.responseCode != HttpURLConnection.HTTP_OK || connection.url.toString() != source) {
                 throw IllegalStateException("unexpected route response ${connection.responseCode}")
             }
-            connection.inputStream.use { stream -> readBounded(stream).toString(Charsets.UTF_8) }
+            connection.inputStream.use { stream -> readBounded(stream, limit).toString(Charsets.UTF_8) }
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun readBounded(stream: java.io.InputStream): ByteArray {
+    private fun readBounded(stream: java.io.InputStream, limit: Int): ByteArray {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8 * 1_024)
         var total = 0
@@ -210,7 +265,7 @@ internal object RussianBypassRouteStore {
             val count = stream.read(buffer)
             if (count < 0) break
             total += count
-            if (total > MAXIMUM_RESPONSE_BYTES) throw IllegalArgumentException("route response too large")
+            if (total > limit) throw IllegalArgumentException("route response too large")
             output.write(buffer, 0, count)
         }
         return output.toByteArray()
@@ -228,12 +283,11 @@ internal object RussianBypassRouteStore {
         return address
     }
 
-    private fun overlapsUnsafeLocalSpace(route: Ipv4Cidr): Boolean {
-        val forbidden = listOf(
-            "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-            "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
-            "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3"
-        ).mapNotNull { parseCanonicalCidr(it) }
-        return forbidden.any(route::overlaps)
-    }
+    private val forbidden = listOf(
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+        "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+        "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3"
+    ).mapNotNull { parseCanonicalCidr(it) }
+
+    internal fun overlapsUnsafeLocalSpace(route: Ipv4Cidr): Boolean = forbidden.any(route::overlaps)
 }

@@ -2,7 +2,13 @@ package com.wdtt.client
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.IpPrefix
 import android.net.VpnService
+import java.net.InetAddress
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -63,7 +69,7 @@ class RawTunVpnService : VpnService() {
     }
 
     /** Поднимает TUN с параметрами из RAWCONF. */
-    fun establish(ip: String, dnsCsv: String, mtu: Int): ParcelFileDescriptor {
+    fun establish(ip: String, dnsCsv: String, mtu: Int, sharedCore: Boolean): ParcelFileDescriptor {
         diag("establish() start: ip=$ip mtu=$mtu dnsCsv=$dnsCsv")
         diag("Android: SDK=${Build.VERSION.SDK_INT} release=${Build.VERSION.RELEASE} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL}")
 
@@ -74,83 +80,79 @@ class RawTunVpnService : VpnService() {
         }
         diag("VpnService.prepare() OK — permission already granted")
 
-        val builder = Builder()
-        runCatching {
-            builder.setSession("Shadow Link")
-            diag("Builder.setSession OK")
-        }.onFailure { diag("Builder.setSession FAILED: ${it}", isError = true) }
-
-        runCatching {
-            builder.setMtu(mtu)
-            diag("Builder.setMtu($mtu) OK")
-        }.onFailure { diag("Builder.setMtu($mtu) FAILED: ${it}", isError = true) }
-
-        val tunAddress = parseTunInterfaceAddress(ip)
-        try {
-            builder.addAddress(tunAddress.address, tunAddress.prefixLength)
-            diag("Builder.addAddress(${tunAddress.address}/${tunAddress.prefixLength}) OK")
-        } catch (e: Exception) {
-            diag(
-                "Builder.addAddress(${tunAddress.address}/${tunAddress.prefixLength}) FAILED: $e",
-                isError = true,
-            )
-            throw e
+        val store = SettingsStore(applicationContext)
+        val (raw, russian) = runBlocking(Dispatchers.IO) {
+            store.bypassRoutes.first() to store.russianSitesDirect.first()
         }
-
-        // setMetered() тоже НЕ вызывается — оставляем минимальный набор
-        // Builder-вызовов.
-        // allowBypass() НЕ вызывается — намеренно. Он разрешает системе/
-        // приложениям обходить этот VPN через Socket.protect(), даже без
-        // системного тумблера "Заблокировать соединения без VPN". С
-        // allowBypass() на некоторых устройствах/прошивках реальный
-        // browser-трафик мог полностью обходить туннель (IP клиента вместо
-        // IP сервера), при этом addRoute(0.0.0.0/0) технически применялся
-        // корректно.
-        diag("Builder.allowBypass() НЕ вызывается (полный туннель без обхода)")
-
-        val dnsServers = dnsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        diag("DNS servers to add: $dnsServers")
-        for (dnsServer in dnsServers) {
-            runCatching {
-                builder.addDnsServer(dnsServer)
-                diag("Builder.addDnsServer($dnsServer) OK")
-            }.onFailure { diag("Builder.addDnsServer($dnsServer) FAILED: ${it}", isError = true) }
-        }
-
-        applyAppFilters(builder)
-        applyBypassRoutes(builder, dnsServers)
-
-        closeTun()
-        diag("Calling Builder.establish()...")
-        val pfd = try {
-            builder.establish()
-        } catch (e: Exception) {
-            diag("Builder.establish() THREW: ${e.javaClass.simpleName}: ${e.message}", isError = true)
-            throw e
-        }
-        if (pfd == null) {
-            diag("Builder.establish() returned NULL — Android denied/failed VPN interface creation", isError = true)
-            error("android: VpnService.Builder.establish() failed")
-        }
-        tunFd = pfd
-        diag("Raw TUN established OK: fd=${pfd.fd} ip=$ip mtu=$mtu")
-        Log.i(TAG, "Raw TUN established fd=${pfd.fd} ip=$ip mtu=$mtu")
-        val russianSitesDirect = runBlocking(Dispatchers.IO) {
-            SettingsStore(applicationContext).russianSitesDirect.first()
-        }
-        if (russianSitesDirect) {
-            // Raw TUN routes cannot be changed in place. Fetch in the
-            // background so the validated snapshot is ready for the next
-            // connection without delaying or interrupting this one.
-            TunnelManager.scope.launch(Dispatchers.IO) {
-                if (RussianBypassRouteStore.refreshIfDue(applicationContext) ==
-                    RussianBypassRouteStore.RefreshOutcome.UPDATED
-                ) {
-                    diag("Validated RU route snapshot updated; it will apply on the next Raw TUN connection")
-                }
+        val dns = dnsCsv.split(',').map(String::trim).filter(String::isNotBlank)
+        val locked = lockdown() || FORCE_FULL_TUNNEL
+        val plan = BypassRoutes.prepare(
+            if (locked) "" else raw, applicationContext, !locked && russian,
+            dns + ip.substringBefore('/'), dynamic = sharedCore,
+        )
+        val result = plan.build(native = Build.VERSION.SDK_INT >= 33)
+        if (plan.unresolved.isNotEmpty()) diag("Не удалось применить правил: ${plan.unresolved.size}", true)
+        val pfd = install(parseTunInterfaceAddress(ip), mtu, dns, result)
+        synchronized(this) {
+            closeTun()
+            tunFd = pfd
+            // A live Builder.establish() can temporarily lose Android's default
+            // VPN route. Freeze all platform routes and app filters at start.
+            if (plan.suffixes.isNotEmpty() && !locked) {
+                policy = JSONObject()
+                    .put("MTU", mtu)
+                    .put("Suffixes", JSONArray(plan.suffixes))
+                    .put("Protected", JSONArray(plan.protected.map { it.toString().substringBefore('/') }))
+                    .toString().toByteArray()
             }
+            routeState.value = RouteStatus(!locked && russian, result.excludeCount, 0, result.truncated, locked)
+            diag("VPN routes: ru=${!locked && russian} applied=${result.excludeCount} truncated=${result.truncated} lockdown=$locked")
+        }
+        if (!locked && russian) {
+            TunnelManager.scope.launch(Dispatchers.IO) { RussianBypassRouteStore.refreshPreset(applicationContext) }
+            TunnelManager.scope.launch(Dispatchers.IO) { RussianBypassRouteStore.refreshIfDue(applicationContext) }
         }
         return pfd
+    }
+
+    private fun lockdown() = Build.VERSION.SDK_INT >= 29 && isLockdownEnabled
+
+    private var policy: ByteArray? = null
+
+    @Synchronized
+    internal fun policyFor(initial: ParcelFileDescriptor): ByteArray? {
+        check(initial === tunFd)
+        return policy?.takeUnless { lockdown() }
+    }
+
+    @Synchronized
+    internal fun learned(count: Int) {
+        if (count !in 0..256 || policy == null) return
+        val status = routeState.value ?: return
+        routeState.value = status.copy(learned = count)
+    }
+
+    private fun install(ip: TunInterfaceAddress, mtu: Int, dns: List<String>, routes: BypassRoutes.BuildResult): ParcelFileDescriptor {
+        val builder = Builder().setSession("Shadow Link").setMtu(mtu)
+            .addAddress(ip.address, ip.prefixLength)
+        dns.forEach { builder.addDnsServer(it) }
+        applyAppFilters(builder)
+        // Do not call allowBypass. A default VPN route plus explicit exclusions
+        // avoids expanding thousands of RU prefixes into tens of thousands of routes.
+        if (lockdown() || FORCE_FULL_TUNNEL) {
+            builder.addRoute("0.0.0.0", 0)
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            builder.addRoute("0.0.0.0", 0)
+            for (route in routes.direct) {
+                val address = InetAddress.getByAddress(ByteArray(4) { (route.network shr (24 - it * 8)).toByte() })
+                builder.excludeRoute(IpPrefix(address, route.prefixLen))
+            }
+        } else {
+            routes.allowedIps.split(", ").forEach {
+                builder.addRoute(it.substringBefore('/'), it.substringAfter('/').toInt())
+            }
+        }
+        return checkNotNull(builder.establish()) { "Не удалось создать VPN-интерфейс" }
     }
 
     private fun diag(message: String, isError: Boolean = false) {
@@ -158,90 +160,7 @@ class RawTunVpnService : VpnService() {
         runCatching { TunnelManager.addRawDiagLog(message, isError) }
     }
 
-    /**
-     * Обход/исключения сайтов: в отличие от WireGuard (AllowedIPs можно
-     * поменять на лету без разрыва туннеля), здесь список читается только
-     * при подъёме TUN — VpnService.Builder не поддерживает изменение
-     * маршрутов уже установленного интерфейса. Если список меняют при
-     * активном Raw-туннеле, применится только при следующем подключении.
-     */
-    private fun applyBypassRoutes(builder: Builder, protectedDns: Collection<String>) {
-        if (FORCE_FULL_TUNNEL) {
-            diag("FORCE_FULL_TUNNEL: игнорирую bypass routes — 0.0.0.0/0")
-            runCatching {
-                builder.addRoute("0.0.0.0", 0)
-                diag("Builder.addRoute(0.0.0.0/0) OK (FORCE_FULL_TUNNEL)")
-            }.onFailure { diag("Builder.addRoute(0.0.0.0/0) FAILED: ${it}", isError = true) }
-            return
-        }
-        val store = SettingsStore(applicationContext)
-        val (raw, russianSitesDirect) = runBlocking(Dispatchers.IO) {
-            store.bypassRoutes.first() to store.russianSitesDirect.first()
-        }
-        diag("Bypass routes raw setting: ${if (raw.isBlank()) "(empty)" else raw}; russianSitesDirect=$russianSitesDirect")
-        if (raw.isBlank() && !russianSitesDirect) {
-            runCatching {
-                builder.addRoute("0.0.0.0", 0)
-                diag("Builder.addRoute(0.0.0.0/0) OK (no bypass configured)")
-            }.onFailure { diag("Builder.addRoute(0.0.0.0/0) FAILED: ${it}", isError = true) }
-            return
-        }
-        val result = BypassRoutes.buildAllowedIps(
-            raw,
-            applicationContext,
-            russianSitesDirect,
-            protectedDns,
-        )
-        diag("BypassRoutes.buildAllowedIps: excludeCount=${result.excludeCount} truncated=${result.truncated} unresolved=${result.unresolved}")
-        if (result.unresolved.isNotEmpty()) {
-            Log.w(TAG, "Bypass unresolved: ${result.unresolved.joinToString()}")
-        }
-        if (result.truncated) {
-            Log.w(TAG, "Bypass routes truncated (excludes=${result.excludeCount})")
-        }
-        var added = 0
-        var failed = 0
-        for (entry in result.allowedIps.split(',')) {
-            val cidr = entry.trim()
-            if (cidr.isEmpty()) continue
-            val slash = cidr.indexOf('/')
-            if (slash < 0) continue
-            val address = cidr.substring(0, slash)
-            val prefixLen = cidr.substring(slash + 1).toIntOrNull() ?: continue
-            val addResult = runCatching { builder.addRoute(address, prefixLen) }
-            if (addResult.isSuccess) {
-                added++
-            } else {
-                failed++
-                diag("Builder.addRoute($address/$prefixLen) FAILED: ${addResult.exceptionOrNull()}", isError = true)
-            }
-        }
-        diag("Bypass routes applied: added=$added failed=$failed")
-        if (added == 0) {
-            // Полный список маршрутов не применился (например, весь IPv4 был
-            // исключён или разбор не удался) — без этого TUN вообще не
-            // маршрутизирует трафик, откатываемся на полный туннель.
-            Log.w(TAG, "Bypass routes produced 0 usable routes, falling back to 0.0.0.0/0")
-            diag("0 usable bypass routes — falling back to 0.0.0.0/0", isError = true)
-            runCatching { builder.addRoute("0.0.0.0", 0) }
-                .onFailure { diag("Fallback Builder.addRoute(0.0.0.0/0) FAILED: ${it}", isError = true) }
-        } else {
-            BypassRoutes.noteAppliedAllowedIps(result.allowedIps)
-        }
-    }
-
     private fun applyAppFilters(builder: Builder) {
-        if (FORCE_FULL_TUNNEL) {
-            diag("FORCE_FULL_TUNNEL: игнорирую фильтр приложений — весь трафик через туннель")
-            val transport = setOf(packageName, "com.vkontakte.android", "com.vk.calls")
-            for (pkg in transport) {
-                if (isInstalled(pkg)) {
-                    val r = runCatching { builder.addDisallowedApplication(pkg) }
-                    if (r.isFailure) diag("addDisallowedApplication($pkg) FAILED: ${r.exceptionOrNull()}", isError = true)
-                }
-            }
-            return
-        }
         val store = SettingsStore(applicationContext)
         val (packages, isWhitelist) = runBlocking(Dispatchers.IO) {
             store.migrateLegacyWhitelistMode()
@@ -250,37 +169,13 @@ class RawTunVpnService : VpnService() {
             val white = store.isWhitelist.first()
             saved to white
         }
-        val userSelected = packages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val userSelected = if (lockdown() || FORCE_FULL_TUNNEL) emptySet()
+            else packages.split(',').map(String::trim).filter(String::isNotEmpty).toSet()
         val transport = setOf(
             packageName,
             "com.vkontakte.android",
             "com.vk.calls",
         )
-        val lockdown = runCatching { isLockdownEnabled }.getOrDefault(false)
-        val alwaysOn = runCatching { isAlwaysOn }.getOrDefault(false)
-        diag(
-            "App filters: isWhitelist=$isWhitelist userSelected=$userSelected transport=$transport " +
-                "alwaysOn=$alwaysOn lockdown=$lockdown"
-        )
-        if (lockdown && userSelected.isNotEmpty()) {
-            diag(
-                "Android lockdown включён: пользовательский фильтр отключён, чтобы система не блокировала приложения",
-                isError = true,
-            )
-            // Lockdown forbids traffic outside the VPN. Both blacklist and
-            // whitelist filters would otherwise leave at least some user
-            // applications without a usable network. Keep the transport
-            // packages outside to avoid a tunnel loop, but route every user
-            // app through the VPN as a safe fallback.
-            for (pkg in transport) {
-                if (isInstalled(pkg)) {
-                    val r = runCatching { builder.addDisallowedApplication(pkg) }
-                    if (r.isFailure) diag("addDisallowedApplication($pkg) FAILED: ${r.exceptionOrNull()}", isError = true)
-                }
-            }
-            return
-        }
-
         if (isWhitelist) {
             val installed = userSelected.filter { it !in transport && isInstalled(it) }
             diag("Whitelist mode: installed selected apps = $installed")
@@ -316,14 +211,21 @@ class RawTunVpnService : VpnService() {
         false
     }
 
+    @Synchronized
     fun closeTun() {
+        policy = null
+        routeState.value = null
         runCatching { tunFd?.close() }
         tunFd = null
     }
 
     fun currentTunFd(): ParcelFileDescriptor? = tunFd
 
+    data class RouteStatus(val russian: Boolean, val count: Int, val learned: Int, val truncated: Boolean, val lockdown: Boolean)
+
     companion object {
+        private val routeState = MutableStateFlow<RouteStatus?>(null)
+        val routes = routeState.asStateFlow()
         private const val TAG = "RawTunVpnService"
 
         @Volatile

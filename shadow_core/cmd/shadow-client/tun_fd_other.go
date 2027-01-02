@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net"
 	"os"
 
 	"golang.zx2c4.com/wireguard/tun"
@@ -15,3 +16,5 @@ func createUnmonitoredTUNFromFD(_ int, file *os.File) (tun.Device, string, error
 	dev, err := tun.CreateTUNFromFile(file, 0)
 	return dev, "", err
 }
+
+func checkTunPeer(*net.UnixConn) error { return nil }

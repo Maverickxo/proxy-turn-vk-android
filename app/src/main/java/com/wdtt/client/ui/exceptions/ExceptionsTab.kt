@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.BypassRoutes
+import com.wdtt.client.RawTunVpnService
 import com.wdtt.client.BypassShare
 import com.wdtt.client.SettingsStore
 import com.wdtt.client.ProfilesStore
@@ -140,8 +141,10 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
     val profiles by profilesStore.profiles.collectAsStateWithLifecycle(initialValue = emptyList())
     val currentProfileId by settingsStore.currentProfileId.collectAsStateWithLifecycle(initialValue = "")
     val currentProfile = profiles.firstOrNull { it.id == currentProfileId }
-    val isRawTunMode = SettingsStore.normalizeConnectionMode(connectionMode) ==
-        SettingsStore.CONNECTION_MODE_RAWTUN
+    val usesAndroidTun = SettingsStore.normalizeConnectionMode(connectionMode) in setOf(
+        SettingsStore.CONNECTION_MODE_RAWTUN, SettingsStore.CONNECTION_MODE_VPN,
+    )
+    val appliedRoutes by RawTunVpnService.routes.collectAsStateWithLifecycle()
     val tunnelRunning by TunnelManager.running.collectAsStateWithLifecycle(initialValue = false)
     val bypassRules = remember(savedBypass) {
         BypassRoutes.limitRules(BypassRoutes.parseRules(savedBypass))
@@ -171,20 +174,20 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                 settingsStore.saveBypassRoutes(raw)
                 BypassRoutes.clearResolveCache()
                 val result = withContext(Dispatchers.IO) {
-                    BypassRoutes.buildAllowedIps(raw, context, russianSitesDirect)
+                    BypassRoutes.preview(raw, context, russianSitesDirect)
                 }
                 bypassHint = when {
                     result.unresolved.isNotEmpty() ->
                         "Не резолвится: ${result.unresolved.take(2).joinToString()}"
                     result.truncated ->
                         "Список урезан — слишком много адресов"
-                    isRawTunMode && tunnelRunning ->
-                        "В режиме Raw список применится при следующем подключении"
+                    usesAndroidTun && tunnelRunning ->
+                        "Переподключите VPN, чтобы применить изменения"
                     capped.isEmpty() -> null
                     limitNote != null -> limitNote
                     else -> null
                 }
-                if (!isRawTunMode) {
+                if (!usesAndroidTun) {
                     TunnelManager.reloadWireGuard()
                 }
             } catch (e: Exception) {
@@ -203,16 +206,12 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
             try {
                 settingsStore.saveRussianSitesDirect(enabled)
                 BypassRoutes.clearResolveCache()
-                val result = withContext(Dispatchers.IO) {
-                    BypassRoutes.buildAllowedIps(savedBypass, context, enabled)
-                }
                 bypassHint = when {
-                    result.truncated -> "Часть адресов не поместилась в таблицу маршрутов"
-                    isRawTunMode && tunnelRunning -> "Применится при следующем подключении"
-                    enabled -> "RU-обход включён · ${result.excludeCount} адресов напрямую"
+                    usesAndroidTun && tunnelRunning -> "Применится при следующем подключении"
+                    enabled -> "Режим включён. Список применится при подключении."
                     else -> "RU-обход выключен"
                 }
-                if (!isRawTunMode) TunnelManager.reloadWireGuard()
+                if (!usesAndroidTun) TunnelManager.reloadWireGuard()
             } catch (e: Exception) {
                 bypassHint = "Ошибка: ${e.message}"
             } finally {
@@ -366,7 +365,6 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
     }
 
     if (!showTitle && detailPane == null) {
-        val routeConfigured = russianSitesDirect || bypassRules.isNotEmpty()
         val modeTitle = when (SettingsStore.normalizeConnectionMode(connectionMode)) {
             SettingsStore.CONNECTION_MODE_RAWTUN -> "qWDTT RAW"
             SettingsStore.CONNECTION_MODE_SOCKS -> "Локальный SOCKS5"
@@ -404,7 +402,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                 HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(start = 36.dp))
                 SLMenuRow(
                     title = "Адреса вне VPN",
-                    subtitle = if (routeConfigured) "Настроено · ${bypassRules.size}" else "Выкл.",
+                    subtitle = if (bypassRules.isNotEmpty()) "Настроено · ${bypassRules.size}" else "Выкл.",
                     icon = Icons.Outlined.AltRoute,
                     showChevron = true,
                     onClick = { detailPane = ExceptionsPane.Routes },
@@ -428,8 +426,24 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                     )
                 }
             }
+            val status = appliedRoutes
+            val note = when {
+                tunnelRunning && status?.lockdown == true -> "Android запрещает трафик вне VPN. Исключения приостановлены."
+                tunnelRunning && status != null && status.russian != russianSitesDirect ->
+                    "Переподключите VPN, чтобы применить изменение."
+                tunnelRunning && status?.truncated == true -> "Часть маршрутов не поместилась в таблицу Android."
+                tunnelRunning && status?.russian == true ->
+                    "RU-режим активен · Маршрутов вне VPN: ${status.count} · Выявлено IP за сеанс: ${status.learned}"
+                tunnelRunning && status != null && status.learned > 0 ->
+                    "Выявлено IP за сеанс: ${status.learned}"
+                else -> bypassHint
+            }
+            if (!note.isNullOrBlank()) {
+                Text(note, color = colors.onSurfaceVariant, fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
             Text(
-                "Правила общие для всех подключений. RU-режим выводит .ru, .рф, .su и известные российские сервисы; остальной трафик остаётся в VPN. Изменения применяются после переподключения.",
+                "Выбранные приложения целиком работают вне VPN. В остальных напрямую открываются ручные адреса и, при включённом RU-режиме, сайты .ru, .рф, .su и известные российские сервисы. Остальной трафик идёт через VPN. Изменения адресов и RU-режима применяются после переподключения.",
                 color = colors.onSurfaceVariant,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -776,7 +790,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
         if (pane == ExceptionsPane.Routes) {
             Text(
                 "Правила работают вместе: выбранные приложения полностью работают без VPN. " +
-                    "В остальных приложениях RU-сайты идут напрямую, а остальной трафик — через VPN. " +
+                    "В остальных приложениях действуют ручные правила и включённый RU-режим. Другой трафик идёт через VPN. " +
                     "В режиме Raw изменения сайтов применяются после переподключения. " +
                     "Системная функция Android «Блокировать без VPN» должна быть выключена.",
                 color = colors.onSurfaceVariant,
@@ -906,7 +920,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                     withContext(Dispatchers.IO) {
                                         val raw = settingsStore.bypassRoutes.first()
                                         val russian = settingsStore.russianSitesDirect.first()
-                                        BypassRoutes.buildAllowedIps(raw, context, russian)
+                                        BypassRoutes.preview(raw, context, russian)
                                     }
                                 } else null
                                 // Иначе остаётся старая подсказка «Обход сайтов выключен»
@@ -923,7 +937,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                                 }
                                 if (chosen == BypassShare.Scope.Apps || chosen == BypassShare.Scope.All) {
                                     TunnelManager.reloadAppRouting("импортирован список приложений")
-                                } else if (!isRawTunMode) {
+                                } else if (!usesAndroidTun) {
                                     TunnelManager.reloadWireGuard()
                                 }
                                 val warn = buildString {

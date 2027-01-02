@@ -25,8 +25,8 @@ import (
 	"github.com/cacggghp/vk-turn-proxy/pkg/proxy"
 	sharedspeedtest "github.com/cacggghp/vk-turn-proxy/pkg/speedtest"
 	"github.com/cacggghp/vk-turn-proxy/pkg/turnbind"
-	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 )
 
 const version = "shadow-link-android-core/0.1"
@@ -201,13 +201,12 @@ func main() {
 	fmt.Printf("║ MTU = %d\n", provision.MTU)
 	fmt.Println("╚════════════════")
 
-	tunFile, err := receiveTunFD(*tunSocket)
+	tunDev, err := receiveTun(*tunSocket)
 	if err != nil {
 		log.Fatalf("SHADOW_FATAL|tun_fd|%v", err)
 	}
-	defer tunFile.Close()
 
-	dev, err := attachWireGuard(tunFile, p, provision.UAPIConfig())
+	dev, err := attachWireGuard(tunDev, p, provision.UAPIConfig())
 	if err != nil {
 		log.Fatalf("SHADOW_FATAL|wireguard|%v", err)
 	}
@@ -566,21 +565,7 @@ func emitSpeedtest(prefix string, value any) {
 	fmt.Printf("%s|%s\n", prefix, payload)
 }
 
-func attachWireGuard(tunFile *os.File, p *proxy.Proxy, uapi string) (*device.Device, error) {
-	// Android's VpnService already owns and configures the interface. The
-	// regular Linux constructor opens a netlink monitor and changes MTU, both
-	// of which are denied by Android SELinux. Use wireguard-go's fd-only path
-	// and duplicate the descriptor so the Java bridge and WireGuard device
-	// have independent close lifetimes.
-	dupFD, err := unix.Dup(int(tunFile.Fd()))
-	if err != nil {
-		return nil, fmt.Errorf("duplicate TUN fd: %w", err)
-	}
-	tunDev, _, err := createUnmonitoredTUNFromFD(dupFD, tunFile)
-	if err != nil {
-		_ = unix.Close(dupFD)
-		return nil, fmt.Errorf("open TUN: %w", err)
-	}
+func attachWireGuard(tunDev tun.Device, p *proxy.Proxy, uapi string) (*device.Device, error) {
 	dev := device.NewDevice(tunDev, turnbind.NewTURNBind(p), device.NewLogger(device.LogLevelError, "(shadow-core) "))
 	if err := dev.IpcSet(uapi); err != nil {
 		dev.Close()
@@ -725,38 +710,6 @@ func publishStats(ctx context.Context, p *proxy.Proxy) {
 				stats.ActiveConns, trafficMB, downMB, upMB)
 		}
 	}
-}
-
-func receiveTunFD(path string) (*os.File, error) {
-	addr, err := net.ResolveUnixAddr("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	ln, err := net.ListenUnix("unix", addr)
-	if err != nil {
-		return nil, err
-	}
-	defer ln.Close()
-	conn, err := ln.AcceptUnix()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	buf := make([]byte, 4)
-	oob := make([]byte, unix.CmsgSpace(4))
-	_, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)
-	if err != nil {
-		return nil, err
-	}
-	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
-	if err != nil || len(msgs) == 0 {
-		return nil, errors.New("TUN descriptor control message missing")
-	}
-	fds, err := unix.ParseUnixRights(&msgs[0])
-	if err != nil || len(fds) == 0 {
-		return nil, errors.New("TUN descriptor missing")
-	}
-	return os.NewFile(uintptr(fds[0]), "android-tun"), nil
 }
 
 func splitNonEmpty(raw string) []string {

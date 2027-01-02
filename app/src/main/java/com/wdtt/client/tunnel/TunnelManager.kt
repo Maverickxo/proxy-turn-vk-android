@@ -1042,6 +1042,12 @@ object TunnelManager {
                     // Чистим лог от даты из Go (например, "2023/10/24 12:34:56.123456 [ВОРКЕР...")
                     val msgPrefixReplaced = line.replace(Regex("^\\d{4}/\\d{2}/\\d{2}\\s\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?\\s"), "")
                     val lineTrim = msgPrefixReplaced.trim()
+                    if (lineTrim.startsWith("SHADOW_DIRECT|")) {
+                        if (observedProcess === process) {
+                            lineTrim.substringAfter('|').toIntOrNull()?.let { RawTunVpnService.instance?.learned(it) }
+                        }
+                        return@forEachLine
+                    }
 
                     // SOCKS IPv6: туннель только IPv4 — клиент сам уйдёт на A-запись.
                     if (isBenignSocksIpv6Noise(lineTrim)) {
@@ -1537,7 +1543,7 @@ object TunnelManager {
                             } else {
                                 scope.launch(Dispatchers.Main) {
                                     try {
-                                        RawTunEngine.start(rawCtx, ip, dnsCsv, mtu, rawTunSockName)
+                                        RawTunEngine.start(rawCtx, ip, dnsCsv, mtu, rawTunSockName, usingShadowCore)
                                         markConnectionPipelineCompleted(ConnectionStep.RAW)
                                         finishConnectionPipeline()
                                         markTunnelReady()

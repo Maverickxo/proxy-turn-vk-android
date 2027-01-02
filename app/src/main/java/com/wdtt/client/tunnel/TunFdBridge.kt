@@ -51,7 +51,7 @@ object TunFdBridge {
      * этот шаг почти мгновенный, но страховка не помешает на медленных
      * устройствах/под нагрузкой).
      */
-    suspend fun sendOnce(name: String, pfd: ParcelFileDescriptor) = withContext(Dispatchers.IO) {
+    suspend fun sendOnce(name: String, pfd: ParcelFileDescriptor, policy: ByteArray? = null) = withContext(Dispatchers.IO) {
         var lastError: Throwable? = null
         for (attempt in 1..MAX_ATTEMPTS) {
             var client: LocalSocket? = null
@@ -60,9 +60,17 @@ object TunFdBridge {
                 client = LocalSocket()
                 client.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT))
                 diag("sendOnce попытка #$attempt: connect() OK, отправляю fd...")
+                check(client.peerCredentials.uid == android.os.Process.myUid())
                 client.setFileDescriptorsForSend(arrayOf(pfd.fileDescriptor))
-                // Сами байты не важны — факт отправки несёт ancillary-данные с fd.
-                client.outputStream.write(1)
+                client.outputStream.write(if (policy == null) 1 else 2)
+                if (policy != null) {
+                    require(policy.size in 1..65535)
+                    client.setFileDescriptorsForSend(null)
+                    java.io.DataOutputStream(client.outputStream).apply {
+                        writeShort(policy.size)
+                        write(policy)
+                    }
+                }
                 client.outputStream.flush()
                 diag("TUN fd отправлен в go_client через $name (попытка #$attempt)")
                 return@withContext

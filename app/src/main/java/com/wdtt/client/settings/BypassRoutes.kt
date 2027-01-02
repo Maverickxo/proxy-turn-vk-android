@@ -60,9 +60,6 @@ object BypassRoutes {
         "yandex.ru", "ya.ru", "vk.ru", "mail.ru", "ok.ru",
         "ozon.ru", "wildberries.ru", "avito.ru", "dzen.ru", "rutube.ru",
         "gosuslugi.ru", "rbc.ru", "sberbank.ru", "tbank.ru",
-        // Независимые RU-проверки нужны и как реальные сайты, и как контроль
-        // того, что трафик действительно вышел через провайдера, а не через VPN.
-        "lezhitli.ru", "reg.ru", "2ip.ru", "2ip.io",
     )
 
     private val resolveCache = ConcurrentHashMap<String, Pair<Long, Set<Ipv4Cidr>>>()
@@ -96,6 +93,7 @@ object BypassRoutes {
         val truncated: Boolean,
         /** Краткие строки «host → ip, ip» для подсказки в UI. */
         val resolvedPreview: List<String> = emptyList(),
+        val direct: List<Ipv4Cidr> = emptyList(),
     )
 
     fun parseRules(raw: String): List<String> {
@@ -115,23 +113,20 @@ object BypassRoutes {
         var s = raw.trim()
         if (s.isEmpty()) return s
         if (s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)) {
-            s = runCatching {
-                android.net.Uri.parse(s).host?.trim().orEmpty()
-            }.getOrDefault("")
+            s = runCatching { java.net.URI(s).host.orEmpty() }.getOrDefault("")
             if (s.isEmpty()) return raw.trim()
-        } else if ('/' in s) {
+        } else if ('/' in s && parseIpv4(s.substringBefore('/')) == null) {
             s = s.substringBefore('/').trim()
         }
-        return s.trim().trimEnd('.')
+        return s.trim().trimEnd('.').lowercase(Locale.ROOT)
     }
 
-    internal fun effectiveRules(raw: String, russianSitesDirect: Boolean): List<String> {
+    internal fun effectiveRules(raw: String, russianSitesDirect: Boolean, preset: RussianBypassRouteStore.Preset? = null): List<String> {
         val manual = limitRules(parseRules(raw))
         if (!russianSitesDirect) return manual
-        // TLD-маркеры ru/su/xn--p1ai/yandex используются iOS для динамического DNS-learning.
-        // WireGuard Android принимает только IP-маршруты, поэтому здесь резолвим тот же
-        // перечень известных сервисов и стартовых RU-хостов; он обновляется каждые 20 минут.
-        val presetHosts = (RUSSIAN_PRESET_SEED_HOSTS + RUSSIAN_PRESET_DOMAINS)
+        // Warm up known hosts. The shared core also learns other matching hosts during the session.
+        val presetHosts = ((preset?.seeds ?: RUSSIAN_PRESET_SEED_HOSTS) +
+            (preset?.domains ?: RUSSIAN_PRESET_DOMAINS) + listOf("lezhitli.ru", "reg.ru", "2ip.ru", "2ip.io"))
             .filter(::isDomainName)
         return (manual + presetHosts).distinct()
     }
@@ -220,17 +215,81 @@ object BypassRoutes {
         context: Context,
         russianSitesDirect: Boolean = false,
         protectedDns: Collection<String> = emptyList(),
-    ): BuildResult {
+    ): BuildResult = prepare(rawRules, context, russianSitesDirect, protectedDns).build(native = false)
+
+    internal fun preview(raw: String, context: Context, russian: Boolean): BuildResult =
+        prepare(raw, context, russian, emptyList()).build(native = android.os.Build.VERSION.SDK_INT >= 33)
+
+    internal data class Plan(
+        val manual: List<Ipv4Cidr>,
+        val seeds: List<Ipv4Cidr>,
+        val snapshot: List<Ipv4Cidr>,
+        val protected: List<Ipv4Cidr>,
+        val suffixes: List<String>,
+        val unresolved: List<String> = emptyList(),
+        val preview: List<String> = emptyList(),
+    ) {
+        fun build(native: Boolean): BuildResult {
+            // Fixed priority matters on Android 9–12 and legacy WireGuard where only
+            // the complement fits. No automatic exclusion may capture VPN DNS.
+            val excludes = (manual + seeds + snapshot).distinct().filter { route ->
+                route.prefixLen > 0 && protected.none { route.contains(it) }
+            }
+            if (excludes.isEmpty()) return BuildResult("0.0.0.0/0", 0, unresolved, false, preview)
+            if (native) {
+                val direct = compact(excludes)
+                if (direct == listOf(Ipv4Cidr.ALL)) return BuildResult("0.0.0.0/0", 0, unresolved, true, preview)
+                return BuildResult("0.0.0.0/0", direct.size, unresolved, false, preview, direct)
+            }
+            return legacy(excludes, unresolved, preview)
+        }
+    }
+
+    private fun compact(routes: List<Ipv4Cidr>): List<Ipv4Cidr> {
+        val result = mutableListOf<Ipv4Cidr>()
+        for (r in routes.sortedWith(compareBy({ it.network }, { it.prefixLen }))) {
+            if (result.lastOrNull()?.contains(r) == true) continue
+            var next = r
+            while (result.isNotEmpty()) {
+                val parent = result.last().tryMerge(next) ?: break
+                result.removeAt(result.lastIndex)
+                next = parent
+            }
+            result.add(next)
+        }
+        return result
+    }
+
+    internal fun suffixes(raw: String, russian: Boolean, preset: RussianBypassRouteStore.Preset? = null): List<String> {
+        val manual = limitRules(parseRules(raw)).filter { it.startsWith("*.") }
+            .map { it.drop(2) }.filter(::isDomainName)
+        return if (!russian) manual else manual + (preset?.domains ?: RUSSIAN_PRESET_DOMAINS).map { "domain:$it" }
+    }
+
+    internal fun domainPlan(
+        raw: String, russian: Boolean, preset: RussianBypassRouteStore.Preset?, dynamic: Boolean,
+    ): Pair<List<String>, List<String>> {
+        val rules = effectiveRules(raw, russian, preset)
+            .filterNot { dynamic && it.startsWith("*.") && isDomainName(it.drop(2)) }
+        return rules to if (dynamic) suffixes(raw, russian, preset) else emptyList()
+    }
+
+    internal fun prepare(
+        rawRules: String, context: Context, russianSitesDirect: Boolean, protectedDns: Collection<String>,
+        dynamic: Boolean = false,
+    ): Plan {
         val manualRules = limitRules(parseRules(rawRules)).toSet()
-        val rules = effectiveRules(rawRules, russianSitesDirect)
+        val preset = if (russianSitesDirect) RussianBypassRouteStore.preset(context) else null
+        val (rules, suffixes) = domainPlan(rawRules, russianSitesDirect, preset, dynamic)
         val russianPresetRules = if (russianSitesDirect) {
-            effectiveRules("", russianSitesDirect = true).toSet()
+            effectiveRules("", true, preset).toSet()
         } else {
             emptySet()
         }
-        if (rules.isEmpty()) {
-            return BuildResult("0.0.0.0/0", 0, emptyList(), false)
-        }
+        val protected = protectedDns.mapNotNull(::parseIpv4).map { Ipv4Cidr(it, 32) }
+        // A wildcard-only configuration has no static addresses but still
+        // needs a domain observer even when the Russian preset is off.
+        if (rules.isEmpty()) return Plan(emptyList(), emptyList(), emptyList(), protected, suffixes)
 
         val app = context.applicationContext
         val goDnsArg = runBlocking(Dispatchers.IO) {
@@ -271,43 +330,32 @@ object BypassRoutes {
             }
         }
 
-        // Prefer the validated remote snapshot when it is available.  The
-        // bundled domain/DNS fallback is still evaluated below, so a failed
-        // refresh never disables the existing routing behavior.
-        val validatedRussianRoutes = if (russianSitesDirect) {
-            RussianBypassRouteStore.snapshot(app, protectedDns)
-                .mapNotNull(RussianBypassRouteStore::parseCanonicalCidr)
-        } else {
-            emptyList()
-        }
-        val excludes = linkedSetOf<Ipv4Cidr>()
-        excludes.addAll(validatedRussianRoutes)
-        if (validatedRussianRoutes.isNotEmpty()) {
-            Log.d(TAG, "using ${validatedRussianRoutes.size} validated RU route(s) from last-good snapshot")
-        }
+        val manual = linkedSetOf<Ipv4Cidr>()
+        val seeds = linkedSetOf<Ipv4Cidr>()
         val unresolved = mutableListOf<String>()
-        val resolvedPreview = mutableListOf<String>()
-        var truncated = false
-
+        val preview = mutableListOf<String>()
         for (r in ruleResults) {
-            if (excludes.size >= MAX_EXCLUDE_PREFIXES) {
-                truncated = true
-                break
+            val userRule = r.rule in manualRules
+            val usable = r.cidrs.orEmpty().filter {
+                it.prefixLen > 0 && protected.none(it::contains) &&
+                    (!r.isDomain || !RussianBypassRouteStore.overlapsUnsafeLocalSpace(it))
             }
-            if (r.cidrs == null) {
-                // Не пугаем пользователя временным сбоем одного из встроенных CDN.
-                // Ошибки его собственных правил по-прежнему показываем в интерфейсе.
-                if (r.rule in manualRules) unresolved.add(r.rule)
-                continue
-            }
-            excludes.addAll(r.cidrs)
-            if (r.isDomain && resolvedPreview.size < 4) {
-                resolvedPreview.add(
-                    "${r.rule} → ${r.cidrs.take(4).joinToString { it.toString() }}"
-                )
+            if (usable.isEmpty() && userRule) unresolved.add(r.rule)
+            if (userRule) manual.addAll(usable) else seeds.addAll(usable)
+            if (r.isDomain && usable.isNotEmpty() && preview.size < 4) {
+                preview.add("${r.rule} → ${usable.take(4).joinToString()}")
             }
         }
+        val snapshot = if (russianSitesDirect) RussianBypassRouteStore.snapshot(app, protectedDns)
+            .mapNotNull(RussianBypassRouteStore::parseCanonicalCidr) else emptyList()
+        return Plan(manual.toList(), seeds.toList(), snapshot, protected,
+            suffixes, unresolved, preview)
+    }
 
+    private fun legacy(
+        excludes: List<Ipv4Cidr>, unresolved: List<String>, resolvedPreview: List<String>,
+    ): BuildResult {
+        var truncated = false
         val capped = excludes.take(MAX_EXCLUDE_PREFIXES)
         if (excludes.size > capped.size) truncated = true
 
@@ -336,22 +384,12 @@ object BypassRoutes {
             }
             allowed = best
             appliedExcludes = bestN
-            Log.w(
-                TAG,
-                "AllowedIPs limit: applied $appliedExcludes/${capped.size} excludes " +
-                    "(allowed=${allowed.size})"
-            )
         }
 
         if (allowed.isEmpty()) {
-            Log.w(TAG, "Bypass rules excluded entire IPv4 space; falling back to 0.0.0.0/0")
-            return BuildResult("0.0.0.0/0", appliedExcludes, unresolved, true)
+            return BuildResult("0.0.0.0/0", 0, unresolved, true)
         }
 
-        Log.d(
-            TAG,
-            "bypass excludes=${capped.size} applied=$appliedExcludes allowed=${allowed.size} unresolved=${unresolved.size} truncated=$truncated"
-        )
         return BuildResult(
             allowedIps = allowed.joinToString(", ") { it.toString() },
             excludeCount = appliedExcludes,
@@ -545,44 +583,7 @@ object BypassRoutes {
         return out
     }
 
-    private fun mergeCidrs(list: List<Ipv4Cidr>): List<Ipv4Cidr> {
-        if (list.isEmpty()) return emptyList()
-        val sorted = list.map { it.networkCidr() }.distinct().sortedWith(
-            compareBy<Ipv4Cidr> { it.prefixLen }.thenBy { it.network }
-        )
-        // Collapse: remove ranges fully contained in a broader one.
-        val kept = mutableListOf<Ipv4Cidr>()
-        for (c in sorted.sortedBy { it.prefixLen }) {
-            if (kept.any { it.contains(c) }) continue
-            kept.removeAll { c.contains(it) }
-            kept.add(c)
-        }
-        // Try pairwise merge of siblings.
-        var changed = true
-        var cur = kept.sortedWith(compareBy({ it.network }, { it.prefixLen })).toMutableList()
-        while (changed) {
-            changed = false
-            val next = mutableListOf<Ipv4Cidr>()
-            var i = 0
-            while (i < cur.size) {
-                if (i + 1 < cur.size) {
-                    val a = cur[i]
-                    val b = cur[i + 1]
-                    val merged = a.tryMerge(b)
-                    if (merged != null) {
-                        next.add(merged)
-                        i += 2
-                        changed = true
-                        continue
-                    }
-                }
-                next.add(cur[i])
-                i++
-            }
-            cur = next
-        }
-        return cur.sortedWith(compareBy({ it.network }, { it.prefixLen }))
-    }
+
 }
 
 /** IPv4 CIDR as network address (host bits zeroed) + prefix length. */

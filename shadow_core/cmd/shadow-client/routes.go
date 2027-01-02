@@ -19,7 +19,8 @@ import (
 )
 
 // Android keeps one interface throughout the session. A second protocol
-// variant adds a small local routing policy to the initial FD handoff.
+// variant adds a domain policy. Mode 3 keeps the same UID-checked socket
+// for ordered replacement of the optional RU subnet list.
 func receiveTun(path string) (tun.Device, error) {
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
@@ -30,7 +31,12 @@ func receiveTun(path string) (tun.Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			c.Close()
+		}
+	}()
 	if err := checkTunPeer(c); err != nil {
 		return nil, err
 	}
@@ -45,22 +51,46 @@ func receiveTun(path string) (tun.Device, error) {
 	if mode == 1 {
 		return dev, nil
 	}
-	var size uint16
-	if mode != 2 || binary.Read(c, binary.BigEndian, &size) != nil || size == 0 {
-		dev.Close()
-		return nil, errors.New("invalid routing options")
-	}
-	data := make([]byte, size)
-	if _, err = io.ReadFull(c, data); err != nil {
+	cfg, err := readRoutePolicy(c, mode)
+	if err != nil {
 		dev.Close()
 		return nil, err
 	}
+	r := wrapRoutes(dev, cfg)
+	if mode == 3 {
+		if cfg.Routes == nil || !r.replaceRemote(cfg.Routes) {
+			r.Close()
+			return nil, errors.New("invalid initial route snapshot")
+		}
+		c.SetReadDeadline(time.Time{})
+		r.updates = c
+		handedOff = true
+	}
+	return r, nil
+}
+
+func readRoutePolicy(c io.Reader, mode byte) (routePolicy, error) {
+	var size uint32
+	var err error
+	if mode == 3 {
+		err = binary.Read(c, binary.BigEndian, &size)
+	} else {
+		var n uint16
+		err = binary.Read(c, binary.BigEndian, &n)
+		size = uint32(n)
+	}
+	if err != nil || size == 0 || size > 256*1024 {
+		return routePolicy{}, errors.New("invalid routing options")
+	}
+	data := make([]byte, size)
+	if _, err = io.ReadFull(c, data); err != nil {
+		return routePolicy{}, err
+	}
 	var cfg routePolicy
 	if json.Unmarshal(data, &cfg) != nil || cfg.MTU < 576 || cfg.MTU > 65535 || len(cfg.Suffixes) == 0 {
-		dev.Close()
-		return nil, errors.New("invalid domain routing policy")
+		return routePolicy{}, errors.New("invalid domain routing policy")
 	}
-	return wrapRoutes(dev, cfg), nil
+	return cfg, nil
 }
 
 // The received descriptor is owned only by the native TUN. Kotlin keeps its
@@ -77,7 +107,7 @@ func receiveDevice(c *net.UnixConn) (byte, tun.Device, error) {
 		return 0, nil, errors.New("missing TUN descriptor")
 	}
 	fds, err := unix.ParseUnixRights(&msgs[0])
-	if err != nil || len(fds) != 1 || flags&unix.MSG_CTRUNC != 0 || n != 1 || (b[0] != 1 && b[0] != 2) {
+	if err != nil || len(fds) != 1 || flags&unix.MSG_CTRUNC != 0 || n != 1 || (b[0] != 1 && b[0] != 2 && b[0] != 3) {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
@@ -100,6 +130,7 @@ type routePolicy struct {
 	MTU       int
 	Suffixes  []string
 	Protected []netip.Addr
+	Routes    []netip.Prefix
 }
 
 // Never replace the Android TUN in response to DNS: re-establish can briefly
@@ -108,6 +139,8 @@ type routeTun struct {
 	tun.Device
 	cfg      routePolicy
 	observer *dnsbypass.Observer
+	updates  net.Conn
+	remote   atomic.Pointer[routeTable]
 	learned  atomic.Pointer[map[netip.Addr]bool]
 	mu       sync.Mutex
 	direct   *directStack
@@ -172,7 +205,12 @@ func (r *routeTun) apply(routes []string) bool {
 // must stay on the path used by its SYN even when its own SNI adds a rule.
 func (r *routeTun) forward(p []byte) bool {
 	ips := r.learned.Load()
-	if ips == nil || len(p) < 28 || p[0]>>4 != 4 || !(*ips)[netip.AddrFrom4([4]byte(p[16:20]))] {
+	if len(p) < 28 || p[0]>>4 != 4 {
+		return false
+	}
+	dst := netip.AddrFrom4([4]byte(p[16:20]))
+	match := (ips != nil && (*ips)[dst]) || r.remote.Load().contains(dst)
+	if !match && (p[9] != 6 || len(r.flows) == 0) {
 		return false
 	}
 	h := int(p[0]&15) * 4
@@ -191,6 +229,10 @@ func (r *routeTun) forward(p []byte) bool {
 		copy(key[:], p[12:20])
 		copy(key[8:], p[h:h+4])
 		syn := p[h+13]&0x12 == 2
+		if syn && !match {
+			delete(r.flows, key)
+			return false
+		}
 		if !syn && r.flows[key].IsZero() {
 			return false
 		}
@@ -252,6 +294,9 @@ func (r *routeTun) Close() error {
 		return nil
 	}
 	r.closed = true
+	if r.updates != nil {
+		r.updates.Close()
+	}
 	err := r.Device.Close()
 	if r.direct != nil {
 		r.direct.close()

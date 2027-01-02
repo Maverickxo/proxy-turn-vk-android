@@ -2,7 +2,13 @@ package com.wdtt.client
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +44,63 @@ internal object RussianBypassRouteStore {
     private const val REVALIDATED_AT = "revalidated_at"
     private val lock = Any()
     private var refreshing = false
+    private var refreshingDomains = false
+
+    internal fun remaining(now: Long, confirmed: Long, attempt: Long): Long {
+        fun wait(stamp: Long, interval: Long): Long {
+            if (stamp <= 0 || stamp > now) return 0L
+            return (interval - (now - stamp)).coerceAtLeast(0L)
+        }
+        return maxOf(wait(confirmed, SUCCESS_REFRESH_INTERVAL_MS), wait(attempt, FAILURE_RETRY_INTERVAL_MS))
+    }
+
+    // One retry per failure cycle. A reconnect uses the persisted timestamps,
+    // so it cannot turn a temporary GitHub outage into a busy loop.
+    internal suspend fun watch(
+        waitMillis: () -> Long,
+        refresh: suspend () -> RefreshOutcome,
+        onChange: suspend () -> Unit = {},
+        wait: suspend (Long) -> Unit = { delay(it) },
+    ) {
+        var retry = false
+        while (true) {
+            wait(waitMillis())
+            currentCoroutineContext().ensureActive()
+            val outcome = refresh()
+            currentCoroutineContext().ensureActive()
+            when (outcome) {
+                RefreshOutcome.FAILED -> {
+                    wait(if (retry) SUCCESS_REFRESH_INTERVAL_MS else FAILURE_RETRY_INTERVAL_MS)
+                    retry = !retry
+                }
+                RefreshOutcome.UPDATED -> {
+                    retry = false
+                    onChange()
+                }
+                RefreshOutcome.NOT_DUE -> {
+                    retry = false
+                    // A previous session may still be completing a download.
+                    if (waitMillis() == 0L) wait(FAILURE_RETRY_INTERVAL_MS)
+                }
+            }
+        }
+    }
+
+    suspend fun monitor(context: Context, onRoutesChanged: suspend () -> Unit) = coroutineScope {
+        val app = context.applicationContext
+        val metadata = app.getSharedPreferences(PREFS + "_metadata", Context.MODE_PRIVATE)
+        val domains = app.getSharedPreferences(PREFS + "_domains", Context.MODE_PRIVATE)
+        launch {
+            watch({
+                val checked = if (preset(app) == null) 0L else domains.getLong("checked", 0L)
+                remaining(System.currentTimeMillis(), checked, domains.getLong("attempt", 0L))
+            }, { refreshPreset(app) })
+        }
+        watch({
+            val checked = load(app)?.let { maxOf(it.confirmedAtMillis, metadata.getLong(REVALIDATED_AT, 0L)) }
+            remaining(System.currentTimeMillis(), checked ?: 0L, metadata.getLong(LAST_ATTEMPT_KEY, 0L))
+        }, { refreshIfDue(app) }, onRoutesChanged)
+    }
 
     /** Returns the validated copy, excluding routes that would bypass VPN DNS. */
     fun snapshot(context: Context, protectedDns: Collection<String> = emptyList()): List<String> {
@@ -78,11 +141,7 @@ internal object RussianBypassRouteStore {
                         maxOf(it.confirmedAtMillis, metadata.getLong(REVALIDATED_AT, 0L))
                     }
                     val lastAttempt = metadata.getLong(LAST_ATTEMPT_KEY, 0L)
-                    val successIsFresh = confirmedAt != null &&
-                        now - confirmedAt < SUCCESS_REFRESH_INTERVAL_MS
-                    val failureIsRecent = lastAttempt > 0L &&
-                        now - lastAttempt < FAILURE_RETRY_INTERVAL_MS
-                    if (!force && (successIsFresh || failureIsRecent)) {
+                    if (!force && remaining(now, confirmedAt ?: 0L, lastAttempt) > 0) {
                         false
                     } else {
                         refreshing = true
@@ -95,6 +154,7 @@ internal object RussianBypassRouteStore {
 
             try {
                 val payload = download()
+                currentCoroutineContext().ensureActive()
                 val routes = decodeAmnezia(payload) ?: throw IllegalArgumentException("invalid route list")
                 if (load(prefs.getString(CACHE_KEY, null))?.routes == routes) {
                     // Keep the large validated payload intact; only advance its freshness.
@@ -105,8 +165,11 @@ internal object RussianBypassRouteStore {
                 // The old value is replaced only after the complete payload has
                 // passed all structural, CIDR and unsafe-space checks.
                 prefs.edit().putString(CACHE_KEY, encoded).apply()
+                metadata.edit().remove(REVALIDATED_AT).apply()
                 Log.i(TAG, "validated RU route list updated: ${routes.size} routes")
                 RefreshOutcome.UPDATED
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "RU route refresh failed; retaining last-known-good copy: ${e.message}")
                 RefreshOutcome.FAILED
@@ -217,23 +280,32 @@ internal object RussianBypassRouteStore {
         context.getSharedPreferences(PREFS + "_domains", Context.MODE_PRIVATE).getString("preset", null)
     )
 
-    suspend fun refreshPreset(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun refreshPreset(context: Context): RefreshOutcome = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences(PREFS + "_domains", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
+        val previous = preset(context)
         synchronized(lock) {
-            if (now - prefs.getLong("checked", 0L) in 0 until SUCCESS_REFRESH_INTERVAL_MS ||
-                now - prefs.getLong("attempt", 0L) in 0 until FAILURE_RETRY_INTERVAL_MS
-            ) return@withContext
+            val checked = if (previous != null) prefs.getLong("checked", 0L) else 0L
+            if (refreshingDomains || remaining(now, checked, prefs.getLong("attempt", 0L)) > 0) {
+                return@withContext RefreshOutcome.NOT_DUE
+            }
+            refreshingDomains = true
             prefs.edit().putLong("attempt", now).apply()
         }
         try {
             val raw = download(PRESET_URL, PRESET_BYTES)
-            val next = decodePreset(raw) ?: return@withContext
-            if (next.version >= (preset(context)?.version ?: 1L)) {
-                prefs.edit().putString("preset", raw).putLong("checked", now).apply()
-            }
-        } catch (_: java.io.IOException) {
+            currentCoroutineContext().ensureActive()
+            val next = requireNotNull(decodePreset(raw))
+            require(next.version >= (previous?.version ?: 1L))
+            prefs.edit().putString("preset", raw).putLong("checked", now).apply()
+            if (previous == next) RefreshOutcome.NOT_DUE else RefreshOutcome.UPDATED
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             Log.w(TAG, "RU domains unavailable, keeping previous preset")
+            RefreshOutcome.FAILED
+        } finally {
+            synchronized(lock) { refreshingDomains = false }
         }
     }
 

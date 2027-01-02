@@ -10,6 +10,7 @@ import com.wireguard.config.Config
 import com.wireguard.config.Interface
 import com.wireguard.config.Peer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -26,6 +27,7 @@ class WireGuardHelper(context: Context) {
         const val EMPTY_WHITELIST_MESSAGE = "В режиме БС выберите хотя бы одно приложение"
         val wgMutex = Mutex()
         var sharedTunnel: WgTunnel? = null
+        var routeMonitor: Job? = null
         var disabledByEmptyWhitelist = false
     }
 
@@ -185,16 +187,13 @@ class WireGuardHelper(context: Context) {
                 TunnelManager.addNetworkLog("[ОБХОД] IP доменов изменились — обновляю маршруты VPN")
                 TunnelManager.reloadWireGuard()
             }
-            if (russianSitesDirect) {
-                // Refresh the optional remote list only after the tunnel is
-                // usable. A valid update is applied on the next WG reload;
-                // failures retain the previous snapshot and are non-fatal.
-                TunnelManager.scope.launch(Dispatchers.IO) {
-                    if (RussianBypassRouteStore.refreshIfDue(appContext) ==
-                        RussianBypassRouteStore.RefreshOutcome.UPDATED
-                    ) {
-                        TunnelManager.addNetworkLog("[ОБХОД] Обновлён проверенный список RU-маршрутов")
-                        TunnelManager.reloadWireGuard()
+            if (russianSitesDirect && !FORCE_FULL_TUNNEL) {
+                routeMonitor = TunnelManager.scope.launch(Dispatchers.IO) {
+                    RussianBypassRouteStore.monitor(appContext) {
+                        if (wgMutex.withLock { sharedTunnel === nextTunnel }) {
+                            TunnelManager.addNetworkLog("[ОБХОД] Обновлён проверенный список RU-маршрутов")
+                            TunnelManager.reloadWireGuard()
+                        }
                     }
                 }
             }
@@ -239,6 +238,8 @@ class WireGuardHelper(context: Context) {
     suspend fun stopTunnel() = wgMutex.withLock {
         withContext(Dispatchers.IO) {
             try {
+                routeMonitor?.cancel()
+                routeMonitor = null
                 BypassRoutes.stopAutoRefresh()
                 sharedTunnel?.let {
                     backend.setState(it, Tunnel.State.DOWN, null)
@@ -265,6 +266,8 @@ class WireGuardHelper(context: Context) {
     }
 
     private suspend fun stopSharedTunnel(reason: String) {
+        routeMonitor?.cancel()
+        routeMonitor = null
         sharedTunnel?.let { existingTunnel ->
             try {
                 backend.setState(existingTunnel, Tunnel.State.DOWN, null)

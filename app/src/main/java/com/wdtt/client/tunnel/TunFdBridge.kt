@@ -4,13 +4,35 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import kotlinx.coroutines.Dispatchers
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import org.json.JSONArray
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 private fun diag(message: String, isError: Boolean = false) {
     Log.i("TunFdBridge", message)
     runCatching { TunnelManager.addRawDiagLog(message, isError) }
+}
+
+internal data class TunPolicy(val bytes: ByteArray, val live: Boolean)
+
+/** A single writer owns this channel, scoped to one authenticated FD handoff. */
+internal class RouteUpdateChannel(private val socket: LocalSocket) : java.io.Closeable {
+    private val input = DataInputStream(socket.inputStream)
+    private val output = DataOutputStream(socket.outputStream)
+
+    fun awaitReady(): Int = input.readInt()
+
+    fun replace(routes: List<String>): Boolean {
+        val frame = JSONArray(routes).toString().toByteArray()
+        require(frame.size in 2..(128 * 1024))
+        output.writeInt(frame.size)
+        output.write(frame)
+        output.flush()
+        return input.readInt() == routes.size
+    }
+
+    override fun close() = socket.close()
 }
 
 /**
@@ -51,7 +73,16 @@ object TunFdBridge {
      * этот шаг почти мгновенный, но страховка не помешает на медленных
      * устройствах/под нагрузкой).
      */
-    suspend fun sendOnce(name: String, pfd: ParcelFileDescriptor, policy: ByteArray? = null) = withContext(Dispatchers.IO) {
+    internal suspend fun sendOnce(
+        name: String, pfd: ParcelFileDescriptor, policy: TunPolicy? = null,
+    ): RouteUpdateChannel? {
+        // Called on RawTunEngine's IO dispatcher. Do not lose the socket to
+        // prompt cancellation while switching coroutine dispatchers.
+        val mode = when {
+            policy == null -> 1
+            policy.live -> 3
+            else -> 2
+        }
         var lastError: Throwable? = null
         for (attempt in 1..MAX_ATTEMPTS) {
             var client: LocalSocket? = null
@@ -61,19 +92,21 @@ object TunFdBridge {
                 client.connect(LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT))
                 diag("sendOnce попытка #$attempt: connect() OK, отправляю fd...")
                 check(client.peerCredentials.uid == android.os.Process.myUid())
+                if (mode == 3) client.soTimeout = 8_000
                 client.setFileDescriptorsForSend(arrayOf(pfd.fileDescriptor))
-                client.outputStream.write(if (policy == null) 1 else 2)
+                client.outputStream.write(mode)
                 if (policy != null) {
-                    require(policy.size in 1..65535)
+                    require(policy.bytes.size in 1..(if (policy.live) 256 * 1024 else 65535))
                     client.setFileDescriptorsForSend(null)
-                    java.io.DataOutputStream(client.outputStream).apply {
-                        writeShort(policy.size)
-                        write(policy)
+                    DataOutputStream(client.outputStream).apply {
+                        if (policy.live) writeInt(policy.bytes.size) else writeShort(policy.bytes.size)
+                        write(policy.bytes)
                     }
                 }
                 client.outputStream.flush()
                 diag("TUN fd отправлен в go_client через $name (попытка #$attempt)")
-                return@withContext
+                if (policy?.live != true) return null
+                return RouteUpdateChannel(client).also { client = null }
             } catch (e: Exception) {
                 lastError = e
                 diag("sendOnce попытка #$attempt FAILED: ${e.javaClass.simpleName}: ${e.message}", isError = true)

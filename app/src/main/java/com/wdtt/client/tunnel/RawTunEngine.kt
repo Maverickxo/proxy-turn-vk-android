@@ -87,7 +87,8 @@ object RawTunEngine {
                 // здесь можно просто ждать без доп. таймаута поверх сокета.
                 try {
                     diag("TunFdBridge.sendOnce(sockName=$sockName) — waiting for go_client to connect and receive fd...")
-                    TunFdBridge.sendOnce(sockName, pfd, if (sharedCore) vpn.policyFor(pfd) else null)
+                    val channel = TunFdBridge.sendOnce(sockName, pfd, if (sharedCore) vpn.policyFor(pfd) else null)
+                    vpn.onHandoff(pfd, channel)
                     running = true
                     diag("TunFdBridge.sendOnce() returned OK — fd handed off to go_client")
                     TunnelManager.addNetworkLog("[RAW] TUN fd передан в go_client")
@@ -136,6 +137,7 @@ object RawTunEngine {
     suspend fun prepareForTransportRestart() = mutex.withLock {
         withContext(Dispatchers.IO) {
             running = false
+            RawTunVpnService.instance?.stopUpdates()
             reuseTunOnNextStart = RawTunVpnService.instance?.currentTunFd()?.fileDescriptor?.valid() == true
             diag("RAW TUN сохранён для мягкого перезапуска транспорта")
         }

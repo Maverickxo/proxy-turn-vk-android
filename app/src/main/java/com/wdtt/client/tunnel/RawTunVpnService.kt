@@ -12,8 +12,12 @@ import org.json.JSONObject
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import java.io.IOException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -90,7 +94,10 @@ class RawTunVpnService : VpnService() {
             if (locked) "" else raw, applicationContext, !locked && russian,
             dns + ip.substringBefore('/'), dynamic = sharedCore,
         )
-        val result = plan.build(native = Build.VERSION.SDK_INT >= 33)
+        val live = sharedCore && russian && !locked
+        // Only the shared engine can both add and withdraw subnets without
+        // replacing the platform VPN. Manual rules and seeds stay independent.
+        val result = plan.platformRoutes(native = Build.VERSION.SDK_INT >= 33, live = live)
         if (plan.unresolved.isNotEmpty()) diag("Не удалось применить правил: ${plan.unresolved.size}", true)
         val pfd = install(parseTunInterfaceAddress(ip), mtu, dns, result)
         synchronized(this) {
@@ -103,26 +110,93 @@ class RawTunVpnService : VpnService() {
                     .put("MTU", mtu)
                     .put("Suffixes", JSONArray(plan.suffixes))
                     .put("Protected", JSONArray(plan.protected.map { it.toString().substringBefore('/') }))
-                    .toString().toByteArray()
             }
-            routeState.value = RouteStatus(!locked && russian, result.excludeCount, 0, result.truncated, locked)
-            diag("VPN routes: ru=${!locked && russian} applied=${result.excludeCount} truncated=${result.truncated} lockdown=$locked")
-        }
-        if (!locked && russian) {
-            TunnelManager.scope.launch(Dispatchers.IO) { RussianBypassRouteStore.refreshPreset(applicationContext) }
-            TunnelManager.scope.launch(Dispatchers.IO) { RussianBypassRouteStore.refreshIfDue(applicationContext) }
+            protectedIps = plan.protected.map { it.toString().substringBefore('/') }
+            staticCount = result.excludeCount
+            routeState.value = RouteStatus(!locked && russian, staticCount, 0, result.truncated, locked)
+            diag("VPN routes: ru=${!locked && russian} static=$staticCount live=$live truncated=${result.truncated} lockdown=$locked")
         }
         return pfd
     }
 
     private fun lockdown() = Build.VERSION.SDK_INT >= 29 && isLockdownEnabled
 
-    private var policy: ByteArray? = null
+    private var policy: JSONObject? = null
+    private var protectedIps: List<String> = emptyList()
+    private var staticCount = 0
+    private var updates: Job? = null
+    private var channel: RouteUpdateChannel? = null
 
     @Synchronized
-    internal fun policyFor(initial: ParcelFileDescriptor): ByteArray? {
+    internal fun policyFor(initial: ParcelFileDescriptor): TunPolicy? {
         check(initial === tunFd)
-        return policy?.takeUnless { lockdown() }
+        val cfg = policy?.takeUnless { lockdown() } ?: return null
+        val live = routeState.value?.russian == true
+        if (live) cfg.put("Routes", JSONArray(RussianBypassRouteStore.snapshot(applicationContext, protectedIps)))
+        return TunPolicy(cfg.toString().toByteArray(), live)
+    }
+
+    @Synchronized
+    internal fun stopUpdates() {
+        updates?.cancel()
+        updates = null
+        runCatching { channel?.close() }
+        channel = null
+    }
+
+    @Synchronized
+    internal fun onHandoff(fd: ParcelFileDescriptor, next: RouteUpdateChannel?) {
+        if (fd !== tunFd || routeState.value?.russian != true || lockdown()) {
+            runCatching { next?.close() }
+            return
+        }
+        stopUpdates()
+        channel = next
+        routeState.value = routeState.value?.copy(learned = 0)
+        val protected = protectedIps
+        updates = TunnelManager.scope.launch(Dispatchers.IO) {
+            try {
+                // A failed control channel must not disable GitHub checks or
+                // restart a working VPN. Keep saving validated updates to disk.
+                var writable = next != null
+                if (next != null) {
+                    try {
+                        recordSnapshot(next, next.awaitReady())
+                    } catch (_: IOException) {
+                        writable = false
+                    }
+                }
+                RussianBypassRouteStore.monitor(applicationContext) {
+                    if (!isActive || lockdown()) return@monitor
+                    if (next != null && writable) {
+                        val routes = RussianBypassRouteStore.snapshot(applicationContext, protected)
+                        try {
+                            if (next.replace(routes)) {
+                                recordSnapshot(next, routes.size)
+                                return@monitor
+                            }
+                        } catch (_: IOException) {
+                            writable = false
+                        }
+                    }
+                    if (isActive) diag("RU: новый список сохранён до следующего подключения")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (isActive) diag("RU: обновление маршрутов отложено до следующего подключения", true)
+            } finally {
+                runCatching { next?.close() }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun recordSnapshot(source: RouteUpdateChannel, count: Int) {
+        if (source !== channel || count !in 0..RussianBypassRouteStore.MAXIMUM_ROUTES) return
+        val status = routeState.value ?: return
+        routeState.value = status.copy(count = staticCount + count)
+        diag("RU: применено сетей из списка GitHub: $count")
     }
 
     @Synchronized
@@ -213,7 +287,9 @@ class RawTunVpnService : VpnService() {
 
     @Synchronized
     fun closeTun() {
+        stopUpdates()
         policy = null
+        protectedIps = emptyList()
         routeState.value = null
         runCatching { tunFd?.close() }
         tunFd = null

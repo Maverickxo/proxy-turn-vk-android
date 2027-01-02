@@ -37,6 +37,14 @@ func TestRoutePolicyProtectsOtherDestinations(t *testing.T) {
 }
 
 func TestStableTunSplit(t *testing.T) {
+	testTunSplit(t, "learned")
+}
+
+func TestRemoteTunSplit(t *testing.T) {
+	testTunSplit(t, "github")
+}
+
+func testTunSplit(t *testing.T, source string) {
 	for _, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
 			dev, n, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil, 1280)
@@ -45,7 +53,11 @@ func TestStableTunSplit(t *testing.T) {
 			}
 			r := wrapRoutes(dev, routePolicy{MTU: 1280})
 			defer r.Close()
-			if !r.apply([]string{"203.0.113.8/32"}) {
+			if source == "github" {
+				if !r.replaceRemote([]netip.Prefix{netip.MustParsePrefix("203.0.113.8/32")}) {
+					t.Fatal("github install")
+				}
+			} else if !r.apply([]string{"203.0.113.8/32"}) {
 				t.Fatal("install")
 			}
 			r.direct.dial = func(_ context.Context, proto, addr string) (net.Conn, error) {
@@ -94,7 +106,22 @@ func TestStableTunSplit(t *testing.T) {
 			if _, err = io.ReadFull(conn, buf); err != nil || string(buf) != "direct" {
 				t.Fatalf("reply %q, err %v", buf, err)
 			}
-			for _, target := range []string{"203.0.113.9:443", "203.0.113.8:53"} {
+			targets := []string{"203.0.113.9:443", "203.0.113.8:53"}
+			if source == "github" {
+				if !r.replaceRemote([]netip.Prefix{netip.MustParsePrefix("203.0.113.64/26")}) {
+					t.Fatal("withdrawal")
+				}
+				targets = append(targets, "203.0.113.8:444")
+				if network == "tcp" {
+					if _, err = conn.Write([]byte("second")); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = io.ReadFull(conn, buf); err != nil || string(buf) != "second" {
+						t.Fatal("existing TCP flow interrupted")
+					}
+				}
+			}
+			for _, target := range targets {
 				addr := netip.MustParseAddrPort(target)
 				other, err := n.DialUDPAddrPort(netip.AddrPort{}, addr)
 				if err != nil {

@@ -229,6 +229,9 @@ object BypassRoutes {
         val unresolved: List<String> = emptyList(),
         val preview: List<String> = emptyList(),
     ) {
+        fun platformRoutes(native: Boolean, live: Boolean): BuildResult =
+            (if (live) copy(snapshot = emptyList()) else this).build(native)
+
         fun build(native: Boolean): BuildResult {
             // Fixed priority matters on Android 9–12 and legacy WireGuard where only
             // the complement fits. No automatic exclusion may capture VPN DNS.
@@ -346,7 +349,9 @@ object BypassRoutes {
                 preview.add("${r.rule} → ${usable.take(4).joinToString()}")
             }
         }
-        val snapshot = if (russianSitesDirect) RussianBypassRouteStore.snapshot(app, protectedDns)
+        // The shared engine reads its replaceable copy exactly once at FD
+        // handoff, including when a transport restart reuses the platform TUN.
+        val snapshot = if (russianSitesDirect && !dynamic) RussianBypassRouteStore.snapshot(app, protectedDns)
             .mapNotNull(RussianBypassRouteStore::parseCanonicalCidr) else emptyList()
         return Plan(manual.toList(), seeds.toList(), snapshot, protected,
             suffixes, unresolved, preview)

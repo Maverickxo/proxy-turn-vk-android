@@ -227,6 +227,9 @@ func main() {
 		log.Fatalf("SHADOW_FATAL|wireguard|%v", err)
 	}
 	defer dev.Close()
+	if r, ok := tunDev.(*routeTun); ok && r.updates != nil {
+		go r.serveUpdates()
+	}
 	fmt.Println("SHADOW_READY|vpn")
 
 	<-ctx.Done()

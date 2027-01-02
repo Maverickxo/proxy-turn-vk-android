@@ -87,7 +87,7 @@ object TunnelManager {
     // 100% защита от утечек: единый управляемый глобальный Scope
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var process: Process? = null
+    @Volatile private var process: Process? = null
     /** Monotonic run identity prevents a cancelled start from tearing down a
      * newer process that replaced it. */
     @Volatile private var processGeneration = 0L
@@ -247,10 +247,7 @@ object TunnelManager {
     private var stopJob: Job? = null
     private var pipelineHideJob: Job? = null
     private var pipelineStepTimeoutJob: Job? = null
-    @Volatile
-    private var connectingStartedAtMs = 0L
     private val startGate = Any()
-    private const val CONNECT_STOP_GRACE_MS = 2_500L
     /** После успешного подключения схема скрывается, чтобы не занимать логи. */
     private const val PIPELINE_HIDE_AFTER_SUCCESS_MS = 4_000L
     /** Лимит на один шаг схемы (кроме Потоков и Капчи). */
@@ -268,7 +265,6 @@ object TunnelManager {
     /** Сразу показывает статус на вкладке «Логи», ещё до старта сервиса / VK auth. */
     fun beginConnecting(hint: String = "Подключение…") {
         if (running.value) return
-        connectingStartedAtMs = System.currentTimeMillis()
         isConnecting.value = true
         stats.value = hint
         val ctx = lastContext?.get()
@@ -310,7 +306,7 @@ object TunnelManager {
 
     fun cancelConnectingIfNeeded() {
         if (!isConnecting.value || running.value) return
-        stop(force = true)
+        stop()
     }
 
     fun clearUnreadErrors() {
@@ -421,12 +417,13 @@ object TunnelManager {
                 android.util.Log.d("WDTT", "start() ignored: connect already in progress")
                 return false
             }
+            if (isSwitching && (currentParams !== params || activeGeneration == 0L)) return false
             startGeneration += 1L
+            activeGeneration = startGeneration
             startGeneration
         }
         
         val appContext = context.applicationContext // Защита от Memory Leak
-        activeGeneration = generation
 
         // A preflight failure occurs before pb.start assigns processGeneration.
         // Only the attempt that failed may clear its connecting state.
@@ -450,7 +447,6 @@ object TunnelManager {
             automaticVkAuthEscalated = false
             resetConnectionPipeline()
             config.value = null
-            connectingStartedAtMs = System.currentTimeMillis()
             isConnecting.value = true
             stats.value = "Подключение…"
             
@@ -714,66 +710,15 @@ object TunnelManager {
                 }
 
                 setConnectionPipelineCurrent(ConnectionStep.DNS)
-                var dnsProbe = GoDnsProbe.check(params.goDnsArg, networkDns = networkDns)
-                if (isSwitching && !dnsProbe.reachable) {
-                    for (attempt in 2..4) {
-                        updateLog(
-                            "go_dns_reconnect_wait",
-                            "[СЕТЬ] DNS ещё не готов после смены сети. Повторяем проверку ($attempt/4)...",
-                            50,
-                            false,
-                        )
-                        delay(2_000)
-                        dnsProbe = GoDnsProbe.check(params.goDnsArg, networkDns = networkDns)
-                        if (dnsProbe.reachable) break
+                // login.vk.ru is not a prerequisite for WorkSpace or cached
+                // TURN. Keep the original host for broker identity checks.
+                if (usingShadowCore) {
+                    val resolved = AppDnsResolver.preparedPeer(params.goDnsArg, params.peer)
+                    if (resolved != params.peer) {
+                        cmd.addAll(listOf("-peer-ip", PeerAddress.host(resolved)))
                     }
                 }
-                if (!dnsProbe.reachable) {
-                    // Запасной вариант: для обычного выбора — DNS сети, для
-                    // «Операторского» — Яндекс. Go-клиент переключается так же.
-                    val isOperator = params.goDnsArg.trim().equals("operator", ignoreCase = true)
-                    val fallback = when {
-                        isOperator -> GoDnsProbe.check("yandex")
-                        networkDns.isNotEmpty() -> GoDnsProbe.checkServers("DNS сети", networkDns)
-                        else -> null
-                    }
-                    if (fallback?.reachable == true) {
-                        updateLog(
-                            "go_dns_fallback",
-                            "[СЕТЬ] ${dnsProbe.title} не отвечает — используем ${fallback.title} (${fallback.okHosts.joinToString(", ")})",
-                            50,
-                            false
-                        )
-                        dnsProbe = fallback
-                    } else if (fallback != null) {
-                        updateLog(
-                            "go_dns_fallback_fail",
-                            "[СЕТЬ] Запасной ${fallback.title} тоже недоступен: ${fallback.statusText}",
-                            50,
-                            true
-                        )
-                    }
-                }
-                if (!dnsProbe.reachable) {
-                    updateLog(
-                        "go_dns_precheck_fail",
-                        "[СЕТЬ] DNS недоступен: ${dnsProbe.statusText}",
-                        50,
-                        true
-                    )
-                    failConnectionPipeline(ConnectionStep.DNS)
-                    updateLog(
-                        "go_dns_tip",
-                        "[СЕТЬ] Смените DNS в ⚙️ → Сеть (Операторский / Яндекс / Cloudflare / Google / DoH / Свой)",
-                        50,
-                        true
-                    )
-                    abortStart("DNS недоступен")
-                    return@launch
-                } else {
-                    updateLog("go_dns_precheck_ok", "[СЕТЬ] DNS доступен: ${dnsProbe.statusText}", 1, false)
-                    advanceConnectionPipeline(ConnectionStep.DNS, ConnectionStep.VK)
-                }
+                advanceConnectionPipeline(ConnectionStep.DNS, ConnectionStep.VK)
 
                 if (!usingShadowCore && vkAuthorizationMode == VKAuthorizationMode.AUTHORIZED) {
                     try {
@@ -865,8 +810,15 @@ object TunnelManager {
                     }
                 }
                 if (!isActive || generation != activeGeneration) return@launch
-                process = pb.start()
-                processGeneration = generation
+                val child = pb.start()
+                synchronized(startGate) {
+                    if (!isActive || generation != activeGeneration) {
+                        child.destroyForcibly()
+                        return@launch
+                    }
+                    process = child
+                    processGeneration = generation
+                }
                 sendTelemetryPolicy()
                 synchronized(goStdinLock) {
                     if (pendingManualDiag && writeGoCommand("DIAG")) pendingManualDiag = false
@@ -887,8 +839,11 @@ object TunnelManager {
                 // должен сначала получить RAWCONF/WireGuard-конфиг и передать
                 // TUN fd. До этого главная остаётся в состоянии подключения.
                 stats.value = "Настройка VPN…"
-                startLogReader()
-                startWatchdog(appContext, params)
+                synchronized(startGate) {
+                    if (!isActive || generation != activeGeneration) return@launch
+                    startLogReader()
+                    startWatchdog(appContext, params)
+                }
 
             } catch (e: kotlinx.coroutines.CancellationException) {
                 if (!isSwitching) {
@@ -999,7 +954,7 @@ object TunnelManager {
         updateLog("reconnect_fail", "❌ Переподключение не удалось: $reason", 99, true)
         scope.launch(Dispatchers.Main) {
             wgHelper?.stopTunnel()
-            stop(force = true)
+            stop()
         }
     }
 
@@ -1017,6 +972,7 @@ object TunnelManager {
 
     @SuppressLint("StaticFieldLeak")
     private fun startLogReader() {
+        val generation = processGeneration
         readerJob = scope.launch {
             val observedProcess = process ?: return@launch
             val reader = observedProcess.inputStream.bufferedReader()
@@ -1029,6 +985,7 @@ object TunnelManager {
                 var lastResetTime = System.currentTimeMillis()
 
                 reader.forEachLine { line ->
+                    if (!isActive || generation != activeGeneration || observedProcess !== process) throw CancellationException("obsolete tunnel reader")
                     // Периодический сброс счетчиков ошибок (раз в 60 сек)
                     val now = System.currentTimeMillis()
                     if (now - lastResetTime > 60000) {
@@ -1541,13 +1498,17 @@ object TunnelManager {
                                 failConnectionPipeline(ConnectionStep.RAW)
                                 updateLog("rawtun_conf_error", "[RAW] Некорректный конфиг от сервера или нет контекста", 99, true)
                             } else {
-                                scope.launch(Dispatchers.Main) {
+                                launch(Dispatchers.Main) install@{
+                                    if (generation != activeGeneration || observedProcess !== process) return@install
                                     try {
                                         RawTunEngine.start(rawCtx, ip, dnsCsv, mtu, rawTunSockName, usingShadowCore)
+                                        if (!isActive || generation != activeGeneration) return@install
                                         markConnectionPipelineCompleted(ConnectionStep.RAW)
                                         finishConnectionPipeline()
                                         markTunnelReady()
                                         stats.value = "RAW $ip"
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         failConnectionPipeline(ConnectionStep.RAW)
                                         val msg = "Ошибка запуска raw-VPN: ${e.readableMessage()}"
@@ -1600,7 +1561,8 @@ object TunnelManager {
                                 // Userspace WG + SOCKS поднимает Go; Android VPN не трогаем.
                                 updateLog("socks_wg_conf", "[SOCKS] Конфиг получен, ждём локальный прокси…", 1, false)
                             } else {
-                                scope.launch(Dispatchers.Main) {
+                                launch(Dispatchers.Main) install@{
+                                    if (generation != activeGeneration || observedProcess !== process) return@install
                                     try {
                                         val keepExisting = keepWireGuardOnNextConfig &&
                                             preservedWireGuardConfig == configStr &&
@@ -1612,9 +1574,12 @@ object TunnelManager {
                                         } else {
                                             updateLog("network_wg_kept", "[VPN] WireGuard-интерфейс сохранён при перезапуске транспорта", 1, false)
                                         }
+                                        if (!isActive || generation != activeGeneration) return@install
                                         markConnectionPipelineCompleted(ConnectionStep.VPN)
                                         finishConnectionPipeline()
                                         markTunnelReady()
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         failConnectionPipeline(ConnectionStep.VPN)
                                         val msg = "Ошибка запуска VPN: ${e.readableMessage()}"
@@ -1642,14 +1607,14 @@ object TunnelManager {
                     }
                 }
             } catch (e: Exception) {
-                if (!transportRestartInProgress) {
+                if (!transportRestartInProgress && generation == activeGeneration) {
                     updateLog("sys_error", "Процесс остановлен: ${e.message}", -1, true)
                 }
             } finally {
                 // Если процесс умер сам, ловим код выхода
                 try {
                     val exitCode = observedProcess.exitValue()
-                    if (exitCode != 0 && !transportRestartInProgress) {
+                    if (exitCode != 0 && !transportRestartInProgress && generation == activeGeneration) {
                         updateLog("sys_exit", "Процесс крашнулся с кодом $exitCode", 99, true)
                     }
                 } catch (_: IllegalThreadStateException) {
@@ -1657,7 +1622,7 @@ object TunnelManager {
                         observedProcess.destroy()
                     }
                 }
-                if (process === observedProcess) {
+                if (process === observedProcess && generation == activeGeneration) {
                     process = null
                     interruptDiagnostics()
                     if (!transportRestartInProgress) {
@@ -1758,7 +1723,7 @@ object TunnelManager {
         markRunning(false)
         isConnecting.value = false
         activeWorkers.value = 0
-        stop(force = true)
+        stop()
     }
 
     private fun handleHashError() {
@@ -1910,6 +1875,7 @@ object TunnelManager {
 
         scope.launch {
             reconnectMutex.withLock {
+                if (params !== currentParams || activeGeneration == 0L) return@withLock
                 val now = System.currentTimeMillis()
                 if (!force && now - lastReconnectAtMs < MIN_RECONNECT_INTERVAL_MS) {
                     updateLog("reconnect_skip", "Переподключение уже выполняется…", 50, false)
@@ -1944,6 +1910,7 @@ object TunnelManager {
                             }
                         }
                     }
+                    if (params !== currentParams || activeGeneration == 0L) return@withLock
                     activeWorkers.value = 0
                     processStartedAtMs = 0L
                     lastActiveAtMs = 0L
@@ -2115,13 +2082,11 @@ object TunnelManager {
         updateLog("internal_${message.hashCode()}", message, 50, false)
     }
 
-    fun stop(force: Boolean = false) {
-        if (!force && isConnecting.value && !running.value) {
-            val age = System.currentTimeMillis() - connectingStartedAtMs
-            if (age in 0 until CONNECT_STOP_GRACE_MS) {
-                android.util.Log.w("WDTT", "Ignoring STOP during connect grace (${age}ms)")
-                return
-            }
+    fun stop() {
+        // Notification tokens are checked by TunnelService. A current STOP
+        // must win even if it races ProcessBuilder.start or a late RAWCONF.
+        val generationSnapshot = synchronized(startGate) {
+            activeGeneration.also { activeGeneration = 0L }
         }
         saveRemainingTraffic()
         startJob?.cancel()
@@ -2164,8 +2129,6 @@ object TunnelManager {
         val wgHelperSnapshot = wgHelper
         val shadowCoreSnapshot = usingShadowCore
         val processSnapshot = process
-        val generationSnapshot = activeGeneration
-        activeGeneration = 0L
         currentParams = null
         stopJob = scope.launch(Dispatchers.IO) {
             runCatching { stopGoProcessGracefully(processSnapshot) }
@@ -2435,7 +2398,7 @@ object TunnelManager {
                     }
                 }
                 val authorizedParams = params.copy(vkAuthMode = VKAuthorizationMode.AUTHORIZED.storedValue)
-                stop(force = true)
+                stop()
                 delay(150)
                 start(ctx, authorizedParams, forceStart = true)
                 return

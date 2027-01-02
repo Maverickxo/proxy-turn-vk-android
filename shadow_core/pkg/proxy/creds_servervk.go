@@ -91,6 +91,14 @@ func serverVKCacheMode() string {
 }
 
 func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCreds, error) {
+	// Leave time for TURN allocation and handshake inside the app's VK step.
+	// Only shorten the live request if this exact room has a usable fallback.
+	parent := ctx
+	if cached, _ := cachedServerVKCreds(c, hash, nil); cached != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
 	body, _ := json.Marshal(map[string]string{"password": c.Password, "deviceID": c.DeviceID, "operation": "turn", "requestID": uuid.NewString(), "hash": hash})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
@@ -99,6 +107,9 @@ func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCr
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := serverVKHTTPClient.Do(req)
 	if err != nil {
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
 		return cachedServerVKCreds(c, hash, errors.New("server VK unavailable"))
 	}
 	defer resp.Body.Close()
@@ -113,7 +124,10 @@ func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCr
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&result) != nil {
 		failure := errors.New("server VK invalid response")
-		if resp.StatusCode >= 500 {
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
+		if resp.StatusCode >= 500 || (resp.StatusCode == 200 && ctx.Err() == context.DeadlineExceeded) {
 			return cachedServerVKCreds(c, hash, failure)
 		}
 		return nil, failure
@@ -123,7 +137,8 @@ func serverVKCreds(ctx context.Context, c *ServerVKConfig, hash string) (*TURNCr
 	}
 	if !result.OK || resp.StatusCode != 200 || result.TURN == nil {
 		failure := errors.New("server VK access unavailable")
-		if resp.StatusCode >= 500 || result.Code == "unavailable" || result.Code == "server_timeout" || result.Code == "provider_unavailable" {
+		temporary := result.Code == "unavailable" || result.Code == "server_timeout" || result.Code == "provider_unavailable"
+		if parent.Err() == nil && (resp.StatusCode >= 500 && result.Code == "" || temporary && (resp.StatusCode == 200 || resp.StatusCode >= 500)) {
 			return cachedServerVKCreds(c, hash, failure)
 		}
 		return nil, failure

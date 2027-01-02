@@ -139,3 +139,37 @@ func TestServerVKExplicitDenialNeverUsesCache(t *testing.T) {
 		t.Fatal("explicit broker denial unexpectedly used cached TURN")
 	}
 }
+
+func TestServerVKFailurePolicyWithCache(t *testing.T) {
+	old := serverVKHTTPClient
+	t.Cleanup(func() { serverVKHTTPClient = old })
+	c := brokerConfig()
+	h := c.Hashes[0]
+	c.CachedTurns = map[string]ServerVKCachedTURN{h: {Username: "4102444800:fixture", Password: "fixture", Addresses: []string{"relay.invalid:3478"}}}
+	for _, test := range []struct {
+		status int
+		code   string
+		accept bool
+	}{
+		{503, "access_disabled", false}, {500, "device_bound", false}, {503, "access_expired", false},
+		{503, "traffic_limit", false}, {503, "unauthorized", false}, {403, "unavailable", false},
+		{503, "server_timeout", true}, {503, "server_vk_session_expired", false},
+	} {
+		serverVKHTTPClient = &http.Client{Transport: brokerRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if _, ok := r.Context().Deadline(); !ok {
+				t.Fatal("missing cached deadline")
+			}
+			return &http.Response{StatusCode: test.status, Body: io.NopCloser(strings.NewReader(`{"ok":false,"code":"` + test.code + `"}`)), Header: make(http.Header)}, nil
+		})}
+		got, err := serverVKCreds(context.Background(), c, h)
+		if (got != nil) != test.accept || (err == nil) != test.accept {
+			t.Errorf("wrong fallback for %s", test.code)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	serverVKHTTPClient = &http.Client{Transport: brokerRoundTrip(func(r *http.Request) (*http.Response, error) { return nil, context.Canceled })}
+	if got, err := serverVKCreds(ctx, c, h); got != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled attempt used cache")
+	}
+}

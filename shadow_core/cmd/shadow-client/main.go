@@ -57,7 +57,8 @@ func main() {
 	_ = flag.String("captcha-mode", "", "compatibility: captcha UI is provided by Kotlin")
 	vkAuthMode := flag.String("vk-auth", "anonymous", "automatic, anonymous, or authorized")
 	_ = flag.String("vk-anon-path", "", "compatibility")
-	_ = flag.String("go-dns", "", "compatibility")
+	peerIP := flag.String("peer-ip", "", "IPv4 resolved for this peer by the selected Android resolver")
+	_ = flag.String("go-dns", "", "already applied by Android")
 	_ = flag.String("dns-fallback", "", "compatibility")
 	_ = flag.String("obfs", "", "compatibility")
 	_ = flag.String("diag-trigger", "", "compatibility")
@@ -67,11 +68,17 @@ func main() {
 	_ = flag.Bool("notls", false, "compatibility")
 	showVersion := flag.Bool("version", false, "print core version")
 	checkHashes := flag.Bool("check-hashes", false, "check VK hashes through the authorized VK session")
+	checkAccount := flag.Bool("check-account", false, "check the selected account via stdin")
 	checkWorkspace := flag.Bool("check-workspace", false, "test the WorkSpace connection from stdin")
 	speedtestRun := flag.String("speedtest-run", "", "run the shared iOS/Android speed test from JSON config")
 	speedtestServers := flag.Bool("speedtest-servers", false, "list nearby speed-test servers")
 	speedtestFind := flag.String("speedtest-find", "", "find speed-test servers by id or keyword")
 	flag.Parse()
+	if *checkAccount {
+		log.SetOutput(io.Discard)
+		runAccountCheck(os.Stdin, os.Stdout)
+		return
+	}
 	if *checkWorkspace {
 		log.SetOutput(io.Discard)
 		runWorkspaceCheck(os.Stdin, os.Stdout)
@@ -149,8 +156,17 @@ func main() {
 		}
 	}
 
+	endpoint := *peer
+	if *peerIP != "" {
+		host, port, err := net.SplitHostPort(*peer)
+		ip := net.ParseIP(*peerIP)
+		if err != nil || net.ParseIP(host) != nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsMulticast() {
+			log.Fatal("shadow core: invalid peer resolution")
+		}
+		endpoint = net.JoinHostPort(ip.String(), port)
+	}
 	p := proxy.NewProxy(proxy.Config{
-		PeerAddr:      *peer,
+		PeerAddr:      endpoint,
 		VKLink:        links[0],
 		VKLinks:       links,
 		TurnServers:   splitNonEmpty(*turnServers),

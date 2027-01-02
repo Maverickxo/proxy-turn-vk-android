@@ -181,7 +181,7 @@ fun ProfilesTab(
                 val effectiveHashes = profile.effectiveVkHashes(globalHashes)
                 val profileWithHashes = profile.copy(vkHashes = effectiveHashes)
                 val result = com.wdtt.client.PingHelper.measurePing(context, profileWithHashes)
-                pingResults[profile.id] = result
+                pingResults[com.wdtt.client.ProfileDiagnostics.key(profile, effectiveHashes)] = result
             } finally {
                 pingingState[profile.id] = false
                 pingJobs.remove(profile.id)
@@ -195,12 +195,12 @@ fun ProfilesTab(
 
     fun checkProfile(profile: ConnectionProfile) {
         diagProfileId = profile.id
-        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
+        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile, globalHashes)) return
         val effectiveHashes = profile.effectiveVkHashes(globalHashes)
         // Не rememberCoroutineScope: уход с вкладки не должен обрывать проверку.
         com.wdtt.client.TunnelManager.scope.launch {
             val rtt = com.wdtt.client.ProfileDiagnostics.run(context, profile, effectiveHashes)
-            withContext(Dispatchers.Main) { pingResults[profile.id] = rtt }
+            withContext(Dispatchers.Main) { pingResults[com.wdtt.client.ProfileDiagnostics.key(profile, effectiveHashes)] = rtt }
         }
     }
 
@@ -316,7 +316,7 @@ fun ProfilesTab(
     val displayProfiles = remember(profiles, pingResults.toMap(), sortByPing) {
         if (sortByPing) {
             profiles.sortedWith(compareBy<ConnectionProfile> {
-                val ping = pingResults[it.id]
+                val ping = pingResults[com.wdtt.client.ProfileDiagnostics.key(it, it.effectiveVkHashes(globalHashes))]
                 if (ping != null && ping >= 0) ping else Long.MAX_VALUE
             }.thenBy { it.name })
         } else {
@@ -1444,7 +1444,7 @@ fun ProfilesTab(
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    val pingMs = pingResults[profile.id]
+                                    val pingMs = pingResults[com.wdtt.client.ProfileDiagnostics.key(profile, profile.effectiveVkHashes(globalHashes))]
                                     if (pingMs != null) {
                                         val color = when {
                                             pingMs < 0 -> MaterialTheme.colorScheme.error
@@ -1542,7 +1542,7 @@ fun ProfilesTab(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 // Полная проверка профиля (как на главной): TURN,
                                 // ответ сервера, пароль, порты, крупные пакеты.
-                                val checking = com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)
+                                val checking = com.wdtt.client.ProfileDiagnostics.isRunning(profile, globalHashes)
                                 androidx.compose.material3.FilledIconButton(
                                     onClick = { checkProfile(profile) },
                                     modifier = Modifier.size(28.dp),
@@ -1827,7 +1827,7 @@ fun ProfilesTab(
         if (profile == null) {
             diagProfileId = null
         } else {
-            val diagState = com.wdtt.client.ProfileDiagnostics.states[id] ?: com.wdtt.client.DiagnosticsState()
+            val diagState = com.wdtt.client.ProfileDiagnostics.state(profile, globalHashes) ?: com.wdtt.client.DiagnosticsState()
             DiagnosticsSheet(
                 state = diagState,
                 tunnelActive = true,

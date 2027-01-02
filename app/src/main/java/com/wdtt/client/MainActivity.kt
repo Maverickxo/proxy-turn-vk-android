@@ -329,7 +329,9 @@ class MainActivity : ComponentActivity() {
         // where the user has enough context for the system dialog.
         NotificationHelper.ensureTunnelChannel(this)
 
-        handleIncomingIntent(intent)
+        // A recreation retains the original launch intent even after the
+        // user dismissed the import. Only a fresh delivery may open it again.
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
             val settingsStore = remember { SettingsStore(this) }

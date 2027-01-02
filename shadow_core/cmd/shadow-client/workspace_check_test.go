@@ -24,3 +24,20 @@ func TestWorkspaceCheckVerdict(t *testing.T) {
 		t.Fatal("expected a safe, complete error verdict")
 	}
 }
+
+func TestAccountCheckFailsClosed(t *testing.T) {
+	for _, input := range []string{
+		`{"links":["fixture_room"]}`,
+		`{"links":["fixture_room"],"cookie":"fixture","token":"fixture"}`,
+		`{"links":["fixture_room"],"token":"fixture","expiry":1}`,
+		`{"links":["https://calls.myteam.mail.ru/join/fixture"],"cookie":"fixture","peer":"localhost:56000","password":"fixture"}`,
+		`{"links":["fixture_room"],"token":"fixture","peer":"127.0.0.1:bad","password":"fixture"}`,
+		`{"links":["fixture_room"],"cookie":"fixture","peer":"127.0.0.1:bad","password":"fixture"}`,
+	} {
+		var out bytes.Buffer
+		runAccountCheck(strings.NewReader(input), &out)
+		if !strings.Contains(out.String(), `"sev":"error"`) || strings.Contains(out.String(), "fixture") || strings.Count(out.String(), "DIAG|") != 3 {
+			t.Fatal("unsafe or missing verdict")
+		}
+	}
+}

@@ -1,6 +1,5 @@
 package com.wdtt.client
 
-import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -20,7 +19,6 @@ import kotlin.random.Random
  * а браузер ходит своим DNS — нужны все IP, иначе сайт уйдёт в туннель.
  */
 object AppDnsResolver {
-    private const val TAG = "AppDnsResolver"
     private const val DNS_PORT = 53
     private val dnsMessageType = "application/dns-message".toMediaType()
 
@@ -47,6 +45,27 @@ object AppDnsResolver {
         return reachable
     }
 
+    /** Resolve the actual peer once for this attempt. Never use the extra
+     * bypass resolvers or a previous profile's IP for the VPN endpoint.
+     * With no usable answer the native resolver still gets the original host. */
+    suspend fun preparedPeer(arg: String, peer: String): String =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val host = PeerAddress.host(peer).trimEnd('.').lowercase()
+            val port = PeerAddress.port(peer) ?: return@withContext peer
+            if (arg.isBlank() || arg.equals("operator", true) || host.isEmpty() || host.all { it.isDigit() || it == '.' } ||
+                ':' in host || host.length > 253 || host.split('.').any { it.length !in 1..63 }) return@withContext peer
+            val display = SettingsStore.goDnsDisplayFromArg(arg)
+            val doh = SettingsStore.isDohGoDnsPreset(display.preset) || arg.startsWith("doh:", true)
+            val servers = if (doh) dohEndpoints(arg) else display.servers
+            for (server in servers.take(2)) {
+                val answer = runCatching {
+                    if (doh) queryDohA(server, host, 1500) else queryUdpA(server, host, 1500)
+                }.getOrNull()?.firstOrNull() ?: continue
+                return@withContext answer.toString().substringBefore('/') + ":" + port
+            }
+            peer
+        }
+
     fun lookupAForBypass(goDnsArg: String, hostname: String, timeoutMs: Int = 2500): Set<Ipv4Cidr> {
         val host = hostname.trim().trimEnd('.').lowercase()
         if (host.isEmpty()) return emptySet()
@@ -65,12 +84,10 @@ object AppDnsResolver {
         for (server in bypassExtraUdpServers) {
             if (!isUdpServerReachable(server)) continue
             val addrs = runCatching { queryUdpA(server, host, timeoutMs) }
-                .onFailure { Log.w(TAG, "bypass UDP $server failed for $host: ${it.message}") }
                 .getOrDefault(emptySet())
             out.addAll(addrs)
         }
 
-        Log.d(TAG, "bypass $host → ${out.joinToString { it.toString() }.ifEmpty { "(empty)" }}")
         return out
     }
 
@@ -81,7 +98,6 @@ object AppDnsResolver {
         for (server in servers) {
             if (!isUdpServerReachable(server)) continue
             val addrs = runCatching { queryUdpA(server, hostname, timeoutMs) }
-                .onFailure { Log.w(TAG, "UDP DNS $server failed for $hostname: ${it.message}") }
                 .getOrDefault(emptySet())
             out.addAll(addrs)
         }
@@ -93,7 +109,6 @@ object AppDnsResolver {
         val out = linkedSetOf<Ipv4Cidr>()
         for (endpoint in endpoints) {
             val addrs = runCatching { queryDohA(endpoint, hostname, timeoutMs) }
-                .onFailure { Log.w(TAG, "DoH $endpoint failed for $hostname: ${it.message}") }
                 .getOrDefault(emptySet())
             out.addAll(addrs)
         }
@@ -139,11 +154,12 @@ object AppDnsResolver {
         DatagramSocket().use { socket ->
             socket.soTimeout = timeoutMs.coerceIn(500, 8000)
             val addr = InetAddress.getByName(serverIp)
-            socket.send(DatagramPacket(query, query.size, addr, DNS_PORT))
+            socket.connect(addr, DNS_PORT)
+            socket.send(DatagramPacket(query, query.size))
             val buf = ByteArray(2048)
             val response = DatagramPacket(buf, buf.size)
             socket.receive(response)
-            return parseDnsARecords(response.data, response.length, txId)
+            return parseDnsARecords(response.data, response.length, txId, query)
         }
     }
 
@@ -168,7 +184,7 @@ object AppDnsResolver {
         client.newCall(requestBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) return emptySet()
             val data = response.body?.bytes() ?: return emptySet()
-            return parseDnsARecords(data, data.size, txId)
+            return parseDnsARecords(data, data.size, txId, query)
         }
     }
 
@@ -214,66 +230,68 @@ object AppDnsResolver {
     }
 
     /** Разбор DNS-ответа: только A (type=1). */
-    private fun parseDnsARecords(data: ByteArray, length: Int, txId: Int): Set<Ipv4Cidr> {
-        if (length < 12) return emptySet()
+    internal fun parseDnsARecords(data: ByteArray, length: Int, txId: Int, query: ByteArray): Set<Ipv4Cidr> {
+        if (length !in 12..data.size || query.size !in 13..length ||
+            !data.copyOfRange(12, query.size).contentEquals(query.copyOfRange(12, query.size))) return emptySet()
         val respId = ((data[0].toInt() and 0xff) shl 8) or (data[1].toInt() and 0xff)
         if (respId != txId) return emptySet()
 
         val flags = ((data[2].toInt() and 0xff) shl 8) or (data[3].toInt() and 0xff)
-        if ((flags and 0x8000) == 0) return emptySet()
-        val rcode = flags and 0x000F
-        if (rcode != 0) return emptySet()
-
-        val qdCount = ((data[4].toInt() and 0xff) shl 8) or (data[5].toInt() and 0xff)
-        val anCount = ((data[6].toInt() and 0xff) shl 8) or (data[7].toInt() and 0xff)
-
-        var offset = 12
-        repeat(qdCount) {
-            offset = skipName(data, length, offset) ?: return emptySet()
-            offset += 4 // QTYPE + QCLASS
-            if (offset > length) return emptySet()
-        }
-
-        val out = linkedSetOf<Ipv4Cidr>()
-        repeat(anCount) {
-            offset = skipName(data, length, offset) ?: return out
-            if (offset + 10 > length) return out
-            val type = ((data[offset].toInt() and 0xff) shl 8) or (data[offset + 1].toInt() and 0xff)
-            val rdLength = ((data[offset + 8].toInt() and 0xff) shl 8) or (data[offset + 9].toInt() and 0xff)
-            offset += 10
-            if (offset + rdLength > length) return out
-            if (type == 1 && rdLength == 4) {
-                val bytes = byteArrayOf(
-                    data[offset],
-                    data[offset + 1],
-                    data[offset + 2],
-                    data[offset + 3],
-                )
-                out.add(Ipv4Cidr.fromAddress(bytes))
+        if ((flags and 0xfa0f) != 0x8000) return emptySet()
+        fun short(i: Int) = ((data[i].toInt() and 255) shl 8) or (data[i + 1].toInt() and 255)
+        if (short(4) != 1) return emptySet()
+        val name = dnsName(data, length, 12) ?: return emptySet()
+        if (name.second + 4 != query.size || short(name.second) != 1 || short(name.second + 2) != 1) return emptySet()
+        val aliases = mutableMapOf<String, String>()
+        val answers = mutableListOf<Pair<String, Ipv4Cidr>>()
+        var offset = query.size
+        repeat(short(6)) {
+            val (owner, fields) = dnsName(data, length, offset) ?: return emptySet()
+            if (fields + 10 > length) return emptySet()
+            val size = short(fields + 8)
+            offset = fields + 10
+            if (size > length - offset) return emptySet()
+            if (short(fields + 2) == 1) when (short(fields)) {
+                1 -> if (size == 4) answers.add(owner to Ipv4Cidr.fromAddress(data.copyOfRange(offset, offset + 4)))
+                5 -> {
+                    val (target, end) = dnsName(data, length, offset) ?: return emptySet()
+                    if (end != offset + size) return emptySet()
+                    aliases[owner] = target
+                }
             }
-            offset += rdLength
+            offset += size
         }
-        return out
+        // An unrelated A record in the same response is never a route or peer.
+        var owner = name.first
+        repeat(16) {
+            owner = aliases[owner] ?: return answers.filter { it.first == owner }.mapTo(linkedSetOf()) { it.second }
+        }
+        return emptySet()
     }
 
-    private fun skipName(data: ByteArray, length: Int, start: Int): Int? {
+    private fun dnsName(data: ByteArray, length: Int, start: Int): Pair<String, Int>? {
         var offset = start
-        var jumped = false
-        var guard = 0
-        while (guard++ < 128) {
+        var end: Int? = null
+        val labels = mutableListOf<String>()
+        repeat(128) {
             if (offset >= length) return null
-            val label = data[offset].toInt() and 0xff
+            val n = data[offset].toInt() and 255
             when {
-                label == 0 -> return if (jumped) start + 2 else offset + 1
-                (label and 0xC0) == 0xC0 -> {
-                    // compression pointer
+                n == 0 -> return labels.joinToString(".").lowercase() to (end ?: (offset + 1))
+                n >= 192 -> {
                     if (offset + 1 >= length) return null
-                    return if (jumped) start + 2 else offset + 2
+                    val pointer = ((n and 63) shl 8) or (data[offset + 1].toInt() and 255)
+                    if (pointer !in 12 until offset) return null
+                    if (end == null) end = offset + 2
+                    offset = pointer
                 }
-                else -> {
-                    offset += 1 + label
-                    if (offset > length) return null
+                n <= 63 && offset + n < length -> {
+                    val label = String(data, offset + 1, n, Charsets.US_ASCII)
+                    if ('.' in label) return null
+                    labels.add(label)
+                    offset += n + 1
                 }
+                else -> return null
             }
         }
         return null

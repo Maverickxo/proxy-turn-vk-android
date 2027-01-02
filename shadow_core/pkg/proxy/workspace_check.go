@@ -14,6 +14,24 @@ func CheckWorkspace(ctx context.Context, peer, link, password string, servers []
 	if !ok || code == "" || link != "https://"+workspaceCallsHost+"/join/"+code || password == "" || peer == "" {
 		return 0, errors.New("invalid WorkSpace profile")
 	}
+	return checkProfile(ctx, peer, []string{link}, password, servers, udp)
+}
+
+// Caller is an isolated, credential-bearing checker process. Never allow
+// a missing account or a WorkSpace URL to select a different login path.
+func CheckAccount(ctx context.Context, peer string, links []string, password string, servers []string, udp bool) (time.Duration, error) {
+	if len(links) == 0 || len(links) > serverVKMaxRooms || password == "" || peer == "" || !cookieAuthEnabled.Load() {
+		return 0, errors.New("invalid account check")
+	}
+	for _, link := range links {
+		if !serverVKHashPattern.MatchString(link) {
+			return 0, errors.New("invalid VK room")
+		}
+	}
+	return checkProfile(ctx, peer, links, password, servers, udp)
+}
+
+func checkProfile(ctx context.Context, peer string, links []string, password string, servers []string, udp bool) (time.Duration, error) {
 	addr, err := net.ResolveUDPAddr("udp", peer)
 	if err != nil {
 		return 0, err
@@ -22,7 +40,7 @@ func CheckWorkspace(ctx context.Context, peer, link, password string, servers []
 		return 0, errors.New("invalid WorkSpace peer")
 	}
 	p := NewProxy(Config{
-		PeerAddr: peer, VKLink: link, NumConns: 1, UseWrapA: true,
+		PeerAddr: peer, VKLink: links[0], VKLinks: links, NumConns: 1, UseWrapA: true,
 		WrapAPassword: password, TurnServers: servers, UseUDP: udp,
 	})
 	defer p.StopWithTimeout(time.Second)

@@ -241,8 +241,8 @@ object GoDnsProbe {
         }
     }
 
-    private fun validateDnsResponse(data: ByteArray, txId: Int, length: Int = data.size): Boolean {
-        if (length < 12) return false
+    internal fun validateDnsResponse(data: ByteArray, txId: Int, length: Int = data.size): Boolean {
+        if (length !in 12..data.size) return false
         val respId = ((data[0].toInt() and 0xff) shl 8) or (data[1].toInt() and 0xff)
         if (respId != txId) return false
 
@@ -250,7 +250,7 @@ object GoDnsProbe {
         if ((flags and 0x8000) == 0) return false
 
         val rcode = flags and 0x000F
-        return rcode == 0 || rcode == 3
+        return rcode == 0 && AppDnsResolver.parseDnsARecords(data, length, txId, buildDnsQuery(txId, PROBE_HOST)).isNotEmpty()
     }
 
     private fun buildDnsQuery(txId: Int, hostname: String): ByteArray {

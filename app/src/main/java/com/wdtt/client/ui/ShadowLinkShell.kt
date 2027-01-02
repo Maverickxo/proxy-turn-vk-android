@@ -584,7 +584,7 @@ fun ShadowLinkConnections(
     }
 
     fun checkProfile(profile: ConnectionProfile, finished: (() -> Unit)? = null) {
-        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
+        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile, globalHashes)) return
         val hashes = profile.effectiveVkHashes(globalHashes)
         TunnelManager.scope.launch {
             com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
@@ -603,7 +603,7 @@ fun ShadowLinkConnections(
         val markers = connectionMarkers(profile.id, currentProfileId, activeProfileId, running, connecting)
         val selected = markers.selectedForNextStart
         val active = markers.activeSession
-        val state = com.wdtt.client.ProfileDiagnostics.states[profile.id]
+        val state = com.wdtt.client.ProfileDiagnostics.state(profile, globalHashes)
         val checking = state?.let { it.running || it.requested } == true
         val rtt = state?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
         val failed = state?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR
@@ -835,7 +835,7 @@ private fun ShadowLinkConnectionDetail(
         isGuestAccess || profile.managedSubId.isNotBlank() -> "Гостевой доступ"
         else -> "Локальное подключение"
     }
-    val diagnosticState = com.wdtt.client.ProfileDiagnostics.states[profile.id]
+    val diagnosticState = com.wdtt.client.ProfileDiagnostics.state(profile, globalHashes)
     val checking = diagnosticState?.let { it.running || it.requested } == true
     val diagnosticRtt = diagnosticState?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
     val diagnosticVerdict = diagnosticState?.verdict
@@ -938,11 +938,7 @@ private fun ShadowLinkConnectionDetail(
                     color = if (active) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (!workspaceCheck) when {
-                    checking -> Text("Проверяем TURN и рукопожатие…", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                    diagnosticRtt != null -> Text("Установление соединения: $diagnosticRtt мс", color = latencyColor(diagnosticRtt), style = MaterialTheme.typography.bodySmall)
-                    diagnosticVerdict != null -> Text(diagnosticVerdict.title, color = diagnosticStatusColor(diagnosticVerdict.severity), style = MaterialTheme.typography.bodySmall)
-                }
+
             }
 
             SLSectionTitle("Подключение", modifier = Modifier.padding(start = 0.dp))
@@ -2252,7 +2248,7 @@ private fun ShadowLatencyComparisonScreen(
     var checkingAll by remember { androidx.compose.runtime.mutableStateOf(false) }
 
     fun check(profile: ConnectionProfile, finished: (() -> Unit)? = null) {
-        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile.id)) return
+        if (com.wdtt.client.ProfileDiagnostics.isRunning(profile, globalHashes)) return
         val hashes = profile.effectiveVkHashes(globalHashes)
         TunnelManager.scope.launch {
             com.wdtt.client.ProfileDiagnostics.run(context, profile, hashes)
@@ -2269,7 +2265,7 @@ private fun ShadowLatencyComparisonScreen(
                 SLCard { Text("Нет подключений для проверки", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             } else {
                 profiles.forEach { profile ->
-                    val state = com.wdtt.client.ProfileDiagnostics.states[profile.id]
+                    val state = com.wdtt.client.ProfileDiagnostics.state(profile, globalHashes)
                     val checking = state?.let { it.running || it.requested } == true
                     val rtt = state?.verdict?.facts?.get("rtt_ms")?.toLongOrNull()
                     val failed = state?.verdict?.severity == com.wdtt.client.DiagSeverity.ERROR

@@ -20,8 +20,34 @@ import java.io.File
  * ключ сервера из ссылки.
  */
 object ProfileDiagnostics {
-    /** Состояние проверки по id профиля — для листа с подробностями. */
-    val states = mutableStateMapOf<String, DiagnosticsState>()
+    private val states = mutableStateMapOf<String, DiagnosticsState>()
+    private data class Attempt(val fingerprint: String, val id: String = java.util.UUID.randomUUID().toString())
+    private val latest = mutableStateMapOf<String, Attempt>()
+
+    // Keep no raw profile secrets in result keys. An older process can
+    // finish after the source changed, but cannot update the new verdict.
+    internal fun key(profile: ConnectionProfile, hashes: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        with(profile) {
+            for (field in listOf(id, peer, password, vkHashSource.name, vkAuthorizationMode.name,
+                    workspaceCallLink, hashes, invitationId, managedSubId, managedConfigRevision.toString(),
+                    serverDirectPort.toString(), serverRawPort.toString(), serverWgPort.toString())) {
+                val bytes = field.toByteArray()
+                digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+                digest.update(bytes)
+            }
+        }
+        return java.util.Base64.getEncoder().encodeToString(digest.digest())
+    }
+
+    fun state(profile: ConnectionProfile, globalHashes: String): DiagnosticsState? {
+        val attempt = latest[profile.id] ?: return null
+        if (attempt.fingerprint != key(profile, profile.effectiveVkHashes(globalHashes))) return null
+        return states[attempt.id]
+    }
+
+    fun isRunning(profile: ConnectionProfile, globalHashes: String): Boolean =
+        state(profile, globalHashes)?.let { it.running || it.requested } == true
 
     private const val TIMEOUT_MS = 60_000L
 
@@ -46,24 +72,27 @@ object ProfileDiagnostics {
         )
     }
 
-    fun isRunning(profileId: String): Boolean =
-        states[profileId]?.let { it.running || it.requested } == true
+    private fun isRunning(attemptId: String): Boolean =
+        states[attemptId]?.let { it.running || it.requested } == true
 
     /**
      * Запускает проверку и ждёт итога. Возвращает задержку до сервера в мс
      * (если сервер ответил) или -1.
      */
     suspend fun run(context: Context, profile: ConnectionProfile, hashes: String): Long {
-        val id = profile.id
+        val attempt = Attempt(key(profile, hashes))
+        val id = attempt.id
         val started = withContext(Dispatchers.Main) {
-            if (isRunning(id)) false else {
+            val current = latest[profile.id]
+            if (current != null && current.fingerprint == attempt.fingerprint && isRunning(current.id)) false else {
+                latest.put(profile.id, attempt)?.let { states.remove(it.id) }
                 states[id] = DiagnosticsState(requested = true)
                 true
             }
         }
         if (!started) return -1L
         return try {
-            runCheck(context, profile, hashes)
+            runCheck(context, profile, hashes, id)
         } catch (e: kotlinx.coroutines.CancellationException) {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
                 if (isRunning(id)) states.remove(id)
@@ -72,11 +101,14 @@ object ProfileDiagnostics {
         } catch (_: Exception) {
             finishWithError(id, "Проверка прервана", "Повторите проверку подключения.")
             -1L
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                if (latest[profile.id] != attempt) states.remove(id)
+            }
         }
     }
 
-    private suspend fun runCheck(context: Context, profile: ConnectionProfile, hashes: String): Long {
-        val id = profile.id
+    private suspend fun runCheck(context: Context, profile: ConnectionProfile, hashes: String, id: String): Long {
         val workspace = profile.vkHashSource == VKHashSource.WORKSPACE
         if (workspace) {
             profile.connectionValidationIssue("")?.let {
@@ -96,9 +128,10 @@ object ProfileDiagnostics {
             )
             return -1
         }
-        val workspaceInput = if (workspace) {
-            val store = SettingsStore(context)
-            if (SettingsStore.normalizeConnectionMode(store.connectionMode.first()) != SettingsStore.CONNECTION_MODE_VPN) {
+        val store = SettingsStore(context)
+        val useCore = SettingsStore.normalizeConnectionMode(store.connectionMode.first()) == SettingsStore.CONNECTION_MODE_VPN
+        val privateInput = if (workspace || useCore) {
+            if (!useCore) {
                 finishWithError(id, "Для проверки WorkSpace выберите режим VPN", "Откройте настройки параметров VPN.")
                 return -1L
             }
@@ -110,15 +143,40 @@ object ProfileDiagnostics {
             } else {
                 PeerAddress.ensurePort(profile.peer, if (manual && !managedPorts) store.serverDtlsPort.first() else 56000)
             }
-            workspaceRequest(profile, peer, store.turnHosts.first(), SettingsStore.normalizeTurnTransport(store.turnTransport.first()))
+            val turn = store.turnHosts.first()
+            val transport = SettingsStore.normalizeTurnTransport(store.turnTransport.first())
+            val target = AppDnsResolver.preparedPeer(store.resolveGoDnsArg(), peer)
+            if (workspace) workspaceRequest(profile, target, turn, transport)
+            else {
+                val rooms = VkRoomPool.parse(hashes)
+                if (rooms.isEmpty() || rooms.size > SettingsStore.MAX_VK_HASHES || profile.password.isBlank()) {
+                    finishWithError(id, "Нет данных для проверки", "Проверьте пароль и ссылки VK.")
+                    return -1L
+                }
+                if (VkApiSessionStore(context).load() != null) {
+                    try {
+                        VkSessionRenewal.ensureFresh(context)
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) {
+                        finishWithError(id, "Проверка входа VK", VkSessionRenewal.userMessage(e))
+                        return -1L
+                    }
+                }
+                val credential = VkSelectedCredential.usable(context)
+                if (credential == null) {
+                    finishWithError(id, "Нет действующей сессии VK", "Войдите в VK и повторите проверку.")
+                    return -1L
+                }
+                accountRequest(target, profile.password, turn, transport, rooms, credential)
+            }
         } else null
-        val cmd = if (workspace) {
+        val cmd = if (useCore) {
             val core = File(context.applicationInfo.nativeLibraryDir, "libshadowcore.so")
-            if (!core.isFile || workspaceInput == null) {
-                finishWithError(id, "Проверка WorkSpace недоступна", "Проверьте ссылку и версию приложения.")
+            if (!core.isFile || privateInput == null) {
+                finishWithError(id, "Проверка подключения недоступна", "Проверьте ссылку и версию приложения.")
                 return -1L
             }
-            listOf(core.absolutePath, "-check-workspace")
+            listOf(core.absolutePath, if (workspace) "-check-workspace" else "-check-account")
         } else buildCommand(context, profile, hashes)
         if (cmd == null) {
             finishWithError(id, "Нет данных для проверки", "Укажите сервер, пароль и VK-хеш профиля.")
@@ -148,14 +206,14 @@ object ProfileDiagnostics {
                         process.destroyForcibly()
                     }
                     // Send the private link and password only over the child process pipe.
-                    if (workspaceInput != null) {
-                        process.outputStream.bufferedWriter().use { it.write(workspaceInput) }
+                    if (privateInput != null) {
+                        process.outputStream.bufferedWriter().use { it.write(privateInput) }
                     }
                     process.inputStream.bufferedReader().useLines { lines ->
                         for (line in lines) {
                             val trimmed = line.trim()
                             if (!trimmed.startsWith(ConnectionDiagnostics.LINE_PREFIX)) {
-                                if (!workspace && trimmed.isNotBlank()) {
+                                if (!useCore && trimmed.isNotBlank()) {
                                     nativeOutput += trimmed.takeLast(240)
                                     if (nativeOutput.size > 8) nativeOutput.removeAt(0)
                                 }
@@ -213,6 +271,20 @@ object ProfileDiagnostics {
             )
         }
     }
+
+    internal fun accountRequest(peer: String, password: String, turn: String, transport: String,
+                                rooms: List<String>, credential: VkSelectedCredential): String =
+        org.json.JSONObject().put("peer", peer).put("password", password)
+            .put("turn", turn.trim()).put("transport", transport).put("links", org.json.JSONArray(rooms))
+            .apply {
+                when (credential) {
+                    is VkSelectedCredential.Api -> {
+                        put("token", credential.session.token)
+                        credential.session.expiresAtSeconds?.let { put("expiry", it.toLong()) }
+                    }
+                    is VkSelectedCredential.Cookie -> put("cookie", credential.header)
+                }
+            }.toString()
 
     internal fun workspaceRequest(profile: ConnectionProfile, peer: String, turn: String, transport: String): String? {
         if (profile.vkHashSource != VKHashSource.WORKSPACE || peer.isBlank() || profile.password.isBlank()) return null

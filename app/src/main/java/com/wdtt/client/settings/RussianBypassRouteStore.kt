@@ -9,6 +9,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,7 +46,32 @@ internal object RussianBypassRouteStore {
     enum class RefreshOutcome { UPDATED, NOT_DUE, FAILED }
 
     private const val REVALIDATED_AT = "revalidated_at"
+    private const val LAST_FAILED = "last_failed"
     private val lock = Any()
+
+    data class Status(
+        val saved: Int,
+        val updatedAt: Long,
+        val checkedAt: Long,
+        val checking: Boolean,
+        val failed: Boolean,
+        val nextAt: Long?,
+    )
+
+    private data class Schedule(val owner: Any, val checking: Boolean, val nextAt: Long?)
+    private val schedule = MutableStateFlow<Schedule?>(null)
+
+    // Read the large cache on IO only on entry or a change in the monitor.
+    // The engine reports its own applied count separately after acknowledgement.
+    fun status(context: Context) = schedule.map { active ->
+        val meta = context.getSharedPreferences(PREFS + "_metadata", Context.MODE_PRIVATE)
+        val snapshot = load(context)
+        val updated = snapshot?.confirmedAtMillis ?: 0L
+        val checked = if (snapshot == null) 0L else maxOf(updated, meta.getLong(REVALIDATED_AT, 0L))
+        Status(snapshot?.routes?.size ?: 0, updated, checked, active?.checking == true,
+            meta.getLong(LAST_FAILED, 0L) > checked, active?.nextAt)
+    }.flowOn(Dispatchers.IO)
+
     private var refreshing = false
     private var refreshingDomains = false
 
@@ -96,10 +125,23 @@ internal object RussianBypassRouteStore {
                 remaining(System.currentTimeMillis(), checked, domains.getLong("attempt", 0L))
             }, { refreshPreset(app) })
         }
-        watch({
-            val checked = load(app)?.let { maxOf(it.confirmedAtMillis, metadata.getLong(REVALIDATED_AT, 0L)) }
-            remaining(System.currentTimeMillis(), checked ?: 0L, metadata.getLong(LAST_ATTEMPT_KEY, 0L))
-        }, { refreshIfDue(app) }, onRoutesChanged)
+        val owner = Any()
+        try {
+            watch({
+                val checked = load(app)?.let { maxOf(it.confirmedAtMillis, metadata.getLong(REVALIDATED_AT, 0L)) }
+                remaining(System.currentTimeMillis(), checked ?: 0L, metadata.getLong(LAST_ATTEMPT_KEY, 0L))
+            }, {
+                schedule.value = Schedule(owner, checking = true, nextAt = null)
+                refreshIfDue(app)
+            }, onRoutesChanged, wait = { ms ->
+                if (ms > 0) {
+                    schedule.value = Schedule(owner, checking = false, nextAt = System.currentTimeMillis() + ms)
+                    delay(ms)
+                }
+            })
+        } finally {
+            schedule.update { if (it?.owner === owner) null else it }
+        }
     }
 
     /** Returns the validated copy, excluding routes that would bypass VPN DNS. */
@@ -158,19 +200,20 @@ internal object RussianBypassRouteStore {
                 val routes = decodeAmnezia(payload) ?: throw IllegalArgumentException("invalid route list")
                 if (load(prefs.getString(CACHE_KEY, null))?.routes == routes) {
                     // Keep the large validated payload intact; only advance its freshness.
-                    metadata.edit().putLong(REVALIDATED_AT, now).apply()
+                    metadata.edit().putLong(REVALIDATED_AT, now).remove(LAST_FAILED).apply()
                     return@withContext RefreshOutcome.NOT_DUE
                 }
                 val encoded = encodeCache(Snapshot(routes, now))
                 // The old value is replaced only after the complete payload has
                 // passed all structural, CIDR and unsafe-space checks.
                 prefs.edit().putString(CACHE_KEY, encoded).apply()
-                metadata.edit().remove(REVALIDATED_AT).apply()
+                metadata.edit().remove(REVALIDATED_AT).remove(LAST_FAILED).apply()
                 Log.i(TAG, "validated RU route list updated: ${routes.size} routes")
                 RefreshOutcome.UPDATED
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                metadata.edit().putLong(LAST_FAILED, now).apply()
                 Log.w(TAG, "RU route refresh failed; retaining last-known-good copy: ${e.message}")
                 RefreshOutcome.FAILED
             } finally {

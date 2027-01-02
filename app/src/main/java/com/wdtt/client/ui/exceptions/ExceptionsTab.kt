@@ -54,6 +54,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.BypassRoutes
 import com.wdtt.client.RawTunVpnService
+import com.wdtt.client.RussianBypassRouteStore
 import com.wdtt.client.BypassShare
 import com.wdtt.client.SettingsStore
 import com.wdtt.client.ProfilesStore
@@ -399,6 +400,23 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                     Text("Эксперимент", color = ShadowLinkColors.Warning, fontSize = 11.sp, modifier = Modifier.padding(end = 10.dp))
                     SLSwitch(russianSitesDirect, ::setRussianSitesDirect, enabled = !bypassBusy)
                 }
+                if (russianSitesDirect) {
+                    val feed = remember(context) { RussianBypassRouteStore.status(context) }
+                    val snapshot by feed.collectAsStateWithLifecycle(initialValue = null)
+                    val active = appliedRoutes?.takeIf { tunnelRunning && it.russian && !it.lockdown }
+                    snapshot?.let { info ->
+                        val details = remember(info, active?.appliedRemote, active?.pendingUpdate) {
+                            russianRouteDetails(info, active?.appliedRemote, active?.pendingUpdate == true)
+                        }
+                        Text(
+                            details,
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(start = 36.dp, bottom = 5.dp),
+                        )
+                    }
+                }
                 HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(start = 36.dp))
                 SLMenuRow(
                     title = "Адреса вне VPN",
@@ -433,7 +451,7 @@ fun ExceptionsTab(showTitle: Boolean = true, onOpenNetworkActivity: (() -> Unit)
                     "Переподключите VPN, чтобы применить изменение."
                 tunnelRunning && status?.truncated == true -> "Часть маршрутов не поместилась в таблицу Android."
                 tunnelRunning && status?.russian == true ->
-                    "RU-режим активен · Маршрутов вне VPN: ${status.count} · Выявлено IP за сеанс: ${status.learned}"
+                    "Всего маршрутов вне VPN: ${status.count} · Выявлено IP за сеанс: ${status.learned}"
                 tunnelRunning && status != null && status.learned > 0 ->
                     "Выявлено IP за сеанс: ${status.learned}"
                 else -> bypassHint

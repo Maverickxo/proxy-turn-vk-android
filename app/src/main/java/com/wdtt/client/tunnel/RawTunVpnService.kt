@@ -152,7 +152,7 @@ class RawTunVpnService : VpnService() {
         }
         stopUpdates()
         channel = next
-        routeState.value = routeState.value?.copy(learned = 0)
+        routeState.value = routeState.value?.copy(learned = 0, appliedRemote = null, pendingUpdate = false)
         val protected = protectedIps
         updates = TunnelManager.scope.launch(Dispatchers.IO) {
             try {
@@ -179,7 +179,12 @@ class RawTunVpnService : VpnService() {
                             writable = false
                         }
                     }
-                    if (isActive) diag("RU: новый список сохранён до следующего подключения")
+                    if (isActive) synchronized(this@RawTunVpnService) {
+                        if (updates?.isActive == true && channel === next && fd === tunFd) {
+                            routeState.value = routeState.value?.copy(pendingUpdate = true)
+                            diag("RU: новый список сохранён до следующего подключения")
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -195,7 +200,7 @@ class RawTunVpnService : VpnService() {
     private fun recordSnapshot(source: RouteUpdateChannel, count: Int) {
         if (source !== channel || count !in 0..RussianBypassRouteStore.MAXIMUM_ROUTES) return
         val status = routeState.value ?: return
-        routeState.value = status.copy(count = staticCount + count)
+        routeState.value = status.copy(count = staticCount + count, appliedRemote = count, pendingUpdate = false)
         diag("RU: применено сетей из списка GitHub: $count")
     }
 
@@ -297,7 +302,15 @@ class RawTunVpnService : VpnService() {
 
     fun currentTunFd(): ParcelFileDescriptor? = tunFd
 
-    data class RouteStatus(val russian: Boolean, val count: Int, val learned: Int, val truncated: Boolean, val lockdown: Boolean)
+    data class RouteStatus(
+        val russian: Boolean,
+        val count: Int,
+        val learned: Int,
+        val truncated: Boolean,
+        val lockdown: Boolean,
+        val appliedRemote: Int? = null,
+        val pendingUpdate: Boolean = false,
+    )
 
     companion object {
         private val routeState = MutableStateFlow<RouteStatus?>(null)

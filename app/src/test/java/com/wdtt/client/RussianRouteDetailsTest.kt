@@ -14,6 +14,8 @@ class RussianRouteDetailsTest {
     @Test fun distinguishesSavedFromEngineAcknowledgedAndUsesLocalTime() {
         val text = russianRouteDetails(status, 1641, false, zone)
         assertTrue("активно 1641 из 1642" in text)
+        assertTrue("Подсети Amnezia" in text)
+        assertFalse("GitHub" in text)
         assertTrue("обновлён 02.01 в 17:45" in text)
         assertTrue("Следующая проверка 03.01 в 05:45" in text)
         val stopped = russianRouteDetails(status.copy(nextAt = null), null, false, zone)

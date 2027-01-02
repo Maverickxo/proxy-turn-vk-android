@@ -16,16 +16,16 @@ internal fun russianRouteDetails(
     fun time(value: Long) = format.format(Instant.ofEpochMilli(value))
     return buildList {
         add(when {
-            status.saved == 0 -> "Список GitHub ещё не загружен"
-            pending && applied != null -> "Подсети GitHub · сохранено ${status.saved}, активно $applied"
-            applied != null && !status.checking -> "Подсети GitHub · активно $applied из ${status.saved}"
-            else -> "Подсети GitHub · сохранено ${status.saved}"
+            status.saved == 0 -> "Список Amnezia ещё не загружен"
+            pending && applied != null -> "Подсети Amnezia · сохранено ${status.saved}, активно $applied"
+            applied != null && !status.checking -> "Подсети Amnezia · активно $applied из ${status.saved}"
+            else -> "Подсети Amnezia · сохранено ${status.saved}"
         })
         if (status.updatedAt > 0) add("Список обновлён ${time(status.updatedAt)}")
         if (status.checkedAt > status.updatedAt) add("Проверено ${time(status.checkedAt)}")
         if (pending) add("Новый список применится при переподключении")
         if (status.failed && !status.checking) {
-            add(if (status.saved > 0) "GitHub недоступен. Сохранена предыдущая версия."
+            add(if (status.saved > 0) "Не удалось обновить список. Сохранена предыдущая версия."
                 else "Не удалось загрузить список. Доступны встроенные домены.")
         }
         when {

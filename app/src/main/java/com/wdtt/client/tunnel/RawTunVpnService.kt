@@ -201,7 +201,7 @@ class RawTunVpnService : VpnService() {
         if (source !== channel || count !in 0..RussianBypassRouteStore.MAXIMUM_ROUTES) return
         val status = routeState.value ?: return
         routeState.value = status.copy(count = staticCount + count, appliedRemote = count, pendingUpdate = false)
-        diag("RU: применено сетей из списка GitHub: $count")
+        diag("RU: применено сетей из списка Amnezia: $count")
     }
 
     @Synchronized

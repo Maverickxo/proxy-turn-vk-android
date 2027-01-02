@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -94,13 +95,20 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wdtt.client.BuildConfig
+import com.wdtt.client.R
 import com.wdtt.client.SettingsStore
 import com.wdtt.client.ProfilesStore
 import com.wdtt.client.TunnelManager
@@ -222,6 +230,44 @@ private fun activeHashSourceTitle(raw: String): String = when (raw.trim().lowerc
     else -> "Источник не определён"
 }
 
+// Match SLBrandTitle on iOS. The bundled Nunito subset contains only this wordmark.
+private val homeWordmark = buildAnnotatedString {
+    withStyle(SpanStyle(color = Color(0xFFEDF3FF))) { append("Shadow") }
+    append(" ")
+    withStyle(SpanStyle(color = Color(0xFF86C6F4))) { append("Link") }
+}
+
+private val homeWordmarkStyle = TextStyle(
+    fontFamily = FontFamily(Font(R.font.nunito_black_title, FontWeight.Black)),
+    fontWeight = FontWeight.Black,
+    fontSize = 28.sp,
+    lineHeight = 33.sp,
+    letterSpacing = (-0.2).sp,
+)
+
+@Composable
+private fun ShadowLinkHomeHeader() {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val width = measurer.measure(homeWordmark, homeWordmarkStyle, softWrap = false).size.width
+        val scale = (constraints.maxWidth.toFloat() / width).coerceIn(0.8f, 1f)
+        Text(
+            text = homeWordmark,
+            style = homeWordmarkStyle,
+            fontSize = homeWordmarkStyle.fontSize * scale,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+    Spacer(Modifier.height(3.dp))
+    Text(
+        "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}",
+        color = Color(0xFFAAB6C6),
+        style = MaterialTheme.typography.bodySmall,
+        lineHeight = 15.sp,
+    )
+}
+
 @Composable
 fun ShadowLinkHome(
     settingsStore: SettingsStore,
@@ -297,13 +343,7 @@ fun ShadowLinkHome(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spacer(Modifier.height(10.dp))
-                Text("Shadow Link", color = Color(0xFFEDF3FF), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
-                Text(
-                    "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}",
-                    color = ShadowLinkColors.Secondary,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
+                ShadowLinkHomeHeader()
                 Spacer(Modifier.height(24.dp))
                 SLCard(hero = true, modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -350,20 +390,7 @@ fun ShadowLinkHome(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(10.dp))
-            Text(
-                "Shadow Link",
-                color = Color(0xFFEDF3FF),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 2.sp,
-            )
-            Text(
-                "${BuildConfig.VERSION_NAME.removePrefix("v").substringBefore('-')} · сборка ${BuildConfig.VERSION_CODE}",
-                color = ShadowLinkColors.Secondary,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-
+            ShadowLinkHomeHeader()
             Spacer(Modifier.height(22.dp))
             DarkMatterOrb(
                 active = running,
